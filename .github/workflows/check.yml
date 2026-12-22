@@ -36,3 +36,26 @@ jobs:
           path: |
             dist/*.dmg
             ~/Library/Application Support/MrPostman/postman.log
+  # Puts the app on the repo's download page. Only for a commit that asks for it, and only when every check passed.
+  release:
+    if: contains(github.event.head_commit.message, '[release]')
+    needs: [test, app]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mr-Postman
+          path: got
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' postman/__init__.py)
+          app=$(find got -name "*.dmg")
+          mv "$app" Mr-Postman.dmg
+          gh release create "v$version" Mr-Postman.dmg --target "$GITHUB_SHA" --title "Mr. Postman $version" --notes-file packaging/mac/notes.md
+          gh release view "v$version" --json assets,url --jq '.url, (.assets[] | "\(.name) \(.size)")'
+          sha256sum Mr-Postman.dmg

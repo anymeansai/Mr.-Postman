@@ -79,7 +79,8 @@ with tempfile.TemporaryDirectory() as folder:
         sys.exit(f"the video is not right: {got}")
     print(f"made a {got.duration:.1f} second video in {time.monotonic() - began:.0f} seconds")
 
-    if KEEP:
+    if KEEP:  # on a computer that is thrown away afterwards: also save a made-up login, to see where it lands
+        ask("PUT", "/api/keys/youtube", json={"client_id": "1234-abcd.apps.googleusercontent.com", "client_secret": "GOCSPX-" + "a1B2" * 7})
         sys.exit()
     ask("DELETE", f"/api/videos/{video_id}")
     ask("DELETE", f"/api/songs/{song_id}")

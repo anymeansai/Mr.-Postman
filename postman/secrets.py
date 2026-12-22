@@ -1,7 +1,8 @@
 """Where keys and logins live.
 
-On a Mac: the Keychain, under "Mr Postman". Anywhere else, or when the Keychain says no: a file in
-data() that only this user can read. Values are never logged and never put in an error message.
+On a Mac: the Keychain, all in one entry under "Mr Postman". After an update macOS may ask for the Mac's password once
+for every entry, and one question is enough. Anywhere else, or when the Keychain says no: a file in data() that only
+this user can read. Values are never logged and never put in an error message.
 
 Setting MRPOSTMAN_DATA (tests, a second copy) also means "leave the real Keychain alone".
 
@@ -13,43 +14,39 @@ import os
 import sys
 import threading
 
-SERVICE = "Mr Postman"
+SERVICE, ENTRY = "Mr Postman", "keys"
 FILE = "secrets.json"
 
 _lock = threading.RLock()
+_held: dict | None = None  # what the Keychain said, so macOS is asked once per start and not for every post
 
 
 def get(name: str) -> str | None:
     with _lock:
-        # The file is only used when the Keychain refused, so anything in it is the newer value.
-        value = _read().get(name)
-        if value is None:
-            value = _keychain("get", name)
-        return value or None
+        # The file is only used when the Keychain refused, so what is in it is newer. Empty there means removed.
+        return {**(_ask_keychain() or {}), **_read()}.get(name) or None
 
 
 def set(name: str, value: str) -> None:
-    value = (value or "").strip()
-    if not value:
-        return delete(name)
-    with _lock:
-        saved = _keychain("set", name, value) is True
-        stored = _read()
-        if saved and name not in stored:
-            return
-        if saved:
-            stored.pop(name)
-        else:
-            stored[name] = value
-        _write(stored)
+    _save(name, (value or "").strip())
 
 
 def delete(name: str) -> None:
+    _save(name, "")
+
+
+def _save(name: str, value: str) -> None:
+    global _held
     with _lock:
-        _keychain("delete", name)
-        stored = _read()
-        if stored.pop(name, None) is not None:
-            _write(stored)
+        changes = {**_read(), name: value}
+        known = _ask_keychain(again=True)
+        if known is None:  # never write over an entry that could not be read: the other keys are in there
+            return _write(changes if _on_mac() else {k: v for k, v in changes.items() if v})
+        everything = {k: v for k, v in {**known, **changes}.items() if v}
+        if everything != known and not _tell_keychain(everything):
+            return _write({**dict.fromkeys(known, ""), **everything, name: value})
+        _held = everything
+        _write({})
 
 
 def get_json(name: str) -> dict:
@@ -65,21 +62,36 @@ def set_json(name: str, value: dict) -> None:
     set(name, json.dumps(value))
 
 
-def _keychain(action: str, name: str, value: str = ""):
-    if sys.platform != "darwin" or os.environ.get("MRPOSTMAN_DATA"):
+def _on_mac() -> bool:
+    return sys.platform == "darwin" and not os.environ.get("MRPOSTMAN_DATA")
+
+
+def _ask_keychain(again: bool = False) -> dict | None:
+    """What is saved there, {} when nothing is, None when it cannot be read. A no counts until something is saved."""
+    global _held
+    if not _on_mac():
         return None
+    if _held is None or (again and _held.get("refused") is True):
+        try:
+            import keyring
+
+            _held = json.loads(keyring.get_password(SERVICE, ENTRY) or "{}")
+        except Exception:  # locked or denied
+            _held = {"refused": True}
+    return None if _held.get("refused") is True else _held
+
+
+def _tell_keychain(everything: dict) -> bool:
     try:
         import keyring
 
-        if action == "get":
-            return keyring.get_password(SERVICE, name)
-        if action == "set":
-            keyring.set_password(SERVICE, name, value)
-            return True
-        keyring.delete_password(SERVICE, name)
+        if everything:
+            keyring.set_password(SERVICE, ENTRY, json.dumps(everything))
+        else:
+            keyring.delete_password(SERVICE, ENTRY)
         return True
-    except Exception:  # locked, denied, or nothing saved: the file takes over
-        return None
+    except Exception:  # the file takes over
+        return False
 
 
 def _path():

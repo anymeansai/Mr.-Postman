@@ -73,6 +73,7 @@ def main():
         try:
             waiting = _get(url + "api/state")["jobs"]["sending"]
         except (OSError, ValueError, KeyError, TypeError):
+            program.stop_running()  # without force it stays open by itself while something is uploading
             return True
         # Cmd-Q ends this process without coming back to main(), so the program is stopped here. It refuses if a post
         # has started in the meantime; then the person is asked after all.

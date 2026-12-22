@@ -11,6 +11,8 @@ open "/Applications/Mr Postman.app"
 up() { for _ in $(seq 90); do curl -fsS http://127.0.0.1:8174/api/state -o /tmp/state.json 2>/dev/null && return 0; sleep 1; done; echo "the app did not answer"; return 1; }
 up || exit 1; echo "app opened"
 uv run --frozen --group mac python packaging/mac/try_it.py --keep || exit 1
+entries=$(security dump-keychain 2>/dev/null | grep -c '"svce"<blob>="Mr Postman"')
+[ "$entries" = 1 ] && [ ! -e "$(dirname "$LOG")/secrets.json" ] && echo "made-up login is in the Keychain, in one entry" || { echo "the Keychain was not used: $entries entries"; ls -la "$(dirname "$LOG")"; exit 1; }
 sleep 3; screencapture -x dist/window.png || true
 # A small copy goes into the log, so the window can be looked at without downloading anything.
 sips -Z 1100 -s format jpeg -s formatOptions 55 dist/window.png --out dist/window.jpg >/dev/null && { echo "WINDOW-START"; base64 -b 200 -i dist/window.jpg; echo "WINDOW-END"; } || true
