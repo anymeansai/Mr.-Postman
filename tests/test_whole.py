@@ -248,7 +248,9 @@ def check_on_the_beat(file, song, one, drop):
     hit_at = round((drop - start) * 30)
     cuts = [c for c in changes if not 0 < c - hit_at <= 3]  # the white flash on the drop takes three frames to fade
     off = [abs((start + c / 30 - one + BEAT / 2) % BEAT - BEAT / 2) for c in cuts]
-    assert len(cuts) >= 8 and max(off) < 1 / 60 + 0.003, [round(x * 1000) for x in off]
+    assert len(cuts) >= 8 and max(off) < 1 / 60 + 0.003, "\n".join(  # which frames, how far off, and what was seen around them
+        [f"{file.name}: starts at {start:.3f}, drop at frame {hit_at}, changes {changes.tolist()}"]
+        + [f"frame {c} is {x * 1000:.0f} ms off: {seen[c - 2:c + 3, :3].tolist()}" for c, x in zip(cuts, off) if x > 1 / 60])
     assert hit_at in cuts, "the drop has its own cut"
     assert abs(len(heard) / 22050 - len(seen) / 30) < 0.05  # sound and picture stop together
 
