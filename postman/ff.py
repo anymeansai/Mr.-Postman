@@ -5,6 +5,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
@@ -92,6 +93,7 @@ class Probe:
     matrix: str = ""      # "bt709", "bt2020nc", "smpte170m", ... or "" when the file does not say
     interlaced: bool = False
     channels: int = 0
+    lands_late: bool = False  # asked to start somewhere, ffmpeg starts this file at the next key frame after it
 
 
 _STREAM = re.compile(r"^\s+Stream #0:\d+.*?: (Video|Audio): (.*)$")
@@ -104,6 +106,7 @@ def _seconds(match) -> float:
 
 def _parse(text: str) -> Probe:
     p = Probe(0.0, 0, 0, 0.0, False, False, False)
+    p.lands_late = bool(re.search(r"^Input #0, mpeg(ts)?,", text, re.M))  # camcorder files have no list of key frames
     m = re.search(r"^\s+Duration: " + _CLOCK, text, re.M)
     if m:
         p.duration = _seconds(m)
@@ -144,7 +147,19 @@ def _parse(text: str) -> Probe:
     return p
 
 
-def probe(path) -> Probe:
+def _end(path: str, track: str) -> float:
+    """Where the last packet of one track ends, in seconds, or 0. Reads the whole file, but decodes nothing."""
+    done = _call(["-i", path, "-map", track, "-c", "copy", "-f", "framecrc", "-"], timeout=120, stdout=subprocess.PIPE)
+    rows = done.stdout.decode("ascii", "replace").splitlines()  # track, dts, pts, duration, size, checksum
+    tick = next((Fraction(row.split()[-1]) for row in rows if row.startswith("#tb")), 0)
+    # Some files, like an avi, leave out the pts: it is then a huge number below zero.
+    ends = [max(map(int, row.split(",")[1:3])) + int(row.split(",")[3]) for row in rows if not row.startswith("#")]
+    return float(max(ends, default=0) * tick)
+
+
+def probe(path, measure: bool = False) -> Probe:
+    """`measure` finds out how long the picture really is. The length a file states is that of its longest track,
+    often the sound, and a half-copied file still states its full length."""
     path = os.path.abspath(path)
     if not os.path.isfile(path):
         raise problem(path)
@@ -153,11 +168,15 @@ def probe(path) -> Probe:
     p = _parse(text)
     if not (p.has_video or p.has_audio):
         raise problem(path, tail(text))
-    if not p.duration:  # some screen recordings do not say how long they are: count
-        done = _call(["-i", path, "-map", "0:V:0" if p.has_video else "0:a:0", "-c", "copy", "-f", "null", "-"], timeout=120)
-        times = re.findall(r"time=" + _CLOCK, done.stderr.decode("utf-8", "replace"))
-        if times:
-            p.duration = _seconds((None, *times[-1]))
+    if measure or not p.duration:  # some screen recordings do not say how long they are
+        try:
+            end = _end(path, "0:V:0" if p.has_video else "0:a:0")
+        except FFError:  # a huge file on a slow disk: what it says itself has to do
+            if not p.duration:
+                raise
+            end = 0
+        if end > 0:
+            p.duration = min(end, p.duration or end)
     return p
 
 

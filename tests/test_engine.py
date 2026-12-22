@@ -26,10 +26,10 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 import uvicorn
-from PIL import Image
+from PIL import Image, ImageCms
 
 from postman import engine as engine_module
-from postman import server
+from postman import server, textart  # noqa: F401  textart is real here, so it has to meet the real ff before the stand-in
 from postman.engine import Engine, Refused, busiest_day, clean_name, plan_times, scrub
 from postman.store import Store, iso, parse_iso
 
@@ -611,6 +611,28 @@ def test_song_goes_in_and_can_be_played(app):
     assert (changed["title"], changed["hashtags"]) == ("Bus", ["dnb", "174"])
     assert "https://" in app.no("PATCH", f"/api/songs/{song['id']}", {"link": "javascript:alert(1)"})
     assert app.http.post(f"/api/songs/{song['id']}/cover", files={"file": ("a.png", b"not a picture")}).status_code == 400
+
+
+def test_a_cover_keeps_its_look(app):
+    """What is kept is a JPG, so a see-through logo needs a background now, and a colour profile has to be used now."""
+    song = app.add_song()
+
+    def kept(picture, **how):
+        file = io.BytesIO()
+        picture.save(file, "PNG", **how)
+        app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("logo.png", file.getvalue())})
+        return Image.open(io.BytesIO(app.http.get(f"/api/songs/{song['id']}/cover").content))
+
+    for ink in (0, 255):  # nothing shows under the clear parts, but the file has the colour of the ink there too
+        logo = Image.new("RGBA", (400, 400), (ink, ink, ink, 0))
+        logo.paste((ink, ink, ink, 255), (150, 150, 250, 250))
+        seen = kept(logo).convert("L")
+        assert abs(seen.getpixel((200, 200)) - ink) < 8 and abs(seen.getpixel((50, 50)) - ink) > 200
+
+    normal = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    swapped = normal.replace(b"rXYZ", b"____").replace(b"gXYZ", b"rXYZ").replace(b"____", b"gXYZ")  # says that red is green
+    red, green, blue = kept(Image.new("RGB", (40, 40), "red"), icc_profile=swapped).getpixel((20, 20))
+    assert green > 240 and red < 15 and blue < 15
 
 
 def test_bad_uploads_get_plain_answers(app):

@@ -28,6 +28,8 @@ STOCK_FOLDER = "Pixabay"
 #   12345678-hd_1080_1920_30fps.mp4   pexels-someone-12345 (2160p).mp4   production_id_12345 (1080p).mp4
 _PEXELS = re.compile(r"^(\d{4,}-(sd|hd|uhd|hq|qhd)_\d+_\d+_[\d._]+fps|pexels[-_ ]|production[_ ]id[_ -])", re.I)
 
+NOTES = 2                        # goes up when clips have to be looked at again. 2: the length is that of the picture
+
 UNREADABLE = "This file could not be opened as a video. It may be damaged or not fully copied."
 NO_PICTURE = "This file has sound but no picture."
 
@@ -142,7 +144,7 @@ def _look(path: Path, st: os.stat_result, cid: str) -> None:
     try:
         if not st.st_size:
             raise ClipError("This file is empty.")
-        p = ff.probe(path)
+        p = ff.probe(path, measure=True)
         if not p.has_video or not p.width or not p.height:
             raise ClipError(NO_PICTURE if p.has_audio else UNREADABLE)
         if p.duration < 0.3:
@@ -184,8 +186,9 @@ def _load() -> None:
         notes.clear()
     try:
         data = json.loads(file.read_text("utf-8"))
-        _known.update({cid: c for cid, c in data["clips"].items() if _thumb(cid).exists()})
         _grabbed.update(data["grabbed"])
+        if data.get("version") == NOTES:
+            _known.update({cid: c for cid, c in data["clips"].items() if _thumb(cid).exists()})
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # no notes yet, or damaged ones: look at every file again
     _loaded_from, _scanned = file, False
@@ -195,7 +198,7 @@ def _save() -> None:
     file = _paths().cache_dir() / "clips.json"
     part = file.with_suffix(".new")
     try:
-        part.write_text(json.dumps({"clips": _known, "grabbed": sorted(_grabbed)}), "utf-8")
+        part.write_text(json.dumps({"version": NOTES, "clips": _known, "grabbed": sorted(_grabbed)}), "utf-8")
         os.replace(part, file)
     except OSError:
         part.unlink(missing_ok=True)  # only a shortcut; without it the next start is slower

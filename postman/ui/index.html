@@ -407,6 +407,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
   <section id="make" aria-labelledby="make-h" hidden>
     <ol class="steps" aria-label="Steps"><li>Song</li><li>Beat</li><li>Clips</li></ol>
     <div class="title"><h1 id="make-h" tabindex="-1">Drop your song</h1><div id="m-bar" hidden></div></div>
+    <div id="c-news" style="display:contents" data-err><div id="c-up" class="tight" hidden><p class="small" role="status"></p><div class="bar"><i></i></div></div></div>
 
     <div id="m-song" class="stack">
       <div class="drops" data-err>
@@ -478,7 +479,6 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
           <p class="small dim">Videos from <a href="https://pixabay.com/videos/" target="_blank" rel="noreferrer noopener">Pixabay</a></p>
         </div>
         <div class="note" id="c-nokey" data-level="warn"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>Stock clips need a free key first. It takes a minute.</span><a class="btn" href="#connections/pixabay">Set it up</a></div>
-        <div id="c-up" class="tight" hidden><p class="small" role="status"></p><div class="bar"><i></i></div></div>
         <details id="c-prob" hidden><summary></summary><ul class="tight small" style="padding-top:8px"></ul></details>
       </div>
       <details id="c-more"><summary>Extras</summary>
@@ -520,6 +520,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
             <div class="seg" id="p-nowseg"><label><input type="radio" name="when" value="now"><span>Right now</span></label><label><input type="radio" name="when" value="schedule"><span>Pick a day and time</span></label></div>
             <div class="stack" id="p-sched">
               <div class="when"><label class="field"><span id="p-dl">Start day</span><input type="date" id="p-date"></label><label class="field"><span>Time</span><input type="time" id="p-time"></label></div>
+              <p class="small" id="p-last" role="status" hidden></p>
               <label class="sw"><span>Vary the time a little<small>So posts don't all land on the same minute</small></span><input type="checkbox" id="p-vary"></label>
             </div>
           </fieldset>
@@ -586,7 +587,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 
 <dialog class="win" id="edit" aria-labelledby="ed-h"><div class="in" data-err>
   <div class="headrow"><h2 id="ed-h"></h2><div class="row" style="gap:4px"><button class="btn icon quiet" id="ed-prev" aria-label="Video before"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button><button class="btn icon quiet" id="ed-next" aria-label="Next video"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button><button class="btn icon quiet" id="ed-x" aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div></div>
-  <p class="note" id="ed-lock" hidden><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>On the calendar. Cancel its posts there to change it.</span></p>
+  <p class="note" id="ed-lock" hidden><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span></span></p>
   <div class="editor">
     <div class="stamp"><div class="media" id="ed-media"></div></div>
     <div class="stack two">
@@ -668,7 +669,7 @@ const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(va
 const pad = n => String(n).padStart(2, '0');
 const dayKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const fromKey = key => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
-const fmt = opts => { const f = new Intl.DateTimeFormat(undefined, opts); return d => f.format(d); };
+const fmt = opts => d => new Intl.DateTimeFormat(undefined, opts).format(d); // made fresh each time: a kept one stays in the old time zone when the Mac travels
 const asTime = fmt({ hour: 'numeric', minute: '2-digit' });
 const asDay = fmt({ weekday: 'long', day: 'numeric', month: 'long' });
 const asShort = fmt({ weekday: 'short', day: 'numeric', month: 'short' });
@@ -751,7 +752,7 @@ async function openLater(getUrl) {
 }
 
 /* ---------- state ---------- */
-let S = null, lastText = '', pollTimer;
+let S = null, lastText = '', pollTimer, zone;
 const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) };
 const songOf = id => S.songs.find(s => s.id === id);
 const videoOf = id => S.videos.find(v => v.id === id);
@@ -759,6 +760,10 @@ const making = v => v.status === 'queued' || v.status === 'rendering';
 const isBusy = () => S && (S.jobs.message || S.jobs.rendering || S.jobs.queued || S.jobs.sending || S.songs.some(s => s.status === 'analysing') || S.posts.some(p => ['sending', 'processing'].includes(p.status)) || waitingFor);
 const connected = p => !!S.connections[p]?.ok;
 const nothingConnected = () => !PLATFORMS.some(connected);
+
+const typing = () => /^(text|password|url|number|date|time)/.test(document.activeElement?.type);
+// Review is where videos are watched and the plan is filled in. It shows the new times without loading again.
+const inTheMiddle = () => typing() || beat.playing || route().view === 'review' || document.querySelector('dialog[open], [aria-busy=true], #m-up:not([hidden]), #c-up:not([hidden])');
 
 async function refresh() {
   clearTimeout(pollTimer);
@@ -768,6 +773,8 @@ async function refresh() {
     if (!res.ok) throw new Error();
     show($('offline'), false);
     if (text !== lastText) { S = JSON.parse(text); lastText = text; paint(); }
+    zone ||= S.timezone; // when the Mac travels, what is already on the page still shows the old times
+    if (zone !== S.timezone && !inTheMiddle()) return location.reload();
   } catch (e) {
     if (e instanceof TypeError || !S) show($('offline'), true); else console.info(e);
   }
@@ -794,6 +801,7 @@ function arrive() {
   scrollTo(0, 0);
   if (here) all('h1', $(view)).find(e => e.offsetParent)?.focus({ preventScroll: true });
   here = location.hash || '#make';
+  if (S && zone !== S.timezone) refresh(); // the reload waited for this
 }
 addEventListener('hashchange', arrive);
 $('burger').onclick = () => $('menu').showModal();
@@ -841,7 +849,7 @@ on('foot-quit', async () => {
 });
 
 /* ---------- Make ---------- */
-const M = saved('postman.make', { song: null, mode: 'folder', mix: false, picked: [], term: '', hooks: '' });
+const M = saved('postman.make', { song: null, mode: 'folder', mix: false, picked: [], term: '', words: {} }); // words: what was typed for the videos, per song
 const keepM = () => save('postman.make', M);
 let recheck = false, waitingCover = null;
 const picture = song => h('span', { class: 'art' }, icon('music'), song.has_cover && h('img', { src: `/api/songs/${song.id}/cover`, alt: '' }));
@@ -858,6 +866,11 @@ paintView.make = () => {
   });
   txt($('make-h'), { song: 'Drop your song', listen: 'Listening', failed: "That song didn't work", beat: 'On the beat?', clips: 'Which clips?' }[step]);
   show($('m-song'), step === 'song'); show($('m-bar'), song); show($('m-listen'), step === 'listen'); show($('m-failed'), step === 'failed'); show($('m-beat'), step === 'beat'); show($('m-clips'), step === 'clips');
+  // Clips can be dropped on any step, so how that goes is told on the step that shows.
+  const news = $('c-news'), near = step === 'clips' ? $('c-nokey') : $('make').querySelector('.title');
+  if (news.previousElementSibling !== near) near.after(news);
+  if (news.song && !M.song) clearError(news); // on to another song: that is old news
+  news.song = M.song;
   if (step === 'song') paintSongs();
   if (song) paintBar(song);
   if (step === 'listen') { $('m-listen').querySelector('.bar').classList.toggle('idle', !song.progress); $('m-listen').querySelector('i').style.width = song.progress ? percent(song.progress) + '%' : ''; }
@@ -908,22 +921,22 @@ async function sendCover(file, from) {
   const form = new FormData(); form.append('file', file);
   try { clearError(from); await upload(`/api/songs/${M.song}/cover`, form, () => {}); await refresh(); toast('Cover art saved'); } catch (e) { complain(from, e.message, e.status); }
 }
-async function sendClips(files, from) {
+async function sendClips(files) {
   if (!files.length) return;
   const form = new FormData(); for (const f of files) form.append('files', f);
   const box = $('c-up'), bar = box.querySelector('i');
   try {
-    clearError(from); show(box, true); txt(box.firstElementChild, `Adding ${plural(files.length, 'clip')}`); bar.style.width = '0';
+    clearError($('f-clips')); clearError(box); show(box, true); txt(box.firstElementChild, `Adding ${plural(files.length, 'clip')}`); bar.style.width = '0'; box.scrollIntoView({ block: 'nearest' });
     const { added, problems = [] } = await upload('/api/clips', form, p => { bar.style.width = p * 100 + '%'; if (p === 1) txt(box.firstElementChild, 'Looking through them'); });
     await refresh();
-    toast(`${plural(added, 'clip')} added`);
-    if (problems.length) complain(from, `${plural(problems.length, 'file')} left out. ${problems[0].name}: ${problems[0].why}`);
-  } catch (e) { complain(from, e.message, e.status); }
+    toast(`${plural(added, 'clip')} added${problems.length ? `, ${problems.length} left out` : ''}`);
+    if (problems.length) complain(box, `${plural(problems.length, 'file')} left out. ${problems[0].why.includes(problems[0].name) ? '' : problems[0].name + ': '}${problems[0].why}`);
+  } catch (e) { complain(box, e.message, e.status); }
   show(box, false);
 }
 $('f-song').onchange = e => { if (e.target.files[0]) sendSong(e.target.files[0]); e.target.value = ''; };
 $('f-cover').onchange = e => { if (e.target.files[0]) holdCover(e.target.files[0]); e.target.value = ''; };
-$('f-clips').onchange = e => { sendClips([...e.target.files], e.target); e.target.value = ''; };
+$('f-clips').onchange = e => { sendClips([...e.target.files]); e.target.value = ''; };
 $('m-other').onclick = () => { M.song = null; keepM(); paint(); };
 
 // Drop anything, anywhere. The kind of file decides where it goes.
@@ -943,7 +956,7 @@ addEventListener('drop', e => {
   go('make');
   if (song) { M.song = null; paint(); if (cover) holdCover(cover); sendSong(song); }
   else if (cover) songOf(M.song) ? sendCover(cover, $('m-bar')) : holdCover(cover);
-  if (clipFiles.length) sendClips(clipFiles, $('f-clips'));
+  if (clipFiles.length) sendClips(clipFiles);
 });
 
 function openInfo() {
@@ -966,7 +979,7 @@ $('s-beat').onclick = () => { recheck = true; $('info').close(); paint(); };
 on('s-del', async () => {
   const s = songOf(M.song);
   if (!await ask({ title: 'Delete this song?', text: `"${s.title}" and its cover art leave Mr. Postman.`, yes: 'Delete it' })) return;
-  await call('DELETE', `/api/songs/${s.id}`); M.song = null; keepM(); $('info').close(); toast('Song deleted'); await refresh();
+  await call('DELETE', `/api/songs/${s.id}`); M.song = null; delete M.words[s.id]; keepM(); $('info').close(); toast('Song deleted'); await refresh();
 });
 
 /* ---------- beat check ---------- */
@@ -976,7 +989,7 @@ const beat = {
   open(song) {
     this.a = song.analysis;
     if (this.song !== song.id) {
-      this.close(); this.song = song.id; this.heard = 0;
+      this.close(); this.song = song.id; this.heard = 0; $('b-bpm').dirty = false;
       this.at = this.bestStart(); this.fetchSound(song);
     }
     const a = this.a, unsure = !a.tempo_ok ? 'I was not sure about the tempo. Listen closely.' : !a.bar_ok ? 'I was not sure where beat 1 is. Listen closely.' : !a.drops.length || !a.drop_ok ? 'I was not sure where the drop is.' : '';
@@ -1175,7 +1188,8 @@ function paintClips() {
   txt($('c-mixt'), M.mode === 'stock' ? 'Mix in my own clips too' : 'Mix in stock clips too');
   $('c-mix').checked = M.mix;
   if (document.activeElement !== $('c-term')) $('c-term').value = M.term;
-  if (document.activeElement !== $('c-hooks')) $('c-hooks').value = M.hooks;
+  const words = $('c-hooks');
+  if (words.song !== M.song || document.activeElement !== words) { words.song = M.song; words.value = M.words[M.song] || ''; }
   const bad = c.problems || [];
   show($('c-prob'), bad.length && M.mode !== 'stock'); txt($('c-prob').firstElementChild, `${plural(bad.length, "file")} I can't use`);
   sync($('c-prob').lastElementChild, bad, p => p.name + p.why, p => h('li', {}, h('b', {}, p.name), ` ${p.why}`));
@@ -1183,7 +1197,7 @@ function paintClips() {
 for (const r of all('input[name=mode]')) r.onchange = () => { M.mode = r.value; keepM(); clearError($('go-one')); paint(); };
 $('c-mix').onchange = e => { M.mix = e.target.checked; keepM(); paint(); };
 $('c-term').oninput = e => { M.term = e.target.value; keepM(); };
-$('c-hooks').oninput = e => { M.hooks = e.target.value; keepM(); };
+$('c-hooks').oninput = e => { M.words[M.song] = e.target.value; keepM(); };
 on('c-open', () => call('POST', '/api/open', { what: 'clips' }));
 on('px-find', () => {
   const term = $('px-term').value.trim();
@@ -1237,12 +1251,12 @@ async function makeVideos(count) {
   if (mode === 'pick' && !clips.picked.size) throw new Error('Choose at least one clip first.');
   if (mode === 'folder' && !c.count) throw new Error('Your clips folder is empty. Add some clips first.');
   if ((mode === 'stock' || mode === 'mix') && !S.keys.pixabay) throw new Error('Stock clips need a free key first. Press "Set it up".');
-  const hooks = M.hooks.split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [] };
+  const hooks = (M.words[M.song] || '').split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [] };
   if ((mode === 'stock' || mode === 'mix') && M.term.trim()) body.stock_term = M.term.trim();
   if (hooks.length) body.hooks = hooks;
   const { video_ids } = await call('POST', '/api/batches', body);
-  await refresh();
-  R.batch = videoOf(video_ids[0])?.batch_id ?? null; P.when = count === 1 ? 'now' : 'schedule'; P.only = null;
+  clearError($('c-up')); await refresh();
+  R.batch = videoOf(video_ids[0])?.batch_id ?? null; P.when = count === 1 ? 'now' : 'schedule'; P.only = null; P.mine = false;
   go('review');
 }
 on('go-one', () => makeVideos(1));
@@ -1320,7 +1334,7 @@ async function removeVideo(id) {
   if (playing?.id === id) stopVideos();
   await call('DELETE', `/api/videos/${id}`); await refresh(); toast('Video deleted'); return true;
 }
-const todo = () => { const b = thisBatch(); return P.only ? [videoOf(P.only)].filter(v => v?.status === 'ready') : (b?.videos || []).filter(v => v.status === 'ready' && !onCalendar(v)); };
+const todo = () => (P.only ? P.only.map(videoOf) : thisBatch()?.videos || []).filter(v => v?.status === 'ready' && !onCalendar(v));
 
 paintView.review = () => {
   const b = thisBatch(), posting = route().extra === 'post';
@@ -1352,7 +1366,7 @@ paintView.review = () => {
   show(next, finished || (ready.length && !wait.length)); attr(next, 'href', finished ? '#calendar' : '#review/post');
   txt(next, finished ? 'See the calendar' : ready.length === 1 ? 'Next: post it' : 'Next: where and when');
 };
-$('r-batch').onchange = e => { R.batch = batches().find(b => String(b.id) === e.target.value).id; stopVideos(); paint(); };
+$('r-batch').onchange = e => { R.batch = batches().find(b => String(b.id) === e.target.value).id; P.only = null; P.mine = false; stopVideos(); paint(); };
 $('r-partial').onclick = () => { P.only = null; go('review/post'); };
 $('r-next').onclick = () => { P.only = null; };
 
@@ -1408,6 +1422,8 @@ const editor = {
     }
     const bar = $('ed-media').querySelector('.bar i'); if (bar) bar.style.width = percent(v.progress) + '%';
     const locked = onCalendar(v); // what was approved is what goes out
+    const live = S.posts.filter(p => p.video_id === v.id && post.active(p)), out = live.filter(p => p.status === 'posted');
+    txt($('ed-lock').lastElementChild, out.length ? `Already out on ${names(out)}, so it can't change any more.` : live.every(post.movable) ? 'On the calendar. Cancel its posts there to change it.' : "On the calendar, so it can't change right now.");
     show($('ed-lock'), locked); show($('ed-hint'), !locked); show($('ed-save'), !locked);
     for (const f of [$('ed-hook'), ...all('[data-k]', $('ed-caps'))]) f.readOnly = locked;
     show($('ed-only'), v.status === 'ready' && !locked && list.length > 1); show($('ed-mix'), !making(v) && !locked);
@@ -1416,7 +1432,7 @@ const editor = {
 on('ed-save', async () => { await editor.save(); });
 on('ed-mix', async () => { await editor.save(); await remix(editor.id); });
 on('ed-del', async () => { if (await removeVideo(editor.id)) { editor.id = null; $('edit').close(); } });
-on('ed-only', async () => { await editor.save(); const v = videoOf(editor.id); P.only = v.id; R.batch = v.batch_id; if (v.status !== 'ready') throw new Error('Wait until it is made again, then post it.'); $('edit').close(); go('review/post'); });
+on('ed-only', async () => { await editor.save(); const v = videoOf(editor.id); P.only = [v.id]; R.batch = v.batch_id; if (v.status !== 'ready') throw new Error('Wait until it is made again, then post it.'); $('edit').close(); go('review/post'); });
 on('ed-prev', () => editor.step(-1)); on('ed-next', () => editor.step(1));
 const closeEditor = () => run($('ed-x'), async () => { await editor.leave(); $('edit').close(); });
 $('ed-x').onclick = closeEditor;
@@ -1424,20 +1440,43 @@ $('edit').addEventListener('cancel', e => { if (editor.dirty()) { e.preventDefau
 $('edit').addEventListener('close', () => { $('ed-media').querySelector('video')?.pause(); editor.id = null; });
 
 /* ---------- where and when ---------- */
-const P = { when: null, only: null, ...saved('postman.post', { on: null, time: '18:00', vary: true, cadence: {} }), date: '' };
+// only: the videos this is about. mine: the person picked the day. videos and plan: what the answers and the tick were given for. shown: what the button sends.
+const P = { when: null, only: null, ...saved('postman.post', { on: null, time: '18:00', vary: true, cadence: {} }), date: '', mine: false, videos: '', plan: '', changed: false, shown: null };
 const keepP = () => save('postman.post', { on: P.on, time: P.time, vary: P.vary, cadence: P.cadence });
 // TikTok's own names on the left. There is no default on purpose: TikTok wants the person to choose every time.
 const PRIVACY = { PUBLIC_TO_EVERYONE: 'Everyone', FOLLOWER_OF_CREATOR: 'My followers', MUTUAL_FOLLOW_FRIENDS: 'Friends (you follow each other)', SELF_ONLY: 'Only me' };
 const EVERY = { daily: 'Every day', every2: 'Every 2 days', every3: 'Every 3 days' };
 const chosen = () => PLATFORMS.filter(p => connected(p) && (P.on ? P.on.includes(p) : true));
 const isNow = () => P.when === 'now' && todo().length === 1;
+const waitingDays = places => S.posts.filter(p => p.when && places.includes(p.platform) && post.active(p) && p.status !== 'posted').map(p => dayKey(whenOf(p)));
+const daysOn = (key, n) => { const d = fromKey(key); d.setDate(d.getDate() + n); return dayKey(d); };
+const sharedDays = (from, count, taken) => taken.length ? Array.from({ length: count }, (_, i) => daysOn(from, i)).filter(day => taken.includes(day)).length : 0;
+function firstDay(count, places, taken) {
+  const now = new Date(), today = dayKey(now), shared = day => sharedDays(day, count, taken);
+  if (count === 1) return new Date(`${today}T${P.time}`) > now ? today : daysOn(today, 1);
+  let day = daysOn(today, 1); while (shared(day)) day = daysOn(day, 1); // enough free days in a row, so no day gets two
+  // Facebook takes nothing more than 29 days ahead. Sharing a few days is better than a refusal, a month on top of another month is not.
+  const early = Array.from({ length: Math.max(1, 29 - count) }, (_, i) => daysOn(today, i + 1));
+  if (!places.includes('facebook') || day <= early.at(-1)) return day;
+  const best = early.reduce((a, b) => shared(b) < shared(a) ? b : a);
+  return shared(best) <= count / 2 ? best : day;
+}
+function cleanAnswers() { // they belong to these videos on this account only
+  $('tt-privacy').value = ''; for (const id of ['tt-comment', 'tt-duet', 'tt-stitch', 'tt-own', 'tt-paid', 'p-seen']) $(id).checked = false;
+  P.changed = false;
+}
 
 function paintPost() {
-  const list = todo(), one = list.length === 1, picked = chosen(), today = dayKey(new Date());
+  P.only ||= todo().map(v => v.id); // a video that gets finished meanwhile does not slip in
+  const list = todo(), one = list.length === 1, picked = chosen(), today = dayKey(new Date()), taken = waitingDays(picked), last = taken.sort().at(-1) || '';
   if (!P.when) P.when = one ? 'now' : 'schedule';
-  if (!P.date || P.date < today) { const d = new Date(), soon = one && new Date(`${today}T${P.time}`) > d; if (!soon) d.setDate(d.getDate() + 1); P.date = dayKey(d); }
-  const now = isNow();
-  sync($('p-plats'), PLATFORMS, p => p + connected(p), p => {
+  if (!P.mine) P.date = firstDay(list.length, picked, taken);
+  const now = isNow(), nameOf = p => S.connections[p]?.name || '';
+  const videos = list.map(seenKey) + nameOf('tiktok'), plan = JSON.stringify([picked.map(p => [p, nameOf(p), one || P.cadence[p] || 'daily']), now || [P.date, P.time, P.vary]]);
+  if (videos !== P.videos) cleanAnswers();
+  else if (plan !== P.plan && $('p-seen').checked) { $('p-seen').checked = false; P.changed = true; }
+  P.videos = videos; P.plan = plan; P.shown = { ids: list.map(v => v.id), places: picked, now };
+  sync($('p-plats'), PLATFORMS, p => p + connected(p) + nameOf(p), p => {
     const ok = connected(p), c = S.connections[p] || {};
     if (!ok) return h('div', { class: 'plat sw off' }, logo(p), h('span', {}, NAMES[p], h('small', {}, 'Not connected')), h('a', { class: 'btn', href: `#connections/${p}`, 'aria-label': `Connect ${NAMES[p]}` }, 'Connect'));
     return h('div', { class: 'plat sw' },
@@ -1451,7 +1490,10 @@ function paintPost() {
   });
   show($('p-nowseg'), one); for (const r of all('[name=when]')) r.checked = r.value === (now ? 'now' : 'schedule');
   show($('p-sched'), !now); txt($('p-dl'), one ? 'Day' : 'Start day');
-  $('p-date').min = today; if (document.activeElement !== $('p-date')) $('p-date').value = P.date;
+  attr($('p-date'), 'min', today); // written only when it differs: writing it makes the box forget the digits being typed
+  if ((!P.mine || document.activeElement !== $('p-date')) && $('p-date').value !== P.date) $('p-date').value = P.date;
+  show($('p-last'), !one && last > today);
+  if (last) txt($('p-last'), `Posts are already waiting until ${asShort(fromKey(last))}.${!P.date ? '' : P.date === daysOn(last, 1) ? ' This starts the day after.' : sharedDays(P.date, list.length, taken) ? ' Some of these days already have one.' : ' These days are still free.'}`);
   if (document.activeElement !== $('p-time')) $('p-time').value = P.time;
   $('p-vary').checked = P.vary;
   const tt = picked.includes('tiktok'); show($('p-tt'), tt); show($('p-consent'), tt); show($('p-branded'), $('tt-paid').checked);
@@ -1479,28 +1521,30 @@ function missing() {
     if (new Date(`${P.date}T${P.time}`) < Date.now()) return ['That time has already passed. Pick a later one.', $('p-time')];
   }
   if (tt && !$('tt-privacy').value) return ['Choose who can see it on TikTok.', $('tt-privacy')];
+  if (P.changed) return ['Something here changed. Look it over, then tick the box again.', $('p-seen')];
   if (!$('p-seen').checked) return [todo().length === 1 ? 'Watch the video first, then tick the box.' : 'Watch the videos first, then tick the box.', $('p-seen')];
 }
 for (const r of all('[name=when]')) r.onchange = () => { P.when = r.value; clearError($('p-go')); paint(); };
-$('p-date').onchange = e => { P.date = e.target.value; clearError($('p-go')); paint(); };
+$('p-date').onchange = e => { P.date = e.target.value; P.mine = true; clearError($('p-go')); paint(); };
 $('p-time').onchange = e => { P.time = e.target.value; keepP(); clearError($('p-go')); paint(); };
 $('p-vary').onchange = e => { P.vary = e.target.checked; keepP(); paint(); };
 $('tt-own').onchange = e => { if (e.target.checked) $('tt-paid').checked = false; paint(); };
 $('tt-paid').onchange = e => { if (e.target.checked) { $('tt-own').checked = false; if ($('tt-privacy').value === 'SELF_ONLY') { $('tt-privacy').value = ''; toast('Paid videos can\'t be "Only me" on TikTok'); } } paint(); };
-$('tt-privacy').onchange = $('p-seen').onchange = () => clearError($('p-go'));
+$('tt-privacy').onchange = () => clearError($('p-go'));
+$('p-seen').onchange = () => { P.changed = false; clearError($('p-go')); };
 $('p-form').addEventListener('submit', e => {
   e.preventDefault();
   run($('p-go'), async () => {
+    await refresh(); // the page can be a few seconds behind, and what was agreed to has to be true right now
+    if (!todo().length) return;
     const gap = missing();
     if (gap) { gap[1]?.focus(); throw new Error(gap[0]); }
-    const list = todo(), now = isNow(), platforms = chosen();
-    const body = { video_ids: list.map(v => v.id), platforms, when: now ? 'now' : 'schedule', vary: !now && P.vary, cadence: Object.fromEntries(platforms.map(p => [p, list.length > 1 && P.cadence[p] || 'daily'])), previewed: true, consent: true };
+    const { ids, places: platforms, now } = P.shown;
+    const body = { video_ids: ids, platforms, when: now ? 'now' : 'schedule', vary: !now && P.vary, cadence: Object.fromEntries(platforms.map(p => [p, ids.length > 1 && P.cadence[p] || 'daily'])), previewed: true, consent: true };
     if (!now) { body.start_date = P.date; body.time = P.time; }
     if (platforms.includes('tiktok')) body.tiktok = { privacy: $('tt-privacy').value, allow_comment: $('tt-comment').checked, allow_duet: $('tt-duet').checked, allow_stitch: $('tt-stitch').checked, commercial: $('tt-paid').checked ? 'brand_content' : $('tt-own').checked ? 'brand_organic' : 'none' };
     const { posts } = await call('POST', '/api/approve', body);
-    // The next approval starts clean: these answers belong to these videos only.
-    for (const id of ['tt-privacy']) $(id).value = ''; for (const id of ['tt-comment', 'tt-duet', 'tt-stitch', 'tt-own', 'tt-paid', 'p-seen']) $(id).checked = false;
-    P.only = P.when = null;
+    cleanAnswers(); P.only = P.when = null; P.mine = false;
     const first = posts.map(p => p.when).filter(Boolean).sort()[0], day = now || !first ? new Date() : new Date(first);
     await refresh(); C.go(dayKey(day)); go('calendar');
     toast(now ? 'Sending it now. Watch it here.' : `Done. ${plural(posts.length, 'post')} on the calendar.`);
@@ -1520,6 +1564,12 @@ function groups(day) { // one group is one video with everything it does that da
   return [...m].map(([id, posts]) => ({ id, posts: posts.sort((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform)), at: new Date(Math.min(...posts.map(whenOf))) })).sort((a, b) => a.at - b.at);
 }
 const worst = posts => URGENT.find(s => posts.some(p => p.status === s));
+const names = posts => { const list = posts.map(p => SHORT[p.platform]), end = list.pop(); return list.length ? `${list.join(', ')} and ${end}` : end; };
+// One place that keeps a video is enough to keep it off the list of videos to schedule, so only promise what is true.
+const afterCancel = posts => {
+  const kept = S.posts.filter(p => p.video_id === posts[0].video_id && post.active(p) && !posts.some(x => x.id === p.id));
+  return kept.length ? `${names(kept)} ${kept.length === 1 ? 'keeps' : 'keep'} this video, so you can't schedule it again. You can always make a new one.` : 'The video stays. You can schedule it again.';
+};
 const summary = posts => { const w = worst(posts), n = posts.filter(p => p.status === w).length; return n === posts.length || w === 'posted' ? WORDS[w] : `${n} ${WORDS[w].toLowerCase()}`; };
 
 paintView.calendar = () => {
@@ -1611,7 +1661,7 @@ function makeGroup(g) {
     h('div', { class: 'row', 'data-acts': true },
       h('button', { class: 'btn', onclick: () => { const at = new Date(Math.min(...live().map(whenOf))); date.value = dayKey(at); time.value = `${pad(at.getHours())}:${pad(at.getMinutes())}`; show(form, form.hidden); } }, icon('calendar'), 'Move'),
       h('button', { class: 'btn quiet', onclick: e => run(e.currentTarget, async () => {
-        const posts = live(); if (!await ask({ title: `Cancel ${posts.length === 1 ? 'this post' : `these ${posts.length} posts`}?`, text: 'The video stays. You can schedule it again.', yes: posts.length === 1 ? 'Cancel the post' : 'Cancel them', no: 'Keep' })) return;
+        const posts = live(); if (!await ask({ title: `Cancel ${posts.length === 1 ? 'this post' : `these ${posts.length} posts`}?`, text: afterCancel(posts), yes: posts.length === 1 ? 'Cancel the post' : 'Cancel them', no: 'Keep' })) return;
         try { for (const p of posts) await call('POST', `/api/posts/${p.id}/cancel`); } finally { await refresh(); } toast('Cancelled');
       }) }, 'Cancel all')), form, h('div', { class: 'tight', 'data-rows': true }));
   return el;
@@ -1634,7 +1684,7 @@ function patchGroup(el, g) {
     const help = p.status === 'unsure' ? `Did this post go out? I lost the connection while sending it. Look on ${SHORT[p.platform]}, then tell me.` : ['failed', 'processing', 'approved', 'scheduled'].includes(p.status) ? p.detail : '';
     txt(why, help); show(why, help);
     acts.replaceChildren(...{ unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false })], failed: [act('Try again', 'retry', undefined, 'hot'), act('Leave it', 'cancel')] }[p.status] || []);
-    if (post.movable(p) && g.posts.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: 'The other places still get it.', yes: 'Cancel it', no: 'Keep it' })) { await call('POST', `/api/posts/${p.id}/cancel`); await refresh(); toast('Cancelled'); } }) }, icon('x')));
+    if (post.movable(p) && g.posts.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) { await call('POST', `/api/posts/${p.id}/cancel`); await refresh(); toast('Cancelled'); } }) }, icon('x')));
   });
 }
 function postmark(d) {
@@ -1674,7 +1724,8 @@ function makeConn(p) {
       await call('DELETE', `/api/connections/${p}`); await refresh(); toast(`${SHORT[p]} disconnected`);
     }) }, 'Disconnect')));
   if (p === 'youtube' || p === 'facebook') el.append(h('label', { class: 'sw' }, h('span', {}, 'Send through Zernio instead', h('small', {}, 'Easier to set up. Paid after 2 accounts.')), h('input', { type: 'checkbox', onchange: e => { const box = e.target; run(box, async () => { try { await call('PUT', '/api/settings', { routes: { ...S.settings?.routes, [p]: box.checked ? 'zernio' : 'direct' } }); } finally { lastText = ''; await refresh(); } }); } })));
-  else el.append(h('p', { class: 'dim small' }, 'Goes through Zernio, free for TikTok and Instagram.', ' ', h('button', { class: 'link', 'data-key': true, onclick: () => { guide.at.zernio = 2; guide.open('zernio', p); } }, 'Change the Zernio key')));
+  if (p === 'youtube') el.append(h('button', { class: 'link', style: 'justify-self:start', 'data-key': true, onclick: () => { guide.at.youtube = 1; guide.open('youtube', p); } }, 'Change the Google key'));
+  if (p === 'tiktok' || p === 'instagram') el.append(h('p', { class: 'dim small' }, 'Goes through Zernio, free for TikTok and Instagram.', ' ', h('button', { class: 'link', 'data-key': true, onclick: () => { guide.at.zernio = 2; guide.open('zernio', p); } }, 'Change the Zernio key')));
   return el;
 }
 function patchConn(el, p) {
@@ -1690,7 +1741,7 @@ function patchConn(el, p) {
   if (c.ok && waitingFor === p) { waitingFor = null; toast(`${SHORT[p]} is connected`); if ($('guide').open) $('guide').close(); }
   const sw = el.querySelector('input[type=checkbox]'), key = el.querySelector('[data-key]');
   if (sw && sw.getAttribute('aria-busy') !== 'true') sw.checked = routeOf(p) === 'zernio';
-  if (key) show(key, S.keys.zernio);
+  if (key) show(key, p === 'youtube' ? !c.ok && routeOf(p) === 'direct' && S.keys.youtube_client : S.keys.zernio);
 }
 async function saveKey(name, value) {
   value = value.trim(); if (!value) throw new Error('Paste the key first.');

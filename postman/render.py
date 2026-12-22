@@ -6,9 +6,11 @@ cut can only land on the frame the plan says: no clip is ever joined to another 
 
 import os
 import queue
+import re
 import subprocess
 import tempfile
 import threading
+import uuid
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +27,8 @@ CEILING = 10 ** (-1 / 20)          # -1 dBTP
 FLASH = (0.92, 0.55, 0.22)         # how white the drop frame and the two after it are
 PUNCH, PUNCH_FRAMES = 0.17, 3.2    # extra zoom on the drop frame, and how fast it lets go
 SPIN_UP = 3                        # segments decoded ahead of time
+HOLD = 5                           # a clip this many frames short stands still: jumping back for a blink looks like a mistake
+LEAD = 2                           # seconds a camcorder clip is read early: the longest time between two of its key frames
 STUCK = 90                         # seconds without a single frame before a clip counts as broken
 
 GRADES = {
@@ -159,13 +163,15 @@ class _Decoder(threading.Thread):
         # A blurred background is worked on small and blown up at the end: same look, a tenth of the work.
         w, h = (self.w // 8 // 2 * 2, self.h // 8 // 2 * 2) if shot.soft else (self.w, self.h)
         look, folder = ff.picture_filters(probe, w, h)
-        chain = ["fps=30", *look]
+        start = max(start, 0)
+        lead = min(start, LEAD) if probe.lands_late else 0
+        chain = [f"trim=start={lead:.4f}" if lead else "", "fps=30", *look]
         if loop:
             chain.append(f"loop=loop=-1:size={need}:start=0")
         chain += [GRADES.get(self.grade, ""), _zoom_filter(shot)]
         if shot.soft:
             chain += ["gblur=sigma=4.5", "lutyuv=y=16+(val-16)*0.58:u=128+(val-128)*0.75:v=128+(val-128)*0.75", f"scale={self.w}:{self.h}:flags=bicubic"]
-        args = ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{max(start, 0):.4f}", "-i", os.path.abspath(shot.path),
+        args = ["-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{start - lead:.4f}", "-i", os.path.abspath(shot.path),
                 "-map", "0:V:0", "-an", "-sn", "-dn", "-vf", ",".join(c for c in chain if c),
                 "-frames:v", str(need), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
         return args, folder
@@ -180,8 +186,10 @@ class _Decoder(threading.Thread):
                     frame = np.empty(size, np.uint8)
                     if self.process.stdout.readinto(frame.data) != size:
                         break
-                    self._put(frame)
                     got += 1
+                    if 0 < need - got <= HOLD:
+                        self.last = frame.copy()  # the frame itself gets drawn on
+                    self._put(frame)
             finally:
                 self.process.stdout.close()
                 self.process.kill()
@@ -203,10 +211,14 @@ class _Decoder(threading.Thread):
             if not self.probe.has_video:
                 raise FFError(f"“{Path(shot.path).name}” has no picture in it, only sound. Take it out of your clips.")
             got, detail = self._pump(shot.src_start, shot.frames, loop=False)
-            if got < shot.frames and not self.stopped.is_set():  # ran out of clip: go round again from its start
+            short = shot.frames - got
+            if got and short <= HOLD:
+                for _ in range(short):
+                    self._put(self.last.copy())
+            elif short and not self.stopped.is_set():  # ran out of clip: go round again from its start
                 self.shot = _Shot(**{**vars(shot), "first": shot.first + got})
-                more, detail = self._pump(0, shot.frames - got, loop=True)
-                if got + more < shot.frames and not self.stopped.is_set():
+                more, detail = self._pump(0, short, loop=True)
+                if more < short and not self.stopped.is_set():
                     raise ff.problem(shot.path, detail)
         except Exception as e:  # handed to the main thread, which raises it
             self._put(e)
@@ -359,6 +371,16 @@ def _encoder(audio: Path, out: Path, w: int, h: int, preview: bool, log) -> subp
     ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
 
 
+def _part(out: Path) -> Path:
+    """A hidden name to work under, new every time: when Mr. Postman is killed, its encoder lives on for a moment and
+    still writes to the old one. What such a render left behind is thrown away here."""
+    old = re.compile(rf"\.{re.escape(out.stem)}(\.[0-9a-f]{{8}})?\.part\.mp4")
+    for file in out.parent.iterdir():
+        if old.fullmatch(file.name):
+            file.unlink(missing_ok=True)
+    return out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part.mp4")
+
+
 def render(plan: dict, out_path, on_progress=None, preview: bool = False) -> dict:
     """Makes the video. `on_progress` gets a number from 0 to 1. If it raises, the render stops and cleans up."""
     w, h = (540, 960) if preview else (int(plan.get("width") or 1080), int(plan.get("height") or 1920))
@@ -366,10 +388,10 @@ def render(plan: dict, out_path, on_progress=None, preview: bool = False) -> dic
     seconds = total / 30
     out = Path(out_path).absolute()
     out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(f".{out.stem}.part.mp4")  # the real name only ever holds a finished video
+    part = _part(out)  # the real name only ever holds a finished video
     thumb = paths.thumbs_dir() / f"{out.stem}.jpg"
     drop = plan.get("drop_frame")
-    flash = {drop + i: a for i, a in enumerate(FLASH)} if plan.get("flash") and drop is not None else {}
+    flash = {drop + i: a for i, a in enumerate(FLASH)} if plan.get("flash") and drop else {}  # not on the first frame
     thumb_at = min(total - 1, drop + 12 if drop is not None else total // 3)
 
     def tell(done: float) -> None:

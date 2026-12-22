@@ -2,6 +2,7 @@
 
 import errno
 import io
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -24,7 +25,7 @@ class FakeFF:
     def exe(self):
         return "ffmpeg"
 
-    def probe(self, path):
+    def probe(self, path, measure=False):
         self.looked.append(Path(path).name)
         words = Path(path).read_bytes().split()
         if not words or words[0] not in (b"VID", b"SND"):
@@ -128,6 +129,20 @@ def test_a_file_still_being_copied_is_looked_at_again(box, monkeypatch):
     path.write_bytes(b"VID 1080x1920 7")
     assert [c["name"] for c in clips.scan()] == ["big.mp4"]
     assert [p["name"] for p in clips.problems()] == [old.name]
+
+
+def test_notes_from_before_lengths_were_measured_are_made_again(box, monkeypatch):
+    """They hold the length of the longest track, often the sound. What was grabbed before must stay known."""
+    video(box.downloads / "12345678-hd_1080_1920_30fps.mp4")
+    clip = clips.grab_downloads()[0]
+    notes = json.loads((box.cache / "clips.json").read_text())
+    old = {"clips": {clip["id"]: {**notes["clips"][clip["id"]], "duration": 20.0}}, "grabbed": notes["grabbed"]}
+    (box.cache / "clips.json").write_text(json.dumps(old))
+    restart(monkeypatch)
+    assert [(c["id"], c["duration"]) for c in clips.scan()] == [(clip["id"], 12.5)]
+    Path(clip["path"]).unlink()
+    video(box.clips / "mine.mp4")
+    assert clips.grab_downloads() == []
 
 
 def test_scan_says_so_when_the_video_tool_is_missing(box, monkeypatch):
@@ -309,7 +324,12 @@ def test_with_real_ffmpeg(tmp_path, monkeypatch):
     assert (clip["width"], clip["height"], clip["hdr"]) == (180, 320, False)
     assert clip["duration"] == pytest.approx(1, abs=0.1)
     assert Path(clip["thumb"]).read_bytes()[:2] == b"\xff\xd8"
+    subprocess.run([ff.exe(), "-v", "error", "-i", str(source), "-f", "lavfi", "-i", "sine=d=4", "-c:v", "copy",
+                    str(tmp_path / "loud.mp4")], check=True)
+    loud = clips.add_file(tmp_path / "loud.mp4")
+    assert ff.probe(loud["path"]).duration == pytest.approx(4, abs=0.1)   # what the file says: the sound
+    assert loud["duration"] == pytest.approx(1, abs=0.04)                 # what can be shown: the picture
     (Path(clip["path"]).parent / "bad.mp4").write_bytes(source.read_bytes()[:200])
-    assert [c["id"] for c in clips.scan()] == [clip["id"]]
+    assert {c["id"] for c in clips.scan()} == {clip["id"], loud["id"]}
     assert [p["name"] for p in clips.problems()] == ["bad.mp4"]
     assert clips.problems()[0]["why"].startswith("This file ")

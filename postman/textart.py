@@ -4,6 +4,7 @@ All sizes are written for a 1080 x 1920 frame and scaled to the frame that is as
 Everything is drawn at double size and shrunk, which is what makes the edges smooth.
 """
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
@@ -60,14 +61,105 @@ def _has(path: str, char: str) -> bool:
 def _clean(text: str, style: Style) -> tuple[str, str]:
     """The text without emoji or symbols that can't be drawn, and the font file to draw it with."""
     text = unicodedata.normalize("NFC", text or "")
-    text = "".join(c for c in text if c.isspace() or unicodedata.category(c)[0] in "LNPM" or c in "+=<>|~$€£°×÷^`")
+    text = "".join(c for c in text if c.isspace() or unicodedata.category(c)[0] in "LNPM" or c in "+=<>|~$€£°×÷^`\u200c")
     if style.upper:
         text = text.upper()
     letters = {c for c in text if c.isalnum()}
     options = [str(FONTS / style.font), *(str(FONTS / s.font) for s in STYLES.values()), *(f for f in OTHER_FONTS if Path(f).exists())]
     font = max(options, key=lambda f: sum(_has(f, c) for c in letters))  # the first one wins a tie: the style's own font
-    lines = [" ".join("".join(c for c in line if c.isspace() or _has(font, c)).split()) for line in text.splitlines()]
-    return "\n".join(line for line in lines if line), font
+    lines = [" ".join("".join(c for c in line if c.isspace() or c == "\u200c" or _has(font, c)).split()) for line in text.splitlines()]
+    # The half-space of Persian (200c) is never seen itself, but the letters on both sides of it must not join.
+    return _join("\n".join(line for line in lines if line), font).replace("\u200c", ""), font
+
+
+# ---------------------------------------------------------------- Hebrew and Arabic
+
+# Pillow only knows how these are written when the Mac has a library called FriBiDi, and a Mac does not come with it.
+
+MIRROR = str.maketrans("()[]{}<>«»‹›", ")(][}{><»«›‹")
+
+
+@lru_cache(maxsize=1)
+def _shapes() -> dict:
+    """Arabic letter (or "\u0644" with an alef) -> its shape on its own and at the start, middle and end of a word."""
+    shapes = {"\u0640": dict.fromkeys(("isolated", "initial", "medial", "final"), "\u0640")}
+    for char in map(chr, (*range(0xFB50, 0xFBFF + 1), *range(0xFE80, 0xFEFC + 1))):
+        form, *letters = unicodedata.decomposition(char).split() or [""]
+        if form:
+            shapes.setdefault("".join(chr(int(x, 16)) for x in letters), {})[form.strip("<>")] = char
+    return shapes
+
+
+def _kind(char: str) -> str:
+    """Which way a character runs. L or R: a letter. A: an Arabic one. N, M: a digit, western or Arabic.
+    s, c, t: what can belong to a number, like - : %. o: anything else."""
+    kinds = {"L": "L", "R": "R", "AL": "A", "EN": "N", "AN": "M", "ES": "s", "CS": "c", "ET": "t"}
+    return kinds.get(unicodedata.bidirectional(char), "o")
+
+
+def _join(text: str, face: str) -> str:
+    """Arabic letters in the shape that joins them to their neighbours."""
+    if not {"R", "A"} & set(map(_kind, text)):
+        return text
+    text = "".join(c for c in text if unicodedata.category(c) != "Mn")  # vowel marks: hard to place, and rarely written
+    shapes, out = _shapes(), []
+    letters = re.findall("\u0644[\u0622\u0623\u0625\u0627]|.", text, re.S)
+    for before, letter, after in zip(["", *letters], letters, [*letters[1:], ""]):
+        mine = shapes.get(letter, {})
+        start = "final" in mine and "initial" in shapes.get(before, {})
+        end = "initial" in mine and "final" in shapes.get(after, {})
+        shape = mine.get(("isolated", "initial", "final", "medial")[2 * start + end])
+        out.append(shape if shape and _has(face, shape) else letter)
+    return "".join(out)
+
+
+def _side(text: str) -> str:
+    """R when this is a right-to-left text, else L. Its first letter decides."""
+    return next(("L" if k == "L" else "R" for k in map(_kind, text) if k in "LRA"), "L")
+
+
+def _drawn(line: str, side: str) -> str:
+    """The characters of a line in the order they stand from left to right: the Unicode rules (UAX 9) for plain text."""
+    run = "".join(map(_kind, line))
+    if side == "L" and not {"R", "A", "M"} & set(run):
+        return line
+
+    def digits_after(letter: str, digit: str, become: str) -> str:  # the last letter before a digit counts
+        return re.sub(f"(?<={letter})[^LRA]+", lambda m: m[0].replace(digit, become), side + run)[1:]
+
+    run = digits_after("A", "N", "M").replace("A", "R")
+    run = re.sub("(?<=N)[sc](?=N)", "N", run)
+    run = re.sub("(?<=M)c(?=M)", "M", run)
+    run = re.sub("t+(?=N)|(?<=N)t+", lambda m: "N" * len(m[0]), run)
+    run = re.sub("[sct]", "o", run)
+    run = digits_after("L", "N", "L")
+
+    way, way_of, opened, pairs = list(run), {"L": "L", "R": "R", "N": "R", "M": "R"}, [], []
+    for i, c in enumerate(line):
+        if c in "([{":
+            opened.append(i)
+        elif c in ")]}" and (match := [o for o in opened if line[o] == c.translate(MIRROR)]):
+            pairs.append((match[-1], i))
+            opened = [o for o in opened if o < match[-1]]
+    for a, z in sorted(pairs):  # both brackets of a pair run the same way
+        inside = {way_of[x] for x in way[a + 1:z] if x != "o"}
+        if inside:
+            before = next((way_of[x] for x in reversed(way[:a]) if x != "o"), side)
+            way[a] = way[z] = side if side in inside else before
+
+    def between(m) -> str:  # spaces and signs go with the letters around them
+        return m[1] + (way_of[m[1]] if way_of[m[1]] == way_of[m[3]] else side) * len(m[2])
+    run = re.sub("([^o])(o+)(?=([^o]))", between, side + "".join(way) + side)[1:-1]
+
+    def turn(text: str, run: str) -> str:  # last piece first; our own words and numbers stay as they are
+        pieces = [(p[0][0], text[p.start():p.end()]) for p in re.finditer("R+|[^R]+", run)]
+        return "".join(piece[::-1].translate(MIRROR) if kind == "R" else piece for kind, piece in reversed(pieces))
+    if side == "R":
+        return turn(line, run)
+    return "".join(turn(line[p.start():p.end()], p[0]) for p in re.finditer("L+|[^L]+", run))
+
+
+# ---------------------------------------------------------------- the hook
 
 
 def _wrap(text: str, font, width: float, split: bool) -> list[str] | None:
@@ -149,6 +241,8 @@ def hook_png(hook: dict, w: int = 1080, h: int = 1920, box: tuple | None = None)
     if style_name == "big_center" or size < READABLE:
         lines, size = _fit(text, face, style, box)
 
+    side = _side(text)
+    lines = [_drawn(line, side) for line in lines]
     font = _font(face, size * SS)
     widths = [font.getlength(line) for line in lines]
     step, pad_x = style.line * size * SS, style.pad_x * size * SS
@@ -218,7 +312,7 @@ CARDS = {
 }
 
 
-def _open_cover(path, side: int) -> Image.Image:
+def open_cover(path, side: int) -> Image.Image:
     """The cover as plain sRGB, no bigger than needed. Handles CMYK, print and phone colour profiles, and transparency."""
     name = Path(path).name
     if not Path(path).is_file():
@@ -229,8 +323,9 @@ def _open_cover(path, side: int) -> Image.Image:
         profile = img.info.get("icc_profile")
         img = ImageOps.exif_transpose(img)
         if img.mode.startswith("I") or img.mode == "F":  # 16 bit png or tiff
-            low, high = img.convert("F").getextrema()
-            img = img.convert("F").point(lambda v: v * (255 / max(high, 1 if img.mode == "F" else 256))).convert("L")
+            high = img.convert("F").getextrema()[1]
+            white = 1 if img.mode == "F" else 65535 if high > 255 else 255  # not the brightest spot: a dark cover stays dark
+            img = img.convert("F").point(lambda v: v * (255 / max(high, white))).convert("L")
         clear = img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
         alpha = img.convert("RGBA").getchannel("A") if clear else None
         if img.mode in ("P", "PA", "LA", "RGBA", "1"):
@@ -246,13 +341,14 @@ def _open_cover(path, side: int) -> Image.Image:
         img = img.convert("RGB")
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as e:
         raise FFError(f"The cover art “{name}” can't be opened. Save it as a JPG or PNG and add it again.", repr(e))
-    if alpha is not None:  # put see-through art on whichever background it shows up on
+    if alpha is not None and alpha.getextrema()[0] < 255:  # put see-through art on whichever background it shows up on
         alpha = alpha.resize(img.size, Image.LANCZOS)
         seen = img.convert("L").resize((64, 64)), alpha.resize((64, 64))
         weight = sum(seen[1].tobytes()) or 1
         light = sum(a * b for a, b in zip(seen[0].tobytes(), seen[1].tobytes())) / weight
-        back = Image.new("RGB", img.size, (245, 245, 245) if light < 90 else (14, 14, 16))
-        back.paste(img, (0, 0), alpha)
+        room = max(img.width, img.height // 2), max(img.height, img.width // 2)  # a wide logo is never cut below
+        back = Image.new("RGB", room, (245, 245, 245) if light < 90 else (14, 14, 16))
+        back.paste(img, ((back.width - img.width) // 2, (back.height - img.height) // 2), alpha)
         img = back
     if max(img.size) > 2 * min(img.size):  # a very long banner would be a thin strip: keep its middle
         short = min(img.size)
@@ -266,7 +362,7 @@ def cover_png(cover_path, layout: str, w: int = 1080, h: int = 1920) -> Image.Im
     if not card or not cover_path:
         return None
     side = card.size * SS
-    img = _open_cover(cover_path, side)
+    img = open_cover(cover_path, side)
     scale = side / max(img.size)
     img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
     mask = Image.new("L", img.size, 255)

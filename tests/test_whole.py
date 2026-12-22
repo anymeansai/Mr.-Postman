@@ -37,8 +37,9 @@ from postman import ff
 ROOT = Path(__file__).resolve().parents[1]
 HERE = "America/New_York"  # the Mac's own clock; the services must be told UTC
 BEAT = 60 / 174
-COLOURS = ("e02020", "20c030", "2030e0", "e0d020", "d020d0", "20d0d0", "f08020", "f0f0f0")
-STOCK = ("702090", "a0e060", "104060", "f0a0b0")
+# No two of one row are equally bright: some videos come out in black and white, and a cut has to be seen there too.
+COLOURS = ("e02020", "20c030", "2030e0", "e0d020", "d020d0", "20d0d0", "f0a020", "f0f0f0")
+STOCK = ("702090", "a0e060", "4070c0", "f0c0d0")
 SIZES = ("360x640", "640x360", "540x960", "400x400")  # upright, wide, sharp, square
 
 # The real program, told where its four outside addresses are.

@@ -1,7 +1,9 @@
 """Real renders with tiny clips: every frame, the sound position and the file format are checked in the output."""
 
+import re
 import subprocess
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -154,6 +156,44 @@ def test_drop_flash_cover_and_hook(media, tmp_path):
     assert f[10, 38:43, 22:32].min() < 40  # the hook stays readable during the flash
 
 
+def test_a_video_that_starts_on_the_drop_does_not_open_white(media, tmp_path):
+    plan = make_plan(media, [("blue", 10, 0)], drop_frame=0, flash=True)  # plans saved by older versions say so
+    f = frames_of(render.render(plan, tmp_path / "open.mp4", preview=True)["path"])
+    assert np.abs(f[:4].mean((1, 2)) - BLUE).max() < 14
+
+
+def test_a_clip_that_ends_a_blink_too_soon_does_not_jump_back(tmp_path):
+    ramp = tmp_path / "ramp.mp4"  # frame n is n steps brighter than black
+    ff.run([*QUIET, "-f", "lavfi", "-i", "color=black:s=180x320:r=30:d=1,format=yuv420p,geq=lum=16+7*N:cb=128:cr=128",
+            "-c:v", "libx264", "-qp", "4", ramp])
+
+    def steps(frames):
+        shot = render._Shot(str(ramp), 0.9, frames, 0, frames, 1.0, None, False)
+        decoder, out = render._Decoder(shot, 180, 320, "none"), []
+        for _ in range(frames):
+            frame = decoder.frame()
+            out.append(round((frame[:180 * 320].mean() - 16) / 7))
+            frame[:] = 16  # as the hook and the cover are drawn right on it
+        return out
+
+    assert steps(3) == [27, 28, 29]
+    assert steps(8) == [27, 28, 29, 29, 29, 29, 29, 29]
+    assert steps(12) == [27, 28, 29, *range(9)]  # really too short: round again
+
+
+@pytest.mark.parametrize("kind", ["mpegts", "mpeg"])
+def test_a_camcorder_clip_starts_where_the_plan_says(tmp_path, kind):
+    """ffmpeg starts these files at the next key frame. That was up to half a second late, and so short of pictures at the end."""
+    ramp = tmp_path / "ramp"  # frame n is 3n steps brighter than black, and every 15th is a key frame
+    ff.run([*QUIET, "-f", "lavfi", "-i", "color=black:s=180x320:r=30:d=2,format=yuv420p,geq=lum=16+3*N:cb=128:cr=128", "-c:v",
+            "libx264" if kind == "mpegts" else "mpeg2video", "-qmin", "1", "-q:v", "1", "-g", "15", "-bf", "2", "-f", kind, ramp])
+    for start in (0, 10, 40, 47):
+        shot = render._Shot(str(ramp), start / 30, 12, 0, 12, 1.0, None, False)
+        decoder = render._Decoder(shot, 180, 320, "none")
+        shown = [(decoder.frame()[:180 * 320].mean() - 16) / 3 for _ in range(12)]
+        assert np.abs(np.array(shown) - np.arange(start, start + 12)).max() < 1.1
+
+
 def test_zoom_starts_at_rest_and_punches_on_the_drop(media):
     def edge(**kw):  # how far down the white part starts in each of 12 frames: 240 of 320 when nothing is zoomed
         shot = render._Shot(**{**dict(path=str(media["phone"]), src_start=0, frames=12, first=0, length=12, zoom=1.0, drop=None, soft=False), **kw})
@@ -188,6 +228,29 @@ def test_broken_clip_is_named_and_nothing_is_left_behind(media, tmp_path):
     assert list(out.parent.iterdir()) == []
 
 
+def test_the_encoder_of_a_killed_program_cannot_spoil_the_next_try(media, tmp_path):
+    old = [tmp_path / name for name in (".one.part.mp4", ".one.0123abcd.part.mp4")]
+    keep = [tmp_path / name for name in (".one 2.0123abcd.part.mp4", ".one.jpg")]
+    for file in (*old, *keep):
+        file.write_bytes(b"left behind")
+    names, ghosts = set(), [open(file, "r+b") for file in old]
+
+    def still_writing(done):
+        for ghost in ghosts:
+            ghost.seek(0)
+            ghost.write(b"x" * 100_000)
+            ghost.flush()
+        names.update(file.name for file in tmp_path.glob(".one.*part.mp4"))
+
+    for _ in range(2):
+        result = render.render(make_plan(media, [("red", 20, 0)]), tmp_path / "one.mp4", still_writing, preview=True)
+        assert np.abs(frames_of(result["path"]).mean((1, 2)) - RED).max() < 14
+    assert len(names) == 2 and all(re.fullmatch(r"\.one\.[0-9a-f]{8}\.part\.mp4", name) for name in names)
+    assert {*tmp_path.glob(".*")} == {*keep}
+    for ghost in ghosts:
+        ghost.close()
+
+
 def test_render_can_be_stopped(media, tmp_path):
     class Stop(Exception):
         pass
@@ -212,6 +275,45 @@ def test_probe_reads_phone_and_hdr_files(media):
     for name in ("broken", "gone"):
         with pytest.raises(FFError, match=f"{name}.mp4"):
             ff.probe(media["blue"].with_name(f"{name}.mp4"))
+
+
+def test_the_length_is_that_of_the_picture(media, tmp_path):
+    loud, whole, half = (tmp_path / f"{n}.mp4" for n in ("loud", "whole", "half"))
+    ff.run([*QUIET, "-i", media["red"], "-f", "lavfi", "-i", "sine=d=3", "-c:v", "copy", loud])
+    assert ff.probe(loud).duration == pytest.approx(3, abs=0.05)
+    assert ff.probe(loud, measure=True).duration == pytest.approx(1, abs=0.001)
+    ff.run([*QUIET, "-f", "lavfi", "-i", "testsrc2=s=180x320:r=30:d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", whole])
+    half.write_bytes(whole.read_bytes()[:whole.stat().st_size // 2])
+    assert ff.probe(half).duration == ff.probe(whole, measure=True).duration == pytest.approx(4, abs=0.001)
+    assert 1 < ff.probe(half, measure=True).duration < 3
+    streamed = tmp_path / "recording.webm"  # says nothing about its length
+    ff.run([*QUIET, "-i", whole, "-c:v", "libvpx", "-deadline", "realtime", "-f", "webm", "-live", "1", streamed])
+    assert "Duration: N/A" in subprocess.run([ff.exe(), "-i", streamed], capture_output=True, text=True).stderr
+    assert ff.probe(streamed).duration == pytest.approx(4, abs=0.04)
+
+
+def test_the_length_of_old_files_without_display_times(media, tmp_path):
+    film, tape = tmp_path / "film.avi", tmp_path / "tape.mpg"
+    ff.run([*QUIET, "-f", "lavfi", "-i", "testsrc2=s=180x320:r=30:d=2", "-f", "lavfi", "-i", "sine=d=5",
+            "-c:v", "libx264", "-bf", "3", "-pix_fmt", "yuv420p", film])
+    assert ff.probe(film).duration > 4.9 and ff.probe(film, measure=True).duration == pytest.approx(2, abs=0.04)
+    ff.run([*QUIET, "-i", media["red"], "-c:v", "mpeg2video", "-bf", "0", "-f", "mpeg2video", tape])  # says nothing about its length
+    assert ff.probe(tape, measure=True).duration == pytest.approx(1, abs=0.04)
+
+
+def test_a_file_too_big_to_measure_keeps_the_length_it_states(media, tmp_path, monkeypatch):
+    silent = tmp_path / "recording.webm"
+    ff.run([*QUIET, "-i", media["red"], "-c:v", "libvpx", "-deadline", "realtime", "-f", "webm", "-live", "1", silent])
+    run = subprocess.run
+
+    def slow_disk(cmd, **how):
+        if "framecrc" in cmd:
+            raise subprocess.TimeoutExpired(cmd, how["timeout"])
+        return run(cmd, **how)
+    monkeypatch.setattr(ff.subprocess, "run", slow_disk)
+    assert ff.probe(media["red"], measure=True).duration == pytest.approx(1, abs=0.01)
+    with pytest.raises(FFError, match="far too long"):
+        ff.probe(silent, measure=True)
 
 
 def test_probe_text():
@@ -264,6 +366,45 @@ def test_hook_text_is_cleaned():
     assert textart.hook_png({"text": "\U0001f525", "style": "outline", "pos": "top"}, 54, 96).getbbox() is None
 
 
+@pytest.mark.parametrize("text,left_to_right", [
+    ("wait for the drop (174 BPM)", "wait for the drop (174 BPM)"),
+    ("\u05d7\u05db\u05d5 \u05dc\u05d3\u05e8\u05d5\u05e4", "\u05e4\u05d5\u05e8\u05d3\u05dc \u05d5\u05db\u05d7"),
+    ("play \u05e9\u05d9\u05e8 (\u05d7\u05db)?", "play (\u05db\u05d7) \u05e8\u05d9\u05e9?"),        # a Hebrew title in one of our own hooks
+    ("\u05e9\u05d9\u05e8 (Dub Mix) 50%!", "!50% (Dub Mix) \u05e8\u05d9\u05e9"),              # numbers and names keep their order
+    ("\u05d1-174 BPM", "BPM 174-\u05d1"),
+    ("\u0628 10:30 \u0628", "\u0628 10:30 \u0628"),
+])
+def test_right_to_left_text_is_put_in_drawing_order(text, left_to_right):
+    assert textart._drawn(text, textart._side(text)) == left_to_right
+
+
+def test_arabic_letters_are_joined(monkeypatch):
+    monkeypatch.setattr(textart, "_has", lambda font, char: True)
+    # "marhaban la": start, middle, end, start, end, then lam and alef as one sign. The vowel mark goes.
+    assert textart._join("\u0645\u064e\u0631\u062d\u0628\u0627 \u0644\u0627", "") == "\ufee3\ufeae\ufea3\ufe92\ufe8e \ufefb"
+    assert textart._join("ab\u0301 12", "") == "ab\u0301 12"
+    monkeypatch.setattr(textart, "_has", lambda font, char: char < "\ufb50")  # a font without the joined shapes: still readable
+    assert textart._join("\u0645\u0631 \u0644\u0627", "") == "\u0645\u0631 \u0644\u0627"
+
+
+def test_the_half_space_of_persian_keeps_letters_apart(monkeypatch):
+    monkeypatch.setattr(textart, "_has", lambda font, char: char != "\u200c")  # it is never drawn itself
+    outline = textart.STYLES["outline"]
+    # "mi" and "khaham": the last letter of the first ends there, the first letter of the second starts anew.
+    assert textart._clean("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", outline)[0] == "\ufee3\ufbfd\ufea7\ufeee\ufe8d\ufeeb\ufee2"
+    assert textart._clean("dr\u200cop", outline)[0] == "drop"
+
+
+@pytest.mark.skipif(not any(Path(f).exists() for f in textart.OTHER_FONTS), reason="no font with these letters here")
+def test_a_hebrew_hook_is_not_drawn_backwards(monkeypatch):
+    drawn, text = [], ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda pen, at, line, **how: (drawn.append(line), text(pen, at, line, **how)))
+    hook = "\u05d0\u05d1\u05d2 " * 9 + "\u05d3\u05d4\u05d5"
+    textart.hook_png({"text": hook, "style": "white_box"}, 270, 480)
+    assert len(drawn) > 1 and set(drawn[0].split()) == {"\u05d2\u05d1\u05d0"}  # the first words stay on the first line
+    assert drawn[-1].startswith("\u05d5\u05d4\u05d3 \u05d2\u05d1\u05d0")
+
+
 def test_covers_of_every_kind(tmp_path):
     art = Image.linear_gradient("L").resize((300, 300)).convert("RGB")
     art.convert("CMYK").save(tmp_path / "print.jpg")
@@ -279,9 +420,24 @@ def test_covers_of_every_kind(tmp_path):
         assert textart.cover_png(tmp_path / "print.jpg", layout, 270, 480).getbbox()
     assert textart.cover_png(None, "center", 270, 480) is None and textart.cover_png(tmp_path / "tiny.png", "none", 270, 480) is None
     (tmp_path / "notes.jpg").write_text("not a picture")
+    logo = Image.new("RGBA", (900, 90), (0, 0, 0, 0))  # wide and see-through: shown whole, on a background it stands out from
+    logo.paste((0, 0, 0, 255), (0, 0, 60, 90))
+    logo.save(tmp_path / "logo.png")
+    shown = textart.open_cover(tmp_path / "logo.png", 450)
+    assert shown.size == (900, 450) and shown.getpixel((30, 225)) == (0, 0, 0) and min(shown.getpixel((450, 225))) > 200
+    art.convert("RGBA").resize((900, 100)).save(tmp_path / "solid.png")
+    assert textart.open_cover(tmp_path / "solid.png", 450).size == (200, 100)
     for name in ("notes.jpg", "gone.jpg"):
         with pytest.raises(FFError, match=name):
             textart.cover_png(tmp_path / name, "center", 270, 480)
+
+
+def test_a_dark_16_bit_cover_stays_dark(tmp_path):
+    for brightest, shown in ((10922, 42), (65535, 255)):
+        Image.fromarray(np.linspace(0, brightest, 90 * 90).astype(np.uint16).reshape(90, 90)).save(tmp_path / "grey.png")
+        assert Image.open(tmp_path / "grey.png").mode.startswith("I")
+        low, high = textart.open_cover(tmp_path / "grey.png", 90).convert("L").getextrema()
+        assert low < 2 and high == pytest.approx(shown, abs=2)
 
 
 def test_folders_are_made(tmp_path):

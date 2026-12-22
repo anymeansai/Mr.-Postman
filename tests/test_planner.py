@@ -62,7 +62,7 @@ def check(plan, a, lengths):
     assert plan["cover"]["from_frame"] in cuts
     assert plan["hook"]["style"] in planner.STYLES and plan["hook"]["pos"] in ("top", "center")
     assert plan["cover"]["layout"] in {"none", *planner.COVERS} and plan["grade"] in planner.GRADES
-    assert plan["flash"] in (True, False) and not (plan["flash"] and plan["drop_frame"] is None)
+    assert plan["flash"] in (True, False) and not (plan["flash"] and not plan["drop_frame"])   # never on the first frame
 
 
 def cut_frames(plan):
@@ -170,6 +170,14 @@ def test_neighbours_never_look_alike():
         looks = {(p["hook"]["style"], p["cover"]["layout"], p["grade"]) for p in plans}
         assert len(looks) == 28
         assert len({(p["start"], p["bars"]) for p in plans}) >= 26
+
+
+def test_no_video_opens_white():
+    """Instagram takes the first frame as the cover of the Reel, and that cannot be changed later."""
+    plans = [p for seed in range(5) for p in batch(song(), seed=seed)]
+    straight_in = [p for p in plans if p["drop_frame"] == 0]
+    assert len(straight_in) >= 5 and not any(p["flash"] for p in straight_in)
+    assert sum(p["flash"] for p in plans) > 40                                    # later drops still flash
 
 
 def test_footage_is_not_reused_before_it_runs_out():

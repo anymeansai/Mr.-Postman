@@ -382,14 +382,11 @@ class Engine:
         return song["cover"] if kind == "cover" else song["playback"] or song["audio"]
 
     def _read_cover(self, path: Path):
-        from PIL import Image, ImageOps
+        """The cover as a plain picture of at most 3000 pixels: what is kept is a JPG, which cannot be see-through."""
         try:
-            with Image.open(path) as picture:
-                picture = ImageOps.exif_transpose(picture).convert("RGB")
+            return part("textart").open_cover(path, 1500)
         except Exception:
             raise Refused("I could not read that picture. Use a JPG or PNG for the cover art.") from None
-        picture.thumbnail((3000, 3000))
-        return picture
 
     def _keep_cover(self, song_id: str, picture) -> None:
         song = self._song(song_id)

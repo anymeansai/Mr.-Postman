@@ -256,7 +256,7 @@ const { chromium } = require('playwright'), assert = require('assert'), base = p
     assert(grids.length === 2 && Math.abs(grids[1] - grids[0] - 0.25) < 1e-6, 'the nudge did not reach the clicks: ' + grids);
 
     // nothing goes out until TikTok's question is answered and the video was watched
-    await page.evaluate(() => { P.only = 'v0'; P.when = 'now'; go('review/post'); });
+    await page.evaluate(() => { P.only = ['v0']; P.when = 'now'; go('review/post'); });
     await page.click('#p-go'); await page.waitForSelector('.err >> visible=true');
     await page.selectOption('#tt-privacy', 'PUBLIC_TO_EVERYONE'); await page.click('#p-go'); await page.waitForTimeout(100);
     assert.equal((await (await fetch(base + 'log')).json()).filter(x => x.path === '/api/approve').length, 0);
@@ -281,7 +281,7 @@ def has_playwright() -> bool:
 @pytest.fixture
 def pretend():
     """A server that knows one song and three videos, and writes down what the page asks for."""
-    box = {"state": example(), "log": []}
+    box = {"state": example(), "log": [], "answers": {"/api/approve": [409, {"error": "The pretend server says no."}]}}
     sound = tune()
 
     class Handler(BaseHTTPRequestHandler):
@@ -315,10 +315,15 @@ def pretend():
             self.answer({"error": "gone"}, 404)
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"
+            body = json.loads(body) if body[:1] in b"{[" else "a file"
+            if self.path in ("/state", "/answers"):  # the test decides what is true from now on
+                box[self.path[1:]].update(body)
+                return self.answer({})
             box["log"].append({"path": self.path, "token": self.headers.get("X-Postman"), "body": body})
-            if self.path == "/api/approve":
-                return self.answer({"error": "The pretend server says no."}, 409)
+            if self.path in box["answers"]:
+                status, answer = box["answers"][self.path]
+                return self.answer(answer, status)
             if self.path.startswith("/api/connect/"):
                 return self.answer({"url": f"http://{self.headers['Host']}/away"})
             if self.path == "/api/songs/s1/beat":
@@ -353,3 +358,253 @@ def test_in_a_browser(pretend):
         assert sent["previewed"] is True and sent["consent"] is True
         assert sent["tiktok"] == {"privacy": "PUBLIC_TO_EVERYONE", "allow_comment": False, "allow_duet": False,
                                   "allow_stitch": False, "commercial": "none"}
+
+
+# One small story in the browser. "it" changes what the server says, "asked" is what the page sent to an address.
+STORY = r"""
+const { chromium } = require('playwright'), assert = require('assert'), base = process.argv[2];
+(async () => {
+  const browser = await chromium.launch(), page = await browser.newPage({ viewport: { width: 1280, height: 860 }, locale: 'en-US' }), wrong = [];
+  page.setDefaultTimeout(8000); page.on('pageerror', e => wrong.push(e.message));
+  const put = (where, what) => fetch(base + where, { method: 'POST', body: JSON.stringify(what) });
+  const it = async (how, look = true) => { const s = await (await fetch(base + 'api/state')).json(); how(s); await put('state', s); if (look) await page.evaluate(() => refresh()); };
+  const answer = (path, status, body) => put('answers', { [path]: [status, body] });
+  const asked = async path => (await (await fetch(base + 'log')).json()).filter(x => x.path === path).map(x => x.body);
+  const at = async where => { await page.evaluate(n => go(n), where); await page.waitForTimeout(100); };
+  const next = async () => { await page.click('#r-next'); await page.waitForSelector('#p-go >> visible=true'); };
+  const seen = async sel => assert(await page.locator(sel).first().isVisible(), sel + ' is not on the screen');
+  const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
+  const key = n => { const d = day(n); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-'); };
+  const noon = n => { const d = day(n); d.setHours(12, 0, 0, 0); return d.toISOString(); };
+  await page.goto(base); await page.waitForFunction(() => S);
+  STEPS
+  assert.deepEqual(wrong, []);
+  await browser.close();
+})().catch(e => { console.error(e.message); process.exit(1); });
+"""
+
+
+def tell(pretend, steps):
+    if not has_playwright():
+        pytest.skip("needs Node with Playwright")
+    done = subprocess.run(["node", "-e", STORY.replace("STEPS", steps), "x", pretend], capture_output=True, text=True,
+                          timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_tick_belongs_to_what_is_on_the_page(pretend):
+    tell(pretend, r"""
+  await it(s => { s.videos.push({ ...s.videos[0], id: 'w0', batch_id: 'b2', created: '2025-01-01T00:00:00Z' }); s.connections.instagram.name = '@pics'; });
+  await at('review'); await page.selectOption('#r-batch', 'b1'); await next();
+  const agree = async () => { if (!await page.inputValue('#tt-privacy')) await page.selectOption('#tt-privacy', 'PUBLIC_TO_EVERYONE'); await page.check('#p-seen'); };
+  const off = async (what, clean) => {
+    assert(!await page.isChecked('#p-seen'), 'still ticked after ' + what);
+    assert.equal(await page.inputValue('#tt-privacy'), clean ? '' : 'PUBLIC_TO_EVERYONE', what);
+    await page.click('#p-go'); await page.waitForSelector('#p-sum .err');
+    if (!clean) assert.match(await page.innerText('#p-sum .err'), /Something here changed/, what);
+    assert.deepEqual(await asked('/api/approve'), [], 'sent after ' + what);
+    await agree();
+  };
+  await agree(); assert.match(await page.innerText('#p-seen-t'), /these 2 videos/);
+  await it(s => { s.jobs.message = 'Something else is going on'; s.connections.facebook.detail = 'News'; });
+  assert(await page.isChecked('#p-seen'), 'the tick went away for nothing');
+
+  await it(s => { s.videos[0].rev = 2; }); await off('a remade video', true);
+  await it(s => { s.connections.instagram.ok = true; }); await off('a new place');
+  await it(s => { s.connections.instagram.name = '@other'; }); await off('another account');
+  assert.match(await page.innerText('#p-plats'), /Posting as @other/);
+  await it(s => { s.connections.tiktok.name = '@mum'; }); await off('another TikTok account', true);
+  assert.match(await page.innerText('#p-plats'), /Posting as @mum/); assert.doesNotMatch(await page.innerText('#p-plats'), /@me/);
+  await page.fill('#p-time', '20:15'); await off('another time');
+  await page.fill('#p-date', key(5)); await off('another day');
+  await page.uncheck('#p-vary'); await off('other minutes');
+  await page.selectOption('#p-plats select >> nth=0', 'every2'); await off('another rhythm');
+  await page.click('text=Back to the videos'); await page.selectOption('#r-batch', 'b2'); await next(); await off('another set', true);
+  await page.click('text=Back to the videos'); await page.selectOption('#r-batch', 'b1'); await next(); await agree();
+
+  // the news came in, but the page has not looked yet: pressing looks first
+  await it(s => { s.connections.tiktok.name = '@me'; }, false); await page.click('#p-go'); await page.waitForSelector('#p-sum .err');
+  assert.deepEqual(await asked('/api/approve'), []); await agree();
+  await page.click('#p-go'); await page.waitForSelector('text=The pretend server says no.');
+  const [sent] = await asked('/api/approve'); assert.deepEqual(sent.video_ids, ['v0', 'v1']); assert.deepEqual(sent.platforms, ['tiktok', 'instagram']);
+""")
+
+
+def test_a_video_that_gets_ready_later_does_not_slip_in(pretend):
+    tell(pretend, r"""
+  await it(s => { s.videos.push({ ...s.videos[0], id: 'v3', status: 'rendering', progress: 0.5 }); });
+  await at('review'); await page.click('text=Carry on with the 2 that are ready'); await page.waitForSelector('#p-go >> visible=true');
+  await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#p-seen');
+  await it(s => { s.videos[3].status = 'ready'; });
+  assert.equal(await page.innerText('#p-seen-t'), 'I watched these 2 videos'); assert(await page.isChecked('#p-seen'));
+  await page.click('#p-go'); await page.waitForSelector('text=The pretend server says no.');
+  assert.deepEqual((await asked('/api/approve'))[0].video_ids, ['v0', 'v1']);
+  await page.click('text=Back to the videos'); await next(); // now all three
+  assert.equal(await page.innerText('#p-seen-t'), 'I watched these 3 videos'); assert(!await page.isChecked('#p-seen'));
+""")
+
+
+def test_more_videos_start_after_the_posts_that_wait(pretend):
+    tell(pretend, r"""
+  const post = (id, platform, status, n) => ({ id, video_id: 'x' + id, platform, status, when: noon(n), route: 'zernio', url: null, detail: null, hook: '', created: noon(-2) });
+  await it(s => {
+    s.connections.instagram.ok = true;
+    s.posts = [post('a', 'tiktok', 'scheduled', 3), post('b', 'tiktok', 'sending', 4), post('c', 'tiktok', 'cancelled', 8), post('d', 'tiktok', 'failed', 8), post('h', 'tiktok', 'posted', 8), post('e', 'instagram', 'scheduled', 6), post('f', 'youtube', 'scheduled', 9)];
+    s.videos.push({ ...s.videos[0], id: 'w0', batch_id: 'b2', created: '2025-01-01T00:00:00Z' });
+  });
+  await at('review'); await page.selectOption('#r-batch', 'b1'); await next();
+  assert.equal(await page.inputValue('#p-date'), key(7)); await seen('#p-last'); assert.match(await page.innerText('#p-last'), /waiting until .*\. This starts the day after\./);
+  await page.uncheck('#on-instagram'); assert.equal(await page.inputValue('#p-date'), key(5));
+  await page.fill('#p-date', key(2)); await it(s => { s.posts[0].when = noon(5); });
+  assert.equal(await page.inputValue('#p-date'), key(2), 'the day the person picked'); assert.doesNotMatch(await page.innerText('#p-last'), /day after/);
+
+  // once this lot is on the calendar, the next lot starts clean and after it
+  await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#p-seen');
+  const lot = [post('g', 'tiktok', 'approved', 2), post('i', 'tiktok', 'approved', 3), post('j', 'tiktok', 'approved', 4)];
+  await answer('/api/approve', 200, { posts: lot }); await page.click('#p-go'); await page.waitForSelector('#calendar >> visible=true');
+  assert.equal((await asked('/api/approve'))[0].start_date, key(2));
+  await it(s => { s.posts.push(...lot); });
+  await at('review/post'); assert.equal(await page.inputValue('#p-date'), key(6)); assert(!await page.isChecked('#p-seen'));
+
+  await it(s => { s.posts = []; }); assert.equal(await page.inputValue('#p-date'), key(1)); assert(!await page.isVisible('#p-last'));
+""")
+
+
+def test_a_few_waiting_posts_do_not_push_the_month_away(pretend):
+    tell(pretend, r"""
+  const month = n => it(s => { s.videos = Array.from({ length: n }, (_, i) => ({ ...s.videos[0], id: 'm' + i })); });
+  const wait = days => it(s => { s.posts = days.map(n => ({ id: 'w' + n, video_id: 'x' + n, platform: 'tiktok', status: 'scheduled', when: noon(n), route: 'zernio', url: null, detail: null, hook: '', created: noon(-2) })); });
+  const facebook = ok => it(s => { s.connections.facebook = { ...s.connections.facebook, ok, name: 'My page' }; });
+  const offers = async (n, says) => { assert.equal(await page.inputValue('#p-date'), key(n)); assert(await page.isVisible('#p-last')); assert.match(await page.innerText('#p-last'), says); };
+  const upTo = n => Array.from({ length: n }, (_, i) => i + 1), after = /day after\.$/, shared = /Some of these days already have one\.$/, free = /These days are still free\.$/;
+  await month(28); await wait([1]); await at('review'); await next(); await offers(2, after);
+  await facebook(true); await offers(1, shared); // the 28th day would be too far away for Facebook
+  await wait([39]); await offers(1, free);
+  await wait([3, 39]); await offers(1, shared); await facebook(false); await offers(4, free);
+  await facebook(true); await wait(upTo(28)); await offers(29, after); // never a whole month on top of another one
+  await page.uncheck('#on-facebook'); await offers(29, after); await page.check('#on-facebook');
+  await month(25); await wait(upTo(3)); await offers(4, after); // the rest of a month that was started earlier
+  await month(10); await wait(upTo(28).slice(9)); await offers(1, shared); // only the 10th day is shared
+  await wait([]); assert.equal(await page.inputValue('#p-date'), key(1)); assert(!await page.isVisible('#p-last'));
+""")
+
+
+def test_a_day_typed_on_the_keyboard_stays_that_day(pretend):
+    tell(pretend, r"""
+  await at('review'); await next(); const year = new Date().getFullYear() + 1, P_date = () => page.evaluate(() => P.date);
+  const type = async keys => { await page.focus('#p-date'); await page.keyboard.type(keys, { delay: 60 }); };
+  await type('0115' + year); assert.equal(await page.inputValue('#p-date'), `${year}-01-15`); assert.equal(await P_date(), `${year}-01-15`);
+  assert.match(await page.innerText('#p-facts'), /Jan 15/);
+  await page.locator('#p-date').blur(); await type('1228'); assert.equal(await page.inputValue('#p-date'), `${year}-12-28`); assert.equal(await P_date(), `${year}-12-28`);
+  assert.equal(await page.getAttribute('#p-date', 'min'), key(0));
+""")
+
+
+def test_words_for_one_song_stay_with_it(pretend):
+    tell(pretend, r"""
+  await answer('/api/batches', 409, { error: 'Not now.' });
+  await it(s => { s.songs[0].confirmed = true; s.songs.push({ ...s.songs[0], id: 's2', title: 'Another' }); });
+  await page.evaluate(() => localStorage.setItem('postman.make', JSON.stringify({ mode: 'folder', hooks: 'from before' }))); await page.reload(); await page.waitForFunction(() => S);
+  const pick = async n => { await at('make'); if (!await page.isVisible('#m-songs')) await page.click('#m-bar button >> nth=1'); await page.click(`#m-songs button >> nth=${n}`); };
+  const sent = async () => { await page.click('#go-one'); await page.waitForSelector('#m-go .err'); return (await asked('/api/batches')).at(-1); };
+  await pick(0); await page.click('#c-more summary'); assert.equal(await page.inputValue('#c-hooks'), ''); await page.fill('#c-hooks', 'my album\nthis friday');
+  await pick(1); assert.equal(await page.inputValue('#c-hooks'), ''); let body = await sent(); assert.equal(body.song_id, 's2'); assert(!body.hooks, String(body.hooks));
+  await page.reload(); await page.waitForFunction(() => S);
+  body = await sent(); assert.equal(body.song_id, 's2'); assert(!body.hooks, String(body.hooks));
+  await pick(0); assert.equal(await page.inputValue('#c-hooks'), 'my album\nthis friday'); assert.deepEqual((await sent()).hooks, ['my album', 'this friday']);
+
+  await it(s => { for (const x of s.songs) x.confirmed = false; }); // the tempo box is on the page before this one
+  await page.fill('#b-bpm', '87'); await pick(1); assert.equal(await page.inputValue('#b-bpm'), '174');
+""")
+
+
+def test_a_wrong_google_key_can_be_pasted_again(pretend):
+    tell(pretend, r"""
+  await it(s => { s.keys.youtube_client = true; s.connections.youtube.route = 'direct'; s.settings.routes = { youtube: 'direct' }; });
+  await at('connections'); await page.click('text=Change the Google key'); await seen('#guide');
+  await page.fill('#g-body input >> nth=0', 'right.apps.googleusercontent.com'); await page.fill('#g-body input >> nth=1', 'right-secret'); await page.click('#g-next');
+  await page.waitForSelector('text=Turn on YouTube');
+  assert.deepEqual(await asked('/api/keys/youtube'), [{ client_id: 'right.apps.googleusercontent.com', client_secret: 'right-secret' }]);
+  await page.click('#guide [data-close]');
+  await it(s => { s.connections.youtube.ok = true; }); assert(!await page.isVisible('text=Change the Google key'));
+""")
+
+
+def test_only_promises_what_is_true_when_a_post_is_cancelled(pretend):
+    tell(pretend, r"""
+  await it(s => { const p = s.posts[0]; p.when = noon(1); s.posts.push({ ...p, id: 'p2', platform: 'instagram' }, { ...p, id: 'p3', platform: 'youtube', status: 'posted' }); });
+  await at('calendar'); const ask = async sel => { await page.click(sel); const words = await page.innerText('#ask-t'); await page.click('#ask-no'); return words; };
+  const all = '#panel [data-acts] .quiet', one = '#panel [aria-label="Cancel only TikTok"]';
+  assert.equal(await ask(all), "YouTube keeps this video, so you can't schedule it again. You can always make a new one.");
+  assert.match(await ask(one), /^Instagram and YouTube keep this video/);
+  await page.click('#panel .thumb'); assert.match(await page.innerText('#ed-lock'), /Already out on YouTube/); await page.click('#ed-x');
+  await it(s => { s.posts[2].status = 'cancelled'; });
+  assert.equal(await ask(all), 'The video stays. You can schedule it again.'); assert.match(await ask(one), /^Instagram keeps this video/);
+  const lock = async () => { await page.click('#panel .thumb'); const words = await page.innerText('#ed-lock'); await page.click('#ed-x'); return words; };
+  assert.match(await lock(), /^On the calendar\. Cancel its posts there to change it\.$/);
+  for (const status of ['unsure', 'processing', 'sending']) { // these have nothing to cancel
+    await it(s => { s.posts[0].status = status; s.posts[1].status = 'cancelled'; }); assert.match(await lock(), /^On the calendar, so it can't change right now\.$/, status);
+    await it(s => { s.posts[1].status = 'scheduled'; }); assert.match(await lock(), /^On the calendar, so it can't change right now\.$/, status + ' next to one that can');
+  }
+""")
+
+
+def test_dropped_clips_are_told_about_on_every_step(pretend):
+    tell(pretend, r"""
+  const drop = () => page.evaluate(() => { const d = new DataTransfer(); for (const n of ['a.mp4', 'b.mov']) d.items.add(new File(['x'], n, { type: 'video/mp4' })); document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: d })); });
+  let open; await page.route('**/api/clips', async r => { await new Promise(done => { open = done; }); await r.continue(); });
+  const steps = [['song', () => {}], ['beat', () => page.click('#m-songs button')], ['clips', () => it(s => { s.songs[0].confirmed = true; })]];
+  for (const [step, get] of steps) {
+    await get(); await seen('#m-' + step);
+    await answer('/api/clips', 400, { error: 'Those two are broken.' }); await drop(); await page.waitForSelector('text=Adding 2 clips'); open();
+    await page.waitForSelector('text=Those two are broken.'); assert(!await page.isVisible('#c-up'));
+    await answer('/api/clips', 200, { added: 1, clips: [], problems: [{ name: 'b.mov', why: 'It is empty.' }] }); await drop(); await page.waitForSelector('text=Adding 2 clips'); open();
+    await page.waitForSelector('text=1 file left out. b.mov: It is empty.'); assert.equal(await page.innerText('#toast'), '1 clip added, 1 left out');
+    assert.equal(await page.locator('.err').count(), 1); assert(!await page.isVisible('#c-up'));
+  }
+
+  // it stays until the person has moved on: with the next song, or with the videos
+  const gone = async () => { await page.waitForTimeout(100); assert.equal(await page.locator('#make .err').count(), 0); };
+  await page.click('#m-bar >> text=Change'); await seen('#m-song'); await gone();
+  await drop(); await page.waitForSelector('text=Adding 2 clips'); open(); await page.waitForSelector('text=1 file left out.');
+  await page.click('#m-songs button'); await seen('#m-clips'); await seen('text=1 file left out.');
+  await answer('/api/batches', 409, { error: 'Not now.' }); await page.click('#go-one'); await page.waitForSelector('text=Not now.'); await seen('text=1 file left out.');
+  await answer('/api/batches', 200, { video_ids: ['v0'] }); await page.click('#go-one'); await page.waitForSelector('#review >> visible=true'); await at('make'); await gone();
+""")
+
+
+def test_a_refused_disconnect_says_so_where_you_pressed(pretend):
+    tell(pretend, r"""
+  await answer('/api/connections/tiktok', 409, { error: '3 posts are still waiting there. Press Connect again to keep them.' });
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 }); await at('connections'); await page.click('#conn-tiktok button:text-is("Disconnect")'); await page.click('#ask-yes');
+    const line = page.locator('#conn-tiktok .err'); await line.waitFor(); await it(s => { s.jobs.message = 'News ' + width; });
+    const box = await line.boundingBox(); assert.match(await line.innerText(), /3 posts are still waiting/); assert(box.y > 0 && box.y + box.height < 844, 'out of sight at ' + width);
+  }
+""")
+
+
+def test_the_times_follow_the_mac_to_another_time_zone(pretend):
+    tell(pretend, r"""
+  const mac = await page.context().newCDPSession(page), fly = zone => mac.send('Emulation.setTimezoneOverride', { timezoneId: zone });
+  const when = noon(1), clock = zone => new Date(when).toLocaleTimeString('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' });
+  const shows = async (sel, zone) => { const plain = s => s.replace(/\s+/g, ' '), text = plain(await page.innerText(sel)); assert(text.includes(plain(clock(zone))), `${text} should say ${clock(zone)}`); };
+  await fly('America/New_York'); await it(s => { s.timezone = 'America/New_York'; s.posts[0].when = when; }, false); await page.reload(); await page.waitForFunction(() => S);
+  await at('calendar'); await shows('#panel', 'America/New_York');
+  await page.click('#panel .thumb'); await page.evaluate(() => { window.same = true; });
+  await fly('America/Los_Angeles'); await it(s => { s.timezone = 'America/Los_Angeles'; }); await page.waitForTimeout(300);
+  assert(await page.evaluate(() => window.same), 'reloaded while a window was open');
+  await page.click('#ed-x'); await page.evaluate(() => { refresh(); }).catch(() => {});
+  await page.waitForFunction(() => !window.same && S); await page.waitForTimeout(200);
+  await shows('#panel', 'America/Los_Angeles'); await shows('#now', 'America/Los_Angeles');
+
+  // a video that plays goes on, and what was filled in for one video stays
+  await page.route('**/api/videos/*/file*', () => {}); await at('review'); await page.click('#r-grid .play'); await seen('#r-grid [data-on] video');
+  await page.evaluate(() => { window.same = true; }); const still = async what => { await page.waitForTimeout(300); assert(await page.evaluate(() => window.same), 'reloaded while ' + what); };
+  await fly('America/New_York'); await it(s => { s.timezone = 'America/New_York'; }); await still('a video was playing'); await seen('#r-grid [data-on] video'); await shows('#now', 'America/New_York');
+  await page.click('#r-grid .foot button'); await page.click('text=Post just this one'); await page.waitForSelector('#p-go >> visible=true');
+  await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#p-seen'); await page.locator('#p-seen').blur(); await page.evaluate(() => refresh()); await still('it was being filled in');
+  assert.equal(await page.innerText('#p-title'), '1 video'); assert(await page.isChecked('#p-seen')); assert.equal(await page.inputValue('#tt-privacy'), 'SELF_ONLY');
+  await page.evaluate(() => { go('calendar'); }); await page.waitForFunction(() => !window.same && S, null, { timeout: 4000 }); await page.waitForTimeout(200); await shows('#panel', 'America/New_York');
+  await page.evaluate(() => { window.same = true; return refresh(); }); await page.waitForTimeout(300); assert(await page.evaluate(() => window.same), 'reloads for ever');
+""")

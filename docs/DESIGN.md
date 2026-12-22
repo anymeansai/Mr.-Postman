@@ -22,7 +22,8 @@ Ground rules
     class FFError(Exception)                      # message is plain words, .detail has ffmpeg's last lines
     run(args: list[str], timeout=600, cwd=None) -> None     # args without the exe
     @dataclass Probe: duration, width, height, fps, has_video, has_audio, hdr, + transfer, matrix, interlaced, channels   # width/height AFTER rotation; hdr = HLG or PQ
-    probe(path) -> Probe                          # parses `ffmpeg -i` stderr
+    probe(path, measure=False) -> Probe           # parses `ffmpeg -i` stderr; measure=True counts how long the picture really is (clips.scan does)
+                                                  # Probe.lands_late: a camcorder file, which ffmpeg starts at the next key frame. render reads those LEAD seconds early
     decode_audio(path, sr=44100, channels=1) -> np.ndarray    # float32; mono, or (n, channels)
     picture_filters(probe, w, h, fill=True)       # the one way every picture is turned, tone-mapped and cropped (videos, thumbs)
     thumbnail(path, out_jpg, at=None, width=360) -> None
@@ -57,7 +58,7 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
       "segments": [{"clip_id","path","src_start": s,"frames": int,"zoom": 1.0..1.15}],
       "hook": {"text","style":"outline|white_box|black_box|big_center","pos":"top|center"},
       "cover": {"layout":"none|corner|center|endcard|poster","from_frame": int},
-      "grade": "none|warm|cold|mono|punch", "flash": bool }
+      "grade": "none|warm|cold|mono|punch", "flash": bool }         # never on frame 0: Instagram shows that one as the cover of the Reel
 
 ### textart.py, render.py  (owner: render)
     textart.hook_png(hook: dict, w=1080, h=1920) -> PIL RGBA      # full-frame overlay, auto-fit, wrapped, never clipped, inside safe area: x 90..890, y 230..1380
@@ -87,7 +88,7 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
     words.STOCK_TERMS, words.terms_for(text) -> list[str]                       # moods -> search terms
 
 ### secrets.py  (owner: publish)
-    get(name) set(name, value) delete(name)       # macOS Keychain through keyring, service "Mr Postman"; elsewhere or if the keychain fails, a 0600 file in data(). Values never logged, never sent to the browser.
+    get(name) set(name, value) delete(name)       # macOS Keychain through keyring, service "Mr Postman", all keys in the one entry "keys" so macOS asks at most once; elsewhere or if the keychain fails, a 0600 file in data(). Values never logged, never sent to the browser.
     get_json(name) set_json(name, dict)           # a login of several values
     Names: pixabay, zernio, youtube_client, youtube_token, facebook. With MRPOSTMAN_DATA set (tests, a second copy) the real keychain is left alone.
 
@@ -170,3 +171,13 @@ Post  {id,video_id,platform,route,status,when (UTC iso or null),url,detail,creat
 ## The Mac app (`postman/macapp.py`, `packaging/mac/`)
 A window (pywebview) around the same screen. It starts the program as a second process (`--serve`), so a stuck window never interrupts an upload, and joins one that is already running.
 Closing the window closes the program, but asks first while posts still have to be handed over. `build.sh` makes the .dmg; `check.sh` installs it like a person would and runs `try_it.py`, which makes a real video with it.
+
+## The screen (`postman/ui/index.html`)
+One self-contained file with exactly one inline script and one `__TOKEN__`. It asks for `/api/state` every few seconds and only touches what changed. The Mac shows it in Safari's engine, 16 and up: use nothing newer.
+- "Where and when" is about a fixed set of videos: one that gets ready later waits for the next round. The button sends exactly the videos and places on the page, after one more look at the state.
+- The "I watched" tick belongs to the videos (with their `rev`), the places, the account names and the times on the page. When one of these changes, the tick goes. Other videos or another TikTok account also clear TikTok's answers.
+- Several videos start on the first day from tomorrow on from which every day they need is still free on the chosen places. With Facebook they start early enough for its 29 days, where they share the fewest days with waiting posts; when that would be more than half of them, the day after the waiting posts is offered and Facebook's limit is told when the button is pressed. The page says when days are shared. A day the person picked stays, until something is scheduled or another set is opened.
+- A video that is waiting or out anywhere cannot be scheduled again from the screen, so a cancel only promises that when no other place has it.
+- The person's own words for the videos are kept per song, in the browser, and only ever sent for that song.
+- A refusal shows next to the button that was pressed. News about dropped clips shows on whichever step is open, until videos are asked for or the person goes back to pick another song.
+- When the Mac's time zone changes the page loads itself again, but never while a window is open, something is typed, playing or uploading, and never on Review (watching, and "Where and when"), which shows the new times by itself. It then happens on leaving.

@@ -331,7 +331,8 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
             "segments": _segments(shots, drop_frame, footage, opener, seen, rng),
             "hook": {"text": text, "style": style, "pos": "center" if style == "big_center" else "top"},
             "cover": {"layout": layout, "from_frame": _cover_from(layout, w["bars"], beat, shots)},
-            "grade": grade, "flash": drop_frame is not None and rng.random() < .75,
+            # Never white on the very first frame: Instagram shows that one as the cover of the Reel.
+            "grade": grade, "flash": bool(drop_frame) and rng.random() < .75,
         })
     return plans
 
