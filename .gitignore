@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# never commit keys, songs, clips or finished videos: this repo is public
+*.key
+*.pem
+.env*
+client_secret*.json
+*.mp3
+*.wav
+*.aif
+*.aiff
+*.flac
+*.m4a
+*.mp4
+*.mov
+*.db

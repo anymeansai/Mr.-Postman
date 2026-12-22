@@ -1,0 +1,172 @@
+# Mr. Postman: how it fits together
+
+A Mac program for one musician. It runs a small local web server and opens a screen in the browser.
+Song + cover art + clips in, beat-cut vertical videos out, posted to Instagram, TikTok, YouTube Shorts and a Facebook Page.
+
+Ground rules
+- The person using it is not a developer. Every error message says what happened and what to click, in plain words. No jargon, no stack traces.
+- This repo is public. No key, token, song, clip, name or email ever goes in it.
+- Nothing is ever posted without the person previewing it and pressing the button. Never post twice.
+- Python 3.12, dependencies only from `pyproject.toml`. No librosa, no system ffmpeg, no ffprobe (the bundled ffmpeg has none).
+- Works on macOS (arm64 and Intel). Tests run on Linux and macOS. Guard mac-only calls.
+
+## Folders (`postman/paths.py`)
+- `home()`  = `$MRPOSTMAN_HOME` or `~/Mr Postman`. Holds `Clips/`, `Songs/`, `Videos/`. The person sees this.
+- `data()`  = `$MRPOSTMAN_DATA` or `~/Library/Application Support/MrPostman` (`~/.local/share/MrPostman` off Mac). Holds `postman.db`, `postman.log`, `running.json` (address of the running copy), `cache/`, `thumbs/`.
+- `clips_dir() songs_dir() videos_dir() cache_dir() thumbs_dir() db_path()`; each creates its folder.
+
+## Modules
+
+### ff.py  (owner: render)
+    exe() -> str
+    class FFError(Exception)                      # message is plain words, .detail has ffmpeg's last lines
+    run(args: list[str], timeout=600, cwd=None) -> None     # args without the exe
+    @dataclass Probe: duration, width, height, fps, has_video, has_audio, hdr, + transfer, matrix, interlaced, channels   # width/height AFTER rotation; hdr = HLG or PQ
+    probe(path) -> Probe                          # parses `ffmpeg -i` stderr
+    decode_audio(path, sr=44100, channels=1) -> np.ndarray    # float32; mono, or (n, channels)
+    picture_filters(probe, w, h, fill=True)       # the one way every picture is turned, tone-mapped and cropped (videos, thumbs)
+    thumbnail(path, out_jpg, at=None, width=360) -> None
+
+### beats.py  (owner: beats)
+    analyse(path, bpm=None, on_progress=None) -> dict
+      { "bpm": float, "beat": seconds per beat, "first_downbeat": s, "duration": s, "sound_start": s,
+        "drops": [s, ...],                        # on bar lines, earliest first, may be []
+        "bars": int, "energy": [0..1 per bar], "waveform": [~1500 peaks 0..1],
+        "tempo_ok": bool, "bar_ok": bool, "drop_ok": bool,
+        "level": [...], "heard_drops": [...] }    # the finder's own notes, needed by the functions below; kept in the db, not sent to the screen
+    BeatsError                                    # like PlanError, ClipError, PixabayError, FFError: str() is plain words for the screen
+    nudge(analysis, beats: float) -> dict         # moves the grid by e.g. 0.25, -0.25, 1, -1 beats; drops move with it; first_downbeat stays in [0, bar) after sound start
+    set_downbeat(analysis, at_s) -> dict          # person tapped "beat 1 is here"
+    set_drop(analysis, at_s) -> dict              # snaps to nearest bar line, becomes drops[0]
+    set_bpm(analysis, path, bpm) -> dict
+
+### planner.py  (owner: beats)
+    FPS = 30
+    windows(analysis, bars: int) -> list[dict]    # {"start": s, "bars": n, "kind": "drop|build|loud|quiet", "drop_bar": int|None, "score": float}, best first, start always on a bar line, never runs past the end
+    cut_plan(analysis, window, energy_style="auto", seed=0) -> list[dict]   # {"at_frame", "frames", "beats"}; frames are contiguous from 0 and sum to the video length
+    plan_batch(song: dict, analysis: dict, clips: list[dict], count: int, seed: int, options: dict) -> list[dict]   # VideoPlans
+      song: "song_path" (or "path"), "cover_path" (or "cover"). options: "hooks" (one text per video), "lengths" (bars), "energy_style" ("auto|calm|hard")
+
+Cut rules: frame = round(beat_time * 30) from ABSOLUTE beat times, so there is never drift and every cut is within half a frame of the beat.
+Before the drop 1 cut per bar (2 bars allowed when quiet). In the 4 bars after a drop: every 2 beats, with 1-beat bursts in the last bar of a phrase and on the drop bar. Loud parts away from a drop: every 2 or 4 beats.
+Lengths: 8, 12 or 16 bars. Every video must stay under 58 s. A batch mixes lengths, windows, hook styles, cover layouts and grades so no two neighbours look alike (YouTube and Meta punish near-identical videos). Never reuse the same clip moment twice in one batch until every moment is used once. Avoid the same clip twice in a row inside one video.
+
+VideoPlan (plain JSON, saved in the db, all a render needs):
+    { "song_path", "cover_path"|null, "fps":30, "width":1080, "height":1920,
+      "start": s in the song, "frames": total, "bpm", "bars", "kind", "drop_frame": int|null,
+      "segments": [{"clip_id","path","src_start": s,"frames": int,"zoom": 1.0..1.15}],
+      "hook": {"text","style":"outline|white_box|black_box|big_center","pos":"top|center"},
+      "cover": {"layout":"none|corner|center|endcard|poster","from_frame": int},
+      "grade": "none|warm|cold|mono|punch", "flash": bool }
+
+### textart.py, render.py  (owner: render)
+    textart.hook_png(hook: dict, w=1080, h=1920) -> PIL RGBA      # full-frame overlay, auto-fit, wrapped, never clipped, inside safe area: x 90..890, y 230..1380
+    textart.cover_png(cover_path, layout, w, h) -> PIL RGBA|None
+    render.render(plan, out_path, on_progress=None, preview=False) -> dict   # {"path","duration","size","thumb"}; if on_progress raises, it stops and cleans up; the real file name only ever holds a finished video; thumb is just after the drop, in thumbs/
+      Segments are decoded one by one to raw yuv420p frames (exact frame counts; a short clip loops) and piped into ONE x264 encoder, so cuts land on the exact frame.
+      Output: H.264 High yuv420p bt709, 30 fps constant, AAC 48 kHz stereo 256k, +faststart, loudness left musical (peak limited to -1 dBTP, no pumping), 10 ms audio fade in, 150 ms fade out, under 100 MB. Phone HDR clips are tone-mapped to SDR. Rotated phone clips stay upright. Horizontal clips are centre-cropped to fill.
+      No watermark, app name, logo, link or promo text is ever added by the app (TikTok rule).
+    Fonts are in postman/fonts (Archivo Black, Anton, Poppins ExtraBold Italic). No emoji in overlays.
+
+### clips.py, pixabay.py, words.py  (owner: clips)
+    clips.scan() -> list[dict]                    # {"id": sha1 of path+size+mtime, "path","name","duration","width","height","hdr","source":"mine|pexels|pixabay","thumb"}; caches probes; skips broken files and lists them in clips.problems()
+    clips.add_file(src_path_or_stream, name) -> dict              clips.describe(path) -> dict | None
+    clips.grab_downloads() -> list[dict]          # copies Pexels-named videos from ~/Downloads into Clips/
+    clips.pexels_search_url(term) -> str          # portrait video search page, opened in the browser. Never scrape pexels.com
+    clips.choose(mode, ids, analysis, options) -> list[dict]   # mode "folder" = the person's own clips (saved Pixabay ones only when there is nothing else), "pick" = only ids, "stock" = pixabay clips, "mix" = both, taking turns
+      options: "stock" = what pixabay.fetch() just returned, or "stock_term" = the saved ones for that search
+    pixabay.search(key, term, page=1) -> list[dict]            # https://pixabay.com/api/videos/ ; answers cached 24 h ; portrait first ; {"pid","page_url","user","duration","width","height","download_url","size","preview_url","tags"}
+    pixabay.fetch(key, terms, how_many, on_progress) -> list[dict]   # downloads only what is used, one at a time with a small pause, skips files over 60 MB, reuses saved ones, writes credit.json
+    pixabay.note() -> str | None                               # why the last fetch gave fewer than asked for; the engine shows it
+    pixabay.saved(terms=None) -> list[dict]                    # clips from earlier, no internet needed
+    pixabay.check(key) -> (bool, message)
+    words.HOOKS, words.hooks(n, seed, extra=[], artist, title, avoid=[], drops=None) -> list[str]     # no repeats until used up, no promo text ("stream now", "out now", "link in bio", "comment ..."), no emoji
+      extra = the person's own lines, always used first. avoid = used before, go to the back. drops = one bool per video: only a video whose drop is still to come gets "wait for the drop"
+    words.needs_drop(hook) -> bool
+    words.caption(platform, song, hook, seed, used=[]) -> {"title","caption"}   # per platform; YouTube title <= 100 chars and none of `used`; song link only for facebook and only if set; user hashtags first
+    words.STOCK_TERMS, words.terms_for(text) -> list[str]                       # moods -> search terms
+
+### secrets.py  (owner: publish)
+    get(name) set(name, value) delete(name)       # macOS Keychain through keyring, service "Mr Postman"; elsewhere or if the keychain fails, a 0600 file in data(). Values never logged, never sent to the browser.
+    get_json(name) set_json(name, dict)           # a login of several values
+    Names: pixabay, zernio, youtube_client, youtube_token, facebook. With MRPOSTMAN_DATA set (tests, a second copy) the real keychain is left alone.
+
+### publish/  (owner: publish)
+    base.py:
+      PLATFORMS = ("instagram","tiktok","youtube","facebook")
+      class PublishError(Exception): message (plain words), retryable: bool, maybe_sent: bool, + retry_after: s, reconnect: bool, url (a page that fixes it), code
+          # retryable = send() again with the same idem_key and the last saved resume may work and can never post twice
+      @dataclass Outgoing: platform, video_path, title, caption, when (aware datetime or None = now), idem_key, options: dict, resume: dict, save: Callable[[dict], None]
+          # `save` persists progress (remote ids) BEFORE the next step, `resume` is what was last saved, so a crash never posts twice
+      @dataclass Result: state ("scheduled"|"processing"|"posted"|"failed"), remote_id, url, detail, extra: dict
+          # extra always has the flags needs_reconnect, attention (waits for the person, detail says what to do), cancelled, gone; Zernio adds media_kept
+      class Publisher: route, check() -> {"ok","name","detail", + "passing" when not ok, "privacy_options" for TikTok}, send(Outgoing) -> Result, status(remote_id, extra) -> Result, cancel(remote_id, extra) -> None
+          # passing = it failed only for now (no internet, busy server); the engine then keeps showing the account as connected
+          move(remote_id, extra, when) -> Result | None (None: cancel it and send again), disconnect()
+      Notes in `resume` that the engine reads, to know whether a post may already exist: "posting" (Zernio) and "ending" (YouTube, Facebook) are saved just before the step that makes the post, "post_id" / "remote_id" just after it. Facebook gives its id earlier, for an empty video; those notes also have "page".
+    zernio.py   Zernio API v2 (https://api.zernio.com/v2). accounts() -> [{"id","platform","name"}]; connect_url(platform); check_key(key) -> (ok, message); limits(); refresh_media(remote_id, extra, video_path) -> Result
+    youtube.py  Google OAuth desktop loopback flow with PKCE, resumable upload, publishAt. save_client(id, secret); begin(redirect_uri) -> url; finish(query) -> {"ok","name","detail"}
+    facebook.py Graph v27.0 Page Reels, video_state=SCHEDULED. list_pages(app_id, app_secret, user_token); choose_page(page_id)
+    get(platform, settings) -> Publisher          # settings["routes"][platform] is "zernio" or "direct"; instagram and tiktok are always "zernio"
+
+### store.py, engine.py, server.py, __main__.py  (owner: engine)
+SQLite, one writer lock, JSON columns. Tables: songs, batches (what was asked for, so a remix or a restart knows), videos, posts, settings, events.
+    video.status: queued rendering ready failed
+    post.status:  draft approved sending scheduled processing posted failed unsure cancelled      (draft is allowed but nothing makes one today: approving goes straight to approved)
+`unsure` = we lost the connection at a moment when it may have gone out. Never retried automatically; the screen asks the person to look and choose "It posted" or "Send again". Also used when Zernio no longer knows a post whose time has passed.
+A post that comes up more than 3 hours late (the Mac was off) is not sent on its own: it becomes `failed` and the person decides. The database itself refuses a second live post of one video on one platform.
+
+Engine: one render worker, one send worker. On start: posts stuck in `sending` resume through `resume` data, or become `unsure`.
+
+## HTTP API (127.0.0.1 only)
+Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET needs header `X-Postman: <token>`; the token is in the page (`<meta name="postman-token">`, filled in by the server where the file has `__TOKEN__`). JSON in and out. Errors: `{"error": "plain words"}` with 4xx/5xx.
+
+    GET  /                       the screen (postman/ui/index.html)
+    GET  /api/state              { "version", "home", "timezone", "songs":[Song], "clips":{"count","seconds","problems":[{name,why}],"reading":bool}, "videos":[Video], "posts":[Post], "jobs":{"rendering": id|null,"queued": n,"sending": n,"message": str|null}, "connections":{platform: {"route","ok","name","detail", tiktok: "privacy_options":[...]?}}, "keys":{"pixabay":bool,"zernio":bool,"youtube_client":bool,"facebook":bool}, "settings":{...}, "alerts":[{"id","level":"info|warn|error","text","action"?:{"label","view"}}] }
+                                 clips.count and .seconds are what mode "folder" would use. connections stay ok through a passing failure
+    POST /api/songs              multipart: file, cover?, title?, artist?   -> Song (analysis runs in the background; song.status analysing|ready|failed)
+    PATCH /api/songs/{id}        {title, artist, link, hashtags:[...]}
+    POST /api/songs/{id}/cover   multipart file
+    POST /api/songs/{id}/beat    {"nudge": 0.25} | {"downbeat": s} | {"drop": s} | {"bpm": n} | {"confirm": true}
+    DELETE /api/songs/{id}
+    GET  /api/songs/{id}/audio , /api/songs/{id}/cover        (Range supported)
+    GET  /api/clips              [{Clip}]          GET /api/clips/{id}/thumb   GET /api/clips/{id}/file (Range)
+    POST /api/clips              multipart, many files   -> {"added": n, "clips":[Clip], "problems":[{name,why}]}     in GET /api/clips at once
+    DELETE /api/clips/{id}
+    POST /api/clips/downloads    grab Pexels files from Downloads -> {"added": n}
+    POST /api/open               {"what": "clips|videos|pexels", "term"?}      opens Finder / the browser
+    POST /api/batches            {"song_id","count":1|2..28,"mode":"folder|pick|stock|mix","clip_ids":[],"stock_term"?,"hooks":[]?}  -> {"video_ids":[...]}     hooks the person typed are always used, new ones first
+    GET  /api/videos/{id}/file (Range) , /api/videos/{id}/thumb
+    PATCH /api/videos/{id}       {"hook": str} | {"captions": {platform:{title,caption}}}       a hook change re-renders
+    POST /api/videos/{id}/remix  new clips and cuts, same song
+    DELETE /api/videos/{id}
+    POST /api/approve            {"video_ids":[...], "platforms":[...], "when":"now"|"schedule", "start_date":"YYYY-MM-DD"?, "time":"HH:MM"?, "vary":bool (up to 20 minutes either way), "cadence":{platform:"daily|every2|every3"}, "tiktok":{"privacy","allow_comment","allow_duet","allow_stitch","commercial":"none|brand_organic|brand_content"}, "previewed": true, "consent": true}  -> {"posts":[...]}
+    POST /api/posts/{id}/cancel | /retry | /resolve {"posted": bool}
+    POST /api/posts/{id}/move    {"when": iso}      only while draft/approved/scheduled
+    PUT  /api/settings           partial settings
+    PUT  /api/keys/{pixabay|zernio}     {"value": str}   -> {"ok","message"}      checks the key before saving
+    PUT  /api/keys/youtube       {"client_id","client_secret"}
+    POST /api/connect/youtube    -> {"url"}          GET /api/connect/youtube/callback
+    PUT  /api/keys/facebook      {"app_id","app_secret","user_token"} -> {"pages":[{"id","name"}]}     POST /api/connect/facebook {"page_id"}
+    POST /api/connect/zernio/{platform} -> {"url"}
+    DELETE /api/connections/{platform}
+    POST /api/refresh            re-reads statuses from the platforms
+    POST /api/quit               {"force": bool}?   -> 409 {"error","uploading": n} while posts still have to be handed over, unless forced
+    GET  /api/hello              {"app":"mr-postman","version"}     how a second copy, and the Mac app, find the running one
+    GET  /connected              the page Zernio sends the person back to
+    GET  /{file}                 other files in postman/ui and the fonts
+
+Song  {id,title,artist,link,hashtags,status,error,has_cover,analysis:{bpm,beat,first_downbeat,duration,drops,bars,energy,waveform,tempo_ok,bar_ok,drop_ok},confirmed,created, progress while analysing}
+Clip  {id,name,duration,width,height,hdr,source,thumb}
+Video {id,song_id,batch_id,status,error,progress,hook,captions:{platform:{title,caption}},duration,bars,kind,rev,created}      rev goes up with every new version of the file
+Post  {id,video_id,platform,route,status,when (UTC iso or null),url,detail,created,hook,cancelling}
+
+## Scheduling facts the engine must respect
+- Facebook: more than 10 minutes and at most 29 days ahead; at most 30 Reels in 24 hours. A month is 28 videos.
+- YouTube: private + publishAt; never omit privacyStatus (missing means public). 100 uploads a day.
+- TikTok (through Zernio): needs the person's privacy choice (no default), comment/duet/stitch off by default, preview and consent true. 15 a day.
+- Zernio free plan: 2 accounts, 60 requests a minute. Its pages disagree on whether a video waiting more than 7 days is kept. If the post it returns still points at the temporary upload address, mark extra.media_kept=false; the engine then warns "open Mr. Postman once a week" and re-uploads those videos when the program is open.
+
+## The Mac app (`postman/macapp.py`, `packaging/mac/`)
+A window (pywebview) around the same screen. It starts the program as a second process (`--serve`), so a stuck window never interrupts an upload, and joins one that is already running.
+Closing the window closes the program, but asks first while posts still have to be handed over. `build.sh` makes the .dmg; `check.sh` installs it like a person would and runs `try_it.py`, which makes a real video with it.

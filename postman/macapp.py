@@ -1,0 +1,100 @@
+"""The Mac app: the same local program, in its own window instead of a browser tab."""
+import json
+import sys
+import threading
+import time
+import urllib.request
+
+
+# Never through a proxy: one set in System Settings would be asked for an address only this Mac has.
+_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+
+def _get(url, timeout=3):
+    with _open(url, timeout=timeout) as r:
+        return json.load(r)
+
+
+def _wait(url, seconds=60):
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            return _get(url + "api/state")
+        except OSError:
+            time.sleep(.2)
+    return None
+
+
+def main():
+    # The app file is also the program itself: the window starts a second copy with --serve,
+    # so a stuck window can never interrupt an upload.
+    if "--serve" in sys.argv:
+        from postman.__main__ import main as serve
+        return serve([a for a in sys.argv[1:] if a != "--serve"] + ["--no-browser"])
+
+    import subprocess
+    import webview
+    from postman import __main__ as program
+
+    url = program.running_url()
+    child = None
+    if not url:
+        cmd = [sys.executable, "--serve"] if getattr(sys, "frozen", False) else [sys.executable, "-m", "postman.macapp", "--serve"]
+        log = open(program.log_path(), "a")
+        child = subprocess.Popen(cmd, stdout=log, stderr=log)
+        for _ in range(300):
+            url = program.running_url()
+            if url or child.poll() is not None:
+                break
+            time.sleep(.2)
+    ok = bool(url) and _wait(url) is not None
+
+    page = dict(url=url) if ok else dict(html=(
+        "<body style='font:20px -apple-system;background:#0d0d11;color:#fff;padding:60px'>"
+        "<h2>Mr. Postman could not start.</h2><p>Quit it, then open it again. If it still happens, restart your Mac.</p>"))
+    window = webview.create_window("Mr Postman", width=1280, height=860, min_size=(380, 600), background_color="#0d0d11", **page)
+
+    asking, sure = threading.Lock(), threading.Event()
+
+    def ask(waiting):
+        """A post can wait hours for its next try, so there must always be a way to close anyway."""
+        with asking:
+            if window.create_confirmation_dialog(
+                    "Still uploading", f"{waiting} post{'s have' if waiting > 1 else ' has'} not been handed over yet. "
+                    "Press Cancel to keep Mr. Postman open until that is done. Press OK to close it anyway. "
+                    "Then it carries on the next time you open it."):
+                sure.set()
+                window.destroy()
+
+    def closing():
+        """Closing the window stops the program, unless videos are still going out."""
+        if sure.is_set():
+            return True
+        try:
+            waiting = _get(url + "api/state")["jobs"]["sending"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return True
+        if not waiting:
+            return True
+        # The dialog must not run inside the close event, so answer "not yet" and ask on another thread.
+        if not asking.locked():
+            threading.Thread(target=ask, args=(waiting,), daemon=True).start()
+        return False
+
+    window.events.closing += closing
+
+    def watch():
+        """If the person presses Quit on the screen, the program ends; then the window should go too."""
+        while child.poll() is None if child else program.running_url():  # no child: it was already running
+            time.sleep(1)
+        window.destroy()
+
+    if ok:
+        threading.Thread(target=watch, daemon=True).start()
+    webview.start(private_mode=False, storage_path=str(program.window_storage()))
+    if ok:
+        program.stop_running(force=sure.is_set())
+
+
+if __name__ == "__main__":
+    main()

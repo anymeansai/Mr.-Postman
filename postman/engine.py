@@ -1,0 +1,1624 @@
+"""The part that does the work: listening to songs, making videos, approving, sending, checking.
+
+Everything that matters is written to the database before the next step, so closing the program at any moment
+loses nothing. Three rules sit above all others: nothing is sent that was not approved, nothing is sent twice,
+and when we cannot know whether something went out, we ask.
+"""
+
+from __future__ import annotations
+
+import errno
+import importlib
+import logging
+import os
+import random
+import re
+import secrets as random_bits
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import webbrowser
+import zlib
+from collections.abc import Callable
+from datetime import date, datetime, time as clock_time, timedelta, timezone
+from pathlib import Path
+
+from postman import VERSION
+from postman.store import Store, iso, new_id, parse_iso
+
+log = logging.getLogger("postman")
+
+PLATFORMS = ("instagram", "tiktok", "youtube", "facebook")
+NAMES = {"instagram": "Instagram", "tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook"}
+ROUTES = {"instagram": "zernio", "tiktok": "zernio", "youtube": "direct", "facebook": "direct"}
+CADENCE = {"daily": 1, "every2": 2, "every3": 3}
+MODES = ("folder", "pick", "stock", "mix")
+SONG_TYPES = {".wav", ".mp3", ".aif", ".aiff", ".flac", ".m4a", ".aac", ".ogg"}
+WORD_LIMITS = {"instagram": 2200, "tiktok": 2200, "youtube": 5000, "facebook": 5000}
+YOUTUBE_TITLE = 100
+
+MINUTE = timedelta(minutes=1)
+DAY = timedelta(days=1)
+VARY = 20 * MINUTE  # the screen says "a little" and "around 6:00 PM"
+# Facebook says "more than 10 minutes"; the extra five are for the upload itself.
+NOTICE = {"facebook": 15 * MINUTE}
+FACEBOOK_FURTHEST = 29 * DAY
+PER_DAY = {"facebook": 30, "tiktok": 15, "youtube": 100}
+# Closer than this, a platform may refuse the time as "in the past" once the upload is done: hold it here instead.
+TOO_CLOSE = {"facebook": 11 * MINUTE}
+RETRY_WAITS = (30, 120, 600, 1800)  # seconds; the fifth try is the last
+LATE = timedelta(hours=3)
+LOOK_AGAIN = 4  # seconds between looks at the Clips folder while the screen is open
+MEDIA_LIFE = 7 * DAY  # how long Zernio surely keeps a waiting video
+RENEW_AFTER = 2 * DAY
+
+
+
+class Refused(Exception):
+    """Something the person can fix. The text is shown to them exactly as written."""
+
+    def __init__(self, text: str, status: int = 400, **facts):
+        super().__init__(text)
+        self.status, self.facts = status, facts
+
+
+class Stopped(BaseException):
+    """Raised inside a render or an upload to end it. Not an Exception, so nobody catches it by accident."""
+
+
+def part(name: str):
+    """Other modules are loaded when first needed, so the screen opens fast."""
+    return importlib.import_module(f"postman.{name}")
+
+
+# ---------------------------------------------------------------- small helpers
+
+
+_SECRET = re.compile(
+    r"(?i)(bearer\s+|(?:access_token|refresh_token|client_secret|app_secret|upload_id|token|code|key|secret)[\"']?\s*[=:]\s*[\"']?)"
+    r"[^\s\"'&,}]{6,}"
+)
+
+
+def scrub(text: str) -> str:
+    """Last line of defence: nothing that looks like a key reaches the screen or the log."""
+    return _SECRET.sub(r"\1***", str(text))
+
+
+def plain(problem: BaseException, otherwise: str) -> str:
+    """Our own modules raise plain words. Anything else gets a sentence we wrote."""
+    if isinstance(problem, OSError) and problem.errno == errno.ENOSPC:
+        return "Your Mac is out of space. Delete some files, then try again."
+    ours = any(kind.__module__.startswith("postman.") for kind in type(problem).__mro__)
+    return scrub(problem) if ours and str(problem) else otherwise
+
+
+def clean_name(name: str, otherwise: str = "file") -> str:
+    """A file name and nothing but a file name: no folders, no hidden files, no odd characters."""
+    name = unicodedata.normalize("NFC", name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name if c.isprintable() and c not in '<>:"|?*').strip(" .")
+    stem, dot, end = name.rpartition(".")
+    if not dot or len(end) > 5:
+        stem, end = name, ""
+    stem = stem.strip(" .").encode()[:150].decode(errors="ignore") or otherwise
+    return f"{stem}.{end}" if end else stem
+
+
+def place(source: str | Path, folder: Path, name: str) -> Path:
+    """Moves a file into a folder without ever replacing another one: "Song.wav", "Song 2.wav", ..."""
+    stem, end = os.path.splitext(name)
+    for n in range(1, 10_000):
+        target = folder / (name if n == 1 else f"{stem} {n}{end}")
+        try:
+            target.open("x").close()  # claims the name, even if two uploads arrive at once
+        except FileExistsError:
+            continue
+        try:
+            shutil.move(source, target)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        return target
+    raise Refused("That folder has too many files with the same name. Rename the file and add it again.")
+
+
+def bin_file(path: str | Path | None) -> None:
+    """Into the Trash on a Mac, so a wrong click can be undone. Elsewhere it is simply deleted."""
+    if not path or not Path(path).exists():
+        return
+    path, trash = Path(path), Path.home() / ".Trash"
+    if sys.platform == "darwin" and trash.is_dir():
+        try:
+            place(path, trash, path.name)
+            return
+        except OSError:
+            pass
+    path.unlink(missing_ok=True)
+
+
+def join(names) -> str:
+    names = list(names)
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def many(n: int, one: str, more: str | None = None) -> str:
+    return f"{n} {one if n == 1 else more or one + 's'}"
+
+
+class Awake:
+    """Keeps a Mac from going to sleep while something is being made or uploaded."""
+
+    def __init__(self):
+        self._lock, self._users, self._process = threading.Lock(), 0, None
+
+    def __enter__(self):
+        with self._lock:
+            self._users += 1
+            exe = shutil.which("caffeinate") if sys.platform == "darwin" else None
+            if exe and self._process is None:
+                # -w: lets go by itself if this program disappears.
+                self._process = subprocess.Popen([exe, "-i", "-w", str(os.getpid())])
+
+    def __exit__(self, *_):
+        with self._lock:
+            self._users -= 1
+            if self._users == 0 and self._process is not None:
+                self._process.terminate()
+                self._process.wait()
+                self._process = None
+
+
+# ---------------------------------------------------------------- when things go out
+
+
+def plan_times(count: int, platforms, cadence: dict, start: date, at: clock_time, vary: bool, tz, now: datetime,
+               rng: random.Random) -> list[tuple[int, str, datetime]]:
+    """One video a day from the start date, at that time on the wall clock (so a clock change does not move it).
+
+    "every2" and "every3" mean a platform skips videos, not that its posts are spread over more days.
+    """
+    out = []
+    for i in range(count):
+        day = start + i * DAY
+        wanted = datetime.combine(day, at, tzinfo=tz).astimezone(timezone.utc)
+        for platform in platforms:
+            if i % CADENCE[cadence.get(platform, "daily")]:
+                continue
+            out.append((i, platform, _pick_time(platform, wanted, day, vary, tz, now, rng)))
+    return out
+
+
+def _pick_time(platform, wanted, day, vary, tz, now, rng) -> datetime:
+    check_time(platform, wanted, now)
+    if not vary:
+        return wanted
+    # Stays on the chosen day, in the future, and inside what the platform takes.
+    midnight = datetime.combine(day, clock_time(), tzinfo=tz).astimezone(timezone.utc)
+    last = datetime.combine(day + DAY, clock_time(), tzinfo=tz).astimezone(timezone.utc) - MINUTE
+    first = max(wanted - VARY, midnight, now + NOTICE.get(platform, 5 * MINUTE))
+    last = min(wanted + VARY, last, *([now + FACEBOOK_FURTHEST] if platform == "facebook" else []))
+    if last <= first:
+        return wanted
+    return first + timedelta(seconds=rng.randrange(int((last - first).total_seconds()) + 1))
+
+
+def check_time(platform: str, when: datetime, now: datetime) -> None:
+    if when <= now:
+        raise Refused("That time has already gone by. Pick a later time, or a later start date.")
+    if platform != "facebook":
+        return
+    if when < now + NOTICE["facebook"]:
+        raise Refused("Facebook needs at least 15 minutes' notice. Pick a later time.")
+    if when > now + FACEBOOK_FURTHEST:
+        raise Refused("Facebook only takes posts up to 29 days ahead. Pick an earlier day, or leave Facebook out.")
+
+
+def busiest_day(times: list[datetime]) -> int:
+    """The most posts that fall inside any 24 hours."""
+    times, most, first = sorted(times), 0, 0
+    for i, t in enumerate(times):
+        while t - times[first] >= DAY:
+            first += 1
+        most = max(most, i - first + 1)
+    return most
+
+
+# ---------------------------------------------------------------- the engine
+
+
+class Engine:
+    def __init__(self, store: Store | None = None, *, tz=None, now: Callable[[], datetime] | None = None,
+                 rng: random.Random | None = None):
+        self.paths = part("paths")
+        self.store = store or Store(self.paths.db_path())
+        self.now = now or (lambda: datetime.now(timezone.utc))
+        self.rng = rng or random.SystemRandom()
+        self.awake = Awake()
+        self._tz = tz
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._wake = {name: threading.Event() for name in ("listen", "make", "send", "tend", "look")}
+        self._progress: dict[str, float] = {}
+        self._message: str | None = None
+        self._abandoned: set[tuple[str, int]] = set()  # (video, rev) being made that nobody wants any more
+        self._beat_lock = threading.Lock()
+        self._post_lock = threading.Lock()  # one person-made change to posts at a time
+        self._clip_lock = threading.Lock()
+        self._clips: list[dict] = []
+        self._clips_new: dict[str, dict] = {}  # added while the folder was being read, so that reading may have missed them
+        self._clips_edit = threading.Lock()
+        self._clip_problems: list[dict] = []
+        self._clips_read = 0.0
+        self._clips_began: float | None = None
+        self._stock_note: str | None = None
+        self._signing_in: dict[str, float] = {}  # platform -> until when to keep looking for the new login
+        self._refresh_wanted = threading.Event()
+        self._refresh_done = threading.Event()
+        self._keys: dict[str, bool] = {}
+        self._connections: dict[str, dict] = self.store.setting("_connections", {})
+        self.uploads = self.paths.cache_dir() / "uploads"
+        self.uploads.mkdir(parents=True, exist_ok=True)
+
+    # start and stop
+
+    def start(self) -> None:
+        self._recover()
+        jobs = {"listen": (self._listen, 30), "make": (self._make, 30), "send": (self._send, 5),
+                "tend": (self._tend, 5), "look": (self._look, 30)}
+        for name, (step, idle) in jobs.items():
+            thread = threading.Thread(target=self._loop, args=(name, step, idle), name=f"postman-{name}", daemon=True)
+            thread.start()
+            self._threads.append(thread)
+
+    def stop(self, timeout: float = 8) -> None:
+        """An upload in progress is left marked as "sending" and carries on from there next time."""
+        self._stop.set()
+        for wake in self._wake.values():
+            wake.set()
+        end = time.monotonic() + timeout
+        for thread in self._threads:
+            thread.join(max(0.1, end - time.monotonic()))
+        self._threads.clear()
+
+    def _loop(self, name: str, step: Callable[[], bool], idle: float) -> None:
+        wake = self._wake[name]
+        while not self._stop.is_set():
+            try:
+                if step():
+                    continue
+            except Stopped:
+                continue
+            except Exception:
+                log.exception("the %s worker hit a problem", name)
+            wake.wait(idle)
+            wake.clear()
+
+    def _recover(self) -> None:
+        """What was going on when the program last closed."""
+        for leftover in self.uploads.iterdir():
+            leftover.unlink(missing_ok=True)
+        for video in self.store.rows("videos", "status = 'rendering'"):
+            self.store.update("videos", video["id"], status="queued")
+        for post in self.store.rows("posts", "status = 'sending'"):
+            name, notes = NAMES[post["platform"]], post["resume"]
+            if post["cancel"] and notes and not _may_be_out(notes):
+                self._set_post(post, "cancelled", cancel=False, detail="Cancelled before it went out.")
+            elif notes and not post["cancel"]:
+                self._set_post(post, "approved", detail="Carrying on where it stopped.", next_try=None)
+            else:
+                self._set_post(post, "unsure", cancel=False, detail=(
+                    f"The program closed while this was being sent. Look on {name}: is it there?"))
+
+    # time and settings
+
+    @property
+    def tz(self):
+        if self._tz is not None:
+            return self._tz
+        import tzlocal
+        return tzlocal.reload_localzone()  # not cached: a laptop travels
+
+    def settings(self) -> dict:
+        """What the person chose. Names that start with "_" are the program's own notes and stay here."""
+        kept = {k: v for k, v in self.store.settings().items() if not k.startswith("_")}
+        return {**kept, "routes": {**ROUTES, **kept.get("routes", {})}}
+
+    def change_settings(self, changes: dict) -> dict:
+        if any(k.startswith("_") for k in changes):
+            raise Refused("That setting cannot be changed.")
+        routes = changes.get("routes")
+        if routes is not None:
+            for platform, route in _dict(routes).items():
+                if platform not in PLATFORMS or route not in ("zernio", "direct"):
+                    raise Refused("Choose Zernio or your own account for each platform.")
+                if platform in ("instagram", "tiktok") and route != "zernio":
+                    raise Refused(f"{NAMES[platform]} only works through Zernio.")
+        with self.store.tx():
+            before = self.settings()
+            for key, value in changes.items():
+                # {"routes": {"youtube": "zernio"}} changes one platform and leaves the others alone.
+                if isinstance(value, dict) and isinstance(before.get(key), dict):
+                    value = {**before[key], **value}
+                self.store.set_setting(key, value)
+        if routes is not None:
+            for platform in routes:
+                self._forget_connection(platform)
+            self.check_connections(tuple(routes))
+        return self.settings()
+
+    # ------------------------------------------------------------ songs
+
+    def add_song(self, audio: Path, name: str, title: str = "", artist: str = "", cover: Path | None = None) -> dict:
+        name = clean_name(name, "Song")
+        if Path(name).suffix.lower() not in SONG_TYPES:
+            raise Refused("That is not a song file I can read. Use WAV, MP3, AIFF, FLAC or M4A.")
+        picture = self._read_cover(cover) if cover else None  # a bad picture stops here, before anything is kept
+        stem = Path(name).stem
+        guess_artist, dash, guess_title = stem.partition(" - ")
+        kept = place(audio, self.paths.songs_dir(), name)
+        song = self.store.insert(
+            "songs", id=new_id(), title=title.strip() or (guess_title if dash else stem).strip(),
+            artist=artist.strip() or (guess_artist.strip() if dash else self.settings().get("artist") or ""),
+            link="", hashtags=[], status="analysing", audio=str(kept), analysis=None, confirmed=False,
+            created=iso(self.now()),
+        )
+        if picture:
+            self._keep_cover(song["id"], picture)
+        self._wake["listen"].set()
+        return self.song_view(self._song(song["id"]))
+
+    def _song(self, song_id: str) -> dict:
+        song = self.store.get("songs", song_id)
+        if not song or song["deleted"]:
+            raise Refused("That song is not here any more.", 404)
+        return song
+
+    def song_file(self, song_id: str, kind: str) -> str | None:
+        song = self._song(song_id)
+        return song["cover"] if kind == "cover" else song["playback"] or song["audio"]
+
+    def _read_cover(self, path: Path):
+        from PIL import Image, ImageOps
+        try:
+            with Image.open(path) as picture:
+                picture = ImageOps.exif_transpose(picture).convert("RGB")
+        except Exception:
+            raise Refused("I could not read that picture. Use a JPG or PNG for the cover art.") from None
+        picture.thumbnail((3000, 3000))
+        return picture
+
+    def _keep_cover(self, song_id: str, picture) -> None:
+        song = self._song(song_id)
+        draft = self.uploads / f"{new_id()}.jpg"
+        picture.save(draft, "JPEG", quality=95)
+        kept = place(draft, self.paths.songs_dir(), f"{Path(song['audio']).stem} cover.jpg")
+        self.store.update("songs", song_id, cover=str(kept))
+        # Videos still waiting to be made keep pointing at the old picture, so only throw it away if none do.
+        old = song["cover"]
+        if old and not any((v["plan"] or {}).get("cover_path") == old for v in self._unfinished(song_id)):
+            bin_file(old)
+
+    def set_cover(self, song_id: str, picture: Path) -> dict:
+        self._song(song_id)
+        self._keep_cover(song_id, self._read_cover(picture))
+        return self.song_view(self._song(song_id))
+
+    def change_song(self, song_id: str, changes: dict) -> dict:
+        song, new = self._song(song_id), {}
+        if "title" in changes:
+            new["title"] = _text(changes["title"], 200)
+            if not new["title"]:
+                raise Refused("The song needs a title.")
+        if "artist" in changes:
+            new["artist"] = _text(changes["artist"], 200)
+        if "link" in changes:
+            new["link"] = _text(changes["link"], 500)
+            if new["link"] and not re.match(r"https?://[^\s/]+\.[^\s]+$", new["link"]):
+                raise Refused("That link does not look right. Copy the whole address, starting with https://")
+        if "hashtags" in changes:
+            tags = changes["hashtags"]
+            tags = re.split(r"[\s,]+", tags) if isinstance(tags, str) else tags if isinstance(tags, list) else []
+            tags = [re.sub(r"[\s#]+", "", str(t)) for t in tags]
+            new["hashtags"] = list(dict.fromkeys(t for t in tags if t))[:30]
+        if new:
+            self.store.update("songs", song_id, **new)
+            song.update(new)
+            for video in self.store.rows("videos", "song_id = ? AND deleted = 0 AND plan IS NOT NULL", (song_id,)):
+                self._reword(video, song)
+        return self.song_view(song)
+
+    def change_beat(self, song_id: str, change: dict) -> dict:
+        beats = part("beats")
+        with self._beat_lock:  # quick taps on "nudge" must add up, not overwrite each other
+            song = self._song(song_id)
+            if not song["analysis"]:
+                raise Refused(_not_ready(song), 409)
+            analysis, confirmed = song["analysis"], change.get("confirm") is True
+            if "bpm" in change:
+                bpm = _number(change["bpm"])
+                if not 40 <= bpm <= 300:
+                    raise Refused("Type a tempo between 40 and 300.")
+                analysis = beats.set_bpm(analysis, song["audio"], bpm)
+            for key, act in (("nudge", beats.nudge), ("downbeat", beats.set_downbeat), ("drop", beats.set_drop)):
+                if key in change:
+                    analysis = act(analysis, _number(change[key]))
+            if analysis is song["analysis"] and not confirmed:
+                raise Refused("Nothing to change there.")
+            self.store.update("songs", song_id, analysis=analysis, confirmed=confirmed)
+        return self.song_view(self._song(song_id))
+
+    def delete_song(self, song_id: str) -> dict:
+        song = self._song(song_id)
+        busy = self._unfinished(song_id)
+        if busy:
+            raise Refused(f"{many(len(busy), 'video')} for this song {'is' if len(busy) == 1 else 'are'} still being "
+                          "made. Wait for that, or delete them first.", 409)
+        # The row stays: finished videos and sent posts still belong to it.
+        self.store.update("songs", song_id, deleted=True, playback=None, cover=None)
+        for path in (song["audio"], song["cover"]):
+            bin_file(path)
+        if song["playback"]:
+            Path(song["playback"]).unlink(missing_ok=True)
+        return {"ok": True}
+
+    def _unfinished(self, song_id: str) -> list[dict]:
+        return self.store.rows("videos", "song_id = ? AND deleted = 0 AND status IN ('queued', 'rendering')", (song_id,))
+
+    def _listen(self) -> bool:
+        waiting = self.store.rows("songs", "status = 'analysing' AND deleted = 0", order="created, rowid")
+        if not waiting:
+            return False
+        song = waiting[0]
+
+        def progress(*news):
+            self._progress[song["id"]] = _fraction(news, self._progress.get(song["id"], 0.0))
+            if self._stop.is_set():
+                raise Stopped
+
+        try:
+            analysis = part("beats").analyse(song["audio"], on_progress=progress)
+            playback = self._playable(song)
+        except Exception as problem:
+            log.exception("could not analyse a song")
+            self.store.update("songs", song["id"], status="failed", error=plain(
+                problem, "I could not read this song. Export it again as WAV or MP3 and add that file."))
+        else:
+            self.store.update("songs", song["id"], status="ready", error=None, analysis=analysis, playback=playback)
+        finally:
+            self._progress.pop(song["id"], None)
+        return True
+
+    def _playable(self, song: dict) -> str | None:
+        """Chrome does not play AIFF, which is what music programs like to export. WAV has the same timing."""
+        if Path(song["audio"]).suffix.lower() not in (".aif", ".aiff"):
+            return None
+        copy = self.paths.cache_dir() / f"play-{song['id']}.wav"
+        part("ff").run(["-y", "-i", song["audio"], "-vn", "-c:a", "pcm_s16le", str(copy)])
+        return str(copy)
+
+    # ------------------------------------------------------------ clips
+
+    def clips(self, wait: bool = True) -> list[dict]:
+        """Looks at the Clips folder again. If that is already happening, hands back what is known."""
+        if self._clip_lock.acquire(blocking=wait and not self._clips_read):
+            try:
+                clips, self._clips_began = part("clips"), time.monotonic()
+                with self._clips_edit:
+                    self._clips_new = {}
+                found = clips.scan()
+                with self._clips_edit:
+                    self._clips = _with_new(found, self._clips_new.values())
+                self._clip_problems = clips.problems()
+                self._clips_read = time.monotonic()
+            finally:
+                self._clips_began = None
+                self._clip_lock.release()
+        return self._clips
+
+    def _clips_changed(self, added: list[dict], gone: str = "") -> None:
+        """The screen may ask for the list right away; reading the whole folder again can take a while."""
+        with self._clips_edit:
+            self._clips_new |= {c["id"]: c for c in added}
+            self._clips = _with_new([c for c in self._clips if c["id"] != gone], added)
+        self._wake["look"].set()
+
+    def _look(self) -> bool:
+        self.clips()
+        return False
+
+    def clip(self, clip_id: str) -> dict:
+        for known in (self._clips, None):
+            for clip in self.clips() if known is None else known:
+                if clip["id"] == clip_id and Path(clip["path"]).exists():
+                    return clip
+        raise Refused("That clip is not in your Clips folder any more.", 404)
+
+    def add_clips(self, files: list[tuple[Path, str]]) -> dict:
+        added, problems = [], []
+        for path, name in files:
+            name = clean_name(name, "Clip")
+            try:
+                added.append(part("clips").add_file(path, name))
+            except Exception as problem:
+                log.warning("could not add a clip", exc_info=True)
+                problems.append({"name": name, "why": plain(problem, "I could not read this video.")})
+        self._clips_changed(added)
+        if files and not added:
+            first = problems[0]["why"]
+            raise Refused(first if len(problems) == 1 else f"None of those {len(problems)} files could be added. {first}")
+        return {"added": len(added), "clips": [self.clip_view(c) for c in added], "problems": problems}
+
+    def grab_downloads(self) -> dict:
+        added = part("clips").grab_downloads()
+        self._clips_changed(added)
+        return {"added": len(added)}
+
+    def delete_clip(self, clip_id: str) -> dict:
+        clip = self.clip(clip_id)
+        for video in self.store.rows("videos", "deleted = 0 AND status IN ('queued', 'rendering') AND plan IS NOT NULL"):
+            if any(s["clip_id"] == clip_id for s in video["plan"]["segments"]):
+                raise Refused("This clip is in a video that is still being made. Try again when that is done.", 409)
+        bin_file(clip["path"])
+        self._clips_changed([], gone=clip_id)
+        return {"ok": True}
+
+    # ------------------------------------------------------------ making videos
+
+    def make_batch(self, request: dict) -> dict:
+        song = self._song(str(request.get("song_id")))
+        if song["status"] != "ready":
+            raise Refused(_not_ready(song), 409)
+        count, mode = request.get("count", 1), request.get("mode", "folder")
+        if type(count) is not int or not 1 <= count <= 28:
+            raise Refused("Choose between 1 and 28 videos.")
+        if mode not in MODES:
+            raise Refused("Choose where the clips come from: your folder, your own pick, stock clips, or a mix.")
+        wanted = {
+            "mode": mode, "clip_ids": [str(c) for c in request.get("clip_ids") or []],
+            "stock_term": _text(request.get("stock_term"), 100),
+            "hooks": [h for h in (_text(h, 200) for h in request.get("hooks") or []) if h],
+        }
+        self._check_clips(wanted)
+        batch, seed, created = new_id(), random_bits.randbits(31), iso(self.now())
+        videos = [new_id() for _ in range(count)]
+        with self.store.tx():
+            self.store.insert("batches", id=batch, song_id=song["id"], request=wanted, seed=seed, created=created)
+            before = self.store.count("videos", "song_id = ?", (song["id"],))
+            for n, video in enumerate(videos, before + 1):
+                self.store.insert("videos", id=video, song_id=song["id"], batch_id=batch, n=n, status="queued",
+                                  captions={}, edited=[], seed=seed, rev=1, created=created)
+        self._wake["make"].set()
+        return {"video_ids": videos}
+
+    def _check_clips(self, wanted: dict) -> None:
+        """Say what is missing now, not after a minute of waiting."""
+        mode = wanted["mode"]
+        if mode in ("stock", "mix") and not self.keys()["pixabay"]:
+            raise Refused("Stock clips need your free Pixabay key. Open Connections and paste it in, "
+                          "or choose your own clips.")
+        if mode in ("folder", "pick"):
+            here = {c["id"] for c in self.clips()}
+            if not here:
+                raise Refused("Your Clips folder is empty. Add some video clips first, or choose stock clips.")
+            if mode == "pick" and not here & set(wanted["clip_ids"]):
+                raise Refused("Tick at least one clip to use.")
+
+    def _make(self) -> bool:
+        waiting = self.store.rows("videos", "status = 'queued' AND deleted = 0", order="rev > 1 DESC, created, n")
+        if not waiting:
+            self._message = None
+            return False
+        first = waiting[0]
+        with self.awake:
+            if first["plan"] is None:
+                same = ("batch_id", "seed", "rev")
+                self._plan([v for v in waiting if v["plan"] is None and all(v[k] == first[k] for k in same)])
+            else:
+                self._render(first)
+        return True
+
+    def _plan(self, videos: list[dict]) -> None:
+        batch = self.store.get("batches", videos[0]["batch_id"])
+        try:
+            plans = self._write_plans(batch, videos)
+        except Exception as problem:
+            log.exception("could not plan videos")
+            why = plain(problem, "Something went wrong while choosing the cuts. Press New clips to try again.")
+            plans = []
+        else:
+            why = "There were not enough clips for this many videos. Add more clips, then press New clips."
+        with self.store.tx():
+            for i, video in enumerate(videos):
+                new = plans[i] if i < len(plans) else {"status": "failed", "error": why}
+                self.store.swap("videos", video["id"], {"status": "queued", "rev": video["rev"]}, **new)
+        self._message = None
+
+    def _write_plans(self, batch: dict, videos: list[dict]) -> list[dict]:
+        song = self.store.get("songs", batch["song_id"])
+        if song["deleted"] or not Path(song["audio"]).exists():
+            raise Refused("The song file is gone from your Songs folder. Add the song again.")
+        seed, count, request = videos[0]["seed"], len(videos), batch["request"]
+        rng = random.Random(seed)
+        clips = self._choose_clips(request, song, count, rng)
+        self._message = "Choosing the cuts"
+        # A remix keeps its words. New videos get the person's own first, then ones this song has not used yet.
+        used = {v["hook"] for v in self.store.rows("videos", "song_id = ? AND hook != ''", (song["id"],))}
+        kept = [v["hook"] for v in videos if v["hook"] is not None]
+        own = sorted(dict.fromkeys(request["hooks"]), key=lambda h: h in used)[:count]  # what they typed always counts
+        plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed,
+                                           {"hooks": kept or own})
+        hooks = kept or part("words").hooks(
+            len(plans), seed, own, artist=song["artist"], title=song["title"], avoid=list(used),
+            drops=[bool(p["drop_frame"]) for p in plans])  # only a video with a drop to come may promise one
+        out = []
+        for video, plan, hook in zip(videos, plans, hooks, strict=False):
+            plan["hook"]["text"] = hook
+            out.append({
+                "plan": plan, "hook": hook, "error": None, "bars": plan["bars"], "kind": plan["kind"],
+                "duration": plan["frames"] / plan["fps"],
+                "captions": self._captions(song, {**video, "hook": hook}),
+            })
+        return out
+
+    def _choose_clips(self, request: dict, song: dict, count: int, rng: random.Random) -> list[dict]:
+        mode, options = request["mode"], {}
+        if mode in ("stock", "mix"):
+            options["stock"] = self._fetch_stock(request["stock_term"], count, mode, rng)
+        self._message = "Choosing clips"
+        self.clips()
+        chosen = part("clips").choose(mode, request["clip_ids"], song["analysis"], options)
+        if not chosen:
+            raise Refused("I found no clips to use. Add some video clips, then press New clips.")
+        return chosen
+
+    def _fetch_stock(self, term: str, count: int, mode: str, rng: random.Random) -> list[dict]:
+        words, pixabay = part("words"), part("pixabay")
+        # No wish: one search from every mood, in a new order each time.
+        terms = words.terms_for(term) if term else [rng.choice(mood) for mood in words.STOCK_TERMS.values()]
+        rng.shuffle(terms)
+        # Enough that one video does not repeat itself; a month of videos does not need a clip for every cut.
+        how_many = min(40, 8 + 2 * count) // (2 if mode == "mix" else 1)
+        self._message, self._stock_note = "Getting stock clips from Pixabay", None
+
+        def progress(done, total):
+            self._message = f"Getting stock clips from Pixabay: {done} of {total}"
+            if self._stop.is_set():
+                raise Stopped
+
+        try:
+            found = pixabay.fetch(part("secrets").get("pixabay"), terms, how_many, progress)
+            self._stock_note = pixabay.note()  # why there are fewer than asked for, if there are
+            return found
+        except Exception as problem:
+            why = plain(problem, "I could not get clips from Pixabay. Check your internet, then press New clips.")
+            if mode == "mix" and any(c["source"] != "pixabay" for c in self.clips()):
+                log.warning("stock clips failed, using the folder", exc_info=True)
+                self._stock_note = f"These videos only use your own clips. {why}"
+                return []
+            raise Refused(why) from problem
+
+    def _song_facts(self, song: dict) -> dict:
+        """The same facts under the names the other modules may look for."""
+        return {**{k: song[k] for k in ("id", "title", "artist", "link", "hashtags", "analysis")},
+                "path": song["audio"], "song_path": song["audio"], "cover": song["cover"], "cover_path": song["cover"]}
+
+    def _captions(self, song: dict, video: dict) -> dict:
+        """New words for every platform, except where the person typed their own."""
+        words, facts = part("words"), self._song_facts(song)
+        # Counts up by one from video to video, so neighbours never read alike; another song starts elsewhere.
+        seed = zlib.crc32(song["id"].encode()) % 1000 + video["n"]
+        return {p: video["captions"][p] if p in video["edited"] and p in video["captions"]
+                else dict(words.caption(p, facts, video["hook"], seed)) for p in PLATFORMS}
+
+    def _reword(self, video: dict, song: dict) -> None:
+        captions = self._captions(song, video)
+        for post in self._live_posts(video["id"]):  # approved words stay as they were approved
+            captions[post["platform"]] = video["captions"][post["platform"]]
+        self.store.update("videos", video["id"], captions=captions)
+
+    def _render(self, video: dict) -> None:
+        video_id, mine = video["id"], (video["id"], video["rev"])
+        if not self.store.swap("videos", video_id, {"status": "queued", "rev": video["rev"]}, status="rendering"):
+            return
+        self._progress[video_id] = 0.0
+        draft = self.paths.cache_dir() / f"making-{video_id}.mp4"
+
+        def progress(*news):
+            self._progress[video_id] = _fraction(news, self._progress.get(video_id, 0.0))
+            if self._stop.is_set() or mine in self._abandoned:
+                raise Stopped
+
+        try:
+            made = part("render").render(video["plan"], str(draft), on_progress=progress)
+            self._keep_video(video, Path(made["path"]), made)
+        except Stopped:
+            self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="queued")
+        except Exception as problem:
+            log.exception("could not make a video")
+            why = plain(problem, "Something went wrong while making this video. Press New clips to try again.")
+            self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="failed", error=why)
+        finally:
+            self._abandoned.discard(mine)
+            self._progress.pop(video_id, None)
+            for leftover in (draft, self.paths.thumbs_dir() / f"{draft.stem}.jpg"):
+                leftover.unlink(missing_ok=True)
+
+    def _keep_video(self, video: dict, made: Path, facts: dict) -> None:
+        """Only a finished file ever shows up in the Videos folder."""
+        song = self.store.get("songs", video["song_id"])
+        thumb = self.paths.thumbs_dir() / f"video-{video['id']}.jpg"
+        with self.store.tx():
+            now = self.store.get("videos", video["id"])
+            if now["deleted"] or now["rev"] != video["rev"] or now["status"] != "rendering":
+                return
+            if video["path"]:
+                os.makedirs(os.path.dirname(video["path"]), exist_ok=True)
+                kept = Path(shutil.move(made, video["path"]))
+            else:
+                label = " - ".join(filter(None, (song["artist"], song["title"])))
+                kept = place(made, self.paths.videos_dir(), clean_name(f"{label.replace('/', '-')} {video['n']:02d}.mp4"))
+            if facts.get("thumb") and Path(facts["thumb"]) != thumb and Path(facts["thumb"]).exists():
+                shutil.move(facts["thumb"], thumb)
+            self.store.update("videos", video["id"], status="ready", error=None, path=str(kept),
+                              thumb=str(thumb) if thumb.exists() else None,
+                              duration=facts.get("duration") or video["duration"])
+
+    # changing and deleting videos
+
+    def video_file(self, video_id: str, kind: str) -> str | None:
+        """The picture outlives the video, because the history of posts still shows it."""
+        video = self.store.get("videos", video_id) if kind == "thumb" else self._video(video_id)
+        return video and video[kind]
+
+    def _video(self, video_id: str) -> dict:
+        video = self.store.get("videos", video_id)
+        if not video or video["deleted"]:
+            raise Refused("That video is not here any more.", 404)
+        return video
+
+    def _live_posts(self, video_id: str) -> list[dict]:
+        return self.store.rows("posts", "video_id = ? AND status NOT IN ('cancelled', 'failed')", (video_id,))
+
+    def _must_be_free(self, video: dict, verb: str) -> None:
+        """The video a person approved is the video that goes out, so it cannot change after that."""
+        live = self._live_posts(video["id"])
+        waiting = [NAMES[p["platform"]] for p in live if p["status"] != "posted"]
+        if waiting:
+            raise Refused(f"This video is on its way to {join(waiting)}. Cancel that post first, then {verb} it.", 409)
+        if live and verb != "delete":
+            raise Refused(f"This video is already on {join(NAMES[p['platform']] for p in live)}. "
+                          "Make a new video instead.", 409)
+
+    def change_video(self, video_id: str, changes: dict) -> dict:
+        with self.store.tx():
+            video = self._video(video_id)
+            song = self.store.get("songs", video["song_id"])
+            if "captions" in changes:
+                self._change_captions(video, _dict(changes["captions"]))
+            if "hook" in changes:
+                hook = _text(changes["hook"], 200)  # empty = no words on the video
+                if hook != video["hook"]:
+                    self._must_be_free(video, "change")
+                    if video["plan"] is None:
+                        raise Refused("This video is not planned yet. Try again in a moment.", 409)
+                    if not Path(song["audio"]).exists():
+                        raise Refused("The song was deleted, so this video cannot be made again.", 409)
+                    video["hook"], video["plan"]["hook"]["text"] = hook, hook
+                    self._again(video, plan=video["plan"], hook=hook, captions=self._captions(song, video))
+        self._wake["make"].set()
+        return self.video_view(self._video(video_id))
+
+    def _change_captions(self, video: dict, changes: dict) -> None:
+        captions, edited = dict(video["captions"]), set(video["edited"])
+        live = {p["platform"] for p in self._live_posts(video["id"])}
+        for platform, words in changes.items():
+            if platform not in PLATFORMS:
+                raise Refused("I do not know that platform.")
+            old = captions.get(platform) or {"title": "", "caption": ""}
+            new = {k: _text(_dict(words).get(k, old.get(k)), 10_000) for k in ("title", "caption")}
+            if new == {k: old.get(k) or "" for k in new}:
+                continue
+            name = NAMES[platform]
+            if platform in live:
+                raise Refused(f"This one is already approved for {name}. Cancel that post first, then change the words.",
+                              409)
+            if platform == "youtube" and not 0 < len(new["title"]) <= YOUTUBE_TITLE:
+                raise Refused(f"A YouTube title needs 1 to {YOUTUBE_TITLE} characters. This one has {len(new['title'])}.")
+            # Counted the way the platforms count: an emoji is two.
+            size = len(new["caption"].encode("utf-16-le")) // 2
+            if size > WORD_LIMITS[platform]:
+                raise Refused(f"{name} takes up to {WORD_LIMITS[platform]} characters. This one has {size}.")
+            captions[platform] = new
+            edited.add(platform)
+        video["captions"], video["edited"] = captions, sorted(edited)
+        self.store.update("videos", video["id"], captions=captions, edited=video["edited"])
+
+    def _again(self, video: dict, **new) -> None:
+        if video["status"] == "rendering":
+            self._abandoned.add((video["id"], video["rev"]))
+        self.store.update("videos", video["id"], status="queued", error=None, rev=video["rev"] + 1, **new)
+
+    def remix(self, video_id: str) -> dict:
+        with self.store.tx():
+            video = self._video(video_id)
+            self._must_be_free(video, "remix")
+            self._song(video["song_id"])
+            self._again(video, plan=None, seed=random_bits.randbits(31))
+        self._wake["make"].set()
+        return self.video_view(self._video(video_id))
+
+    def delete_video(self, video_id: str) -> dict:
+        """Posts that have not gone out will not go out. What is already out stays out, and stays in the history."""
+        self._video(video_id)
+        for post in self._live_posts(video_id):
+            name = NAMES[post["platform"]]
+            if post["status"] == "unsure":
+                raise Refused(f"First tell me whether this one went out on {name}. You find it in the Calendar.", 409)
+            if post["status"] != "posted" and self.cancel_post(post["id"])["status"] == "sending":
+                raise Refused(f"This video is being sent to {name} right now. I am stopping that. Delete it again in a "
+                              "moment.", 409)
+        with self.store.tx():
+            video = self._video(video_id)
+            self._must_be_free(video, "delete")
+            self.store.update("videos", video_id, deleted=True, plan=None)
+            if video["status"] == "rendering":
+                self._abandoned.add((video_id, video["rev"]))
+        bin_file(video["path"])
+        return {"ok": True}
+
+    # ------------------------------------------------------------ approving
+
+    def approve(self, request: dict) -> dict:
+        """The only way a post is ever created. All of it goes through, or none of it."""
+        if request.get("previewed") is not True:
+            raise Refused("Watch the videos first, then tick the box that says you have watched them.")
+        if request.get("consent") is not True:
+            raise Refused("Tick the box that says it is OK to post these for you, then press the button again.")
+        platforms = [p for p in PLATFORMS if p in _list(request.get("platforms"))]
+        if not platforms or len(platforms) != len(set(_list(request["platforms"]))):
+            raise Refused("Tick at least one place to post to.")
+        videos = [self._ready_video(v) for v in dict.fromkeys(_list(request.get("video_ids")))]
+        if not videos:
+            raise Refused("Tick at least one video.")
+        options = {"tiktok": self._tiktok_choices(request.get("tiktok"))} if "tiktok" in platforms else {}
+        for platform in platforms:
+            self._must_be_connected(platform)
+        when = request.get("when")
+        if when == "schedule":
+            slots = self._slots(request, len(videos), platforms)
+        elif when == "now":
+            slots = [(i, p, None) for i in range(len(videos)) for p in platforms]
+        else:
+            raise Refused("Choose Post now or Schedule.")
+        routes, now, made = self.settings()["routes"], self.now(), []
+        with self.store.tx():
+            # Checked again in here, so two clicks at the same moment cannot both get through.
+            self._not_twice(videos, platforms)
+            for platform in platforms:
+                self._not_too_many(platform, [t for _, p, t in slots if p == platform], now)
+            first = self.store.count("posts")
+            for seq, (i, platform, at) in enumerate(slots, first):
+                video, post = self._ready_video(videos[i]["id"]), new_id()
+                words = video["captions"].get(platform) or {}
+                made.append(post)
+                self.store.insert(
+                    "posts", id=post, video_id=video["id"], platform=platform, route=routes[platform],
+                    status="approved", at=iso(at) if at else None, title=words.get("title") or "",
+                    caption=words.get("caption") or "", idem_key=f"{post}-1",
+                    options={"duration": video["duration"], **options.get(platform, {})},
+                    resume={}, extra={}, tries=0, cancel=False, seq=seq, created=iso(now))
+                self.store.event("approved", post, f"{NAMES[platform]}, {iso(at) if at else 'now'}")
+        self._wake["send"].set()
+        return {"posts": [self.post_view(self._post(p)) for p in made]}
+
+    def _ready_video(self, video_id) -> dict:
+        video = self._video(str(video_id))
+        if video["status"] == "failed":
+            raise Refused(f"{_named(video)} could not be made. Press New clips on it, or untick it.", 409)
+        if video["status"] != "ready":
+            raise Refused(f"{_named(video)} is still being made. Wait until it is ready, or untick it.", 409)
+        if not Path(video["path"]).exists():
+            raise Refused(f"The file for {_named(video)} is gone from your Videos folder. Press New clips on it, "
+                          "or untick it.", 409)
+        return video
+
+    def _tiktok_choices(self, given) -> dict:
+        given = _dict(given)
+        privacy, commercial = given.get("privacy"), given.get("commercial") or "none"
+        if not isinstance(privacy, str) or not re.fullmatch(r"[A-Z_]{3,40}", privacy):
+            raise Refused("Choose who can see your videos on TikTok. TikTok wants you to pick this yourself.")
+        if commercial not in ("none", "brand_organic", "brand_content"):
+            raise Refused("Choose whether the TikTok video promotes something.")
+        if commercial == "brand_content" and privacy == "SELF_ONLY":
+            raise Refused("TikTok does not allow paid promotion on a video only you can see. Choose who can see it again.")
+        return {"privacy": privacy, "commercial": commercial, "previewed": True, "consent": True,
+                **{k: given.get(k) is True for k in ("allow_comment", "allow_duet", "allow_stitch")}}
+
+    def _slots(self, request: dict, count: int, platforms: list[str]) -> list:
+        try:
+            start = date.fromisoformat(str(request.get("start_date")))
+            at = clock_time.fromisoformat(str(request.get("time"))).replace(second=0, microsecond=0, tzinfo=None)
+        except ValueError:
+            raise Refused("Pick a start date and a time.") from None
+        cadence = {p: _dict(request.get("cadence")).get(p) or "daily" for p in platforms}
+        if set(cadence.values()) - set(CADENCE):
+            raise Refused("Choose every day, every 2nd day or every 3rd day.")
+        if start.year > self.now().year + 2:
+            raise Refused("That start date is too far away. Pick an earlier one.")
+        return plan_times(count, platforms, cadence, start, at, request.get("vary") is True, self.tz, self.now(), self.rng)
+
+    def _not_twice(self, videos: list[dict], platforms: list[str]) -> None:
+        for video in videos:
+            again = [NAMES[p["platform"]] for p in self._live_posts(video["id"]) if p["platform"] in platforms]
+            if again:
+                raise Refused(f"{_named(video)} is already approved for {join(again)}, so nothing was added. "
+                              "Untick it to post the rest.", 409)
+
+    def _not_too_many(self, platform: str, slots: list[datetime | None], now: datetime) -> None:
+        most = PER_DAY.get(platform)
+        if not most:
+            return
+        others = self.store.rows("posts", "platform = ? AND status NOT IN ('cancelled', 'failed') AND "
+                                          "(created > ? OR at > ?)", (platform, iso(now - DAY), iso(now - DAY)))
+        going_out = [parse_iso(p["at"] or p["created"]) for p in others] + [t or now for t in slots]
+        approved = [parse_iso(p["created"]) for p in others] + [now] * len(slots)
+        # Facebook and YouTube also count the uploads themselves, whatever day the video is for.
+        n = max(busiest_day(going_out), busiest_day(approved) if platform != "tiktok" else 0)
+        if n > most:
+            raise Refused(f"{NAMES[platform]} takes at most {most} videos a day from a program, and this would make "
+                          f"{n}. Choose fewer videos, or untick {NAMES[platform]}.")
+
+    def _must_be_connected(self, platform: str) -> None:
+        if not self._connections.get(platform, {}).get("ok"):
+            self.check_connections((platform,))
+        now = self._connections[platform]
+        if not now["ok"]:
+            raise Refused(f"{now['detail'] or NAMES[platform] + ' is not connected.'} Open Connections to fix that, "
+                          f"or untick {NAMES[platform]}.", 409)
+
+    # ------------------------------------------------------------ sending
+
+    def _publisher(self, platform: str, route: str | None = None):
+        settings = self.settings()
+        if route:  # a post stays with the route it was approved on, even if the setting changed since
+            settings["routes"] = {**settings["routes"], platform: route}
+        return part("publish").get(platform, settings)
+
+    def _post(self, post_id: str) -> dict:
+        post = self.store.get("posts", post_id)
+        if not post:
+            raise Refused("That post is not here any more.", 404)
+        return post
+
+    def _set_post(self, post: dict, status: str, **new) -> bool:
+        """Moves a post on, unless something else moved it first."""
+        done = self.store.swap("posts", post["id"], {"status": post["status"]}, status=status, **new)
+        if done:
+            self.store.event(status, post["id"], f"{NAMES[post['platform']]}. {new.get('detail') or ''}".strip())
+        return done
+
+    def _due(self) -> dict | None:
+        """The next post to hand over. Scheduled ones go up right away too: the platform keeps them until their
+        time, so the Mac can be off by then."""
+        now = self.now()
+        for post in self.store.rows("posts", "status = 'approved'", order="COALESCE(at, ''), seq"):
+            at, next_try = parse_iso(post["at"]), parse_iso(post["next_try"])
+            if next_try and next_try > now:
+                continue
+            if at and now < at < now + TOO_CLOSE.get(post["platform"], 3 * MINUTE):
+                continue
+            return post
+        return None
+
+    def _send(self) -> bool:
+        post = self._due()
+        if not post:
+            return False
+        name, at, now = NAMES[post["platform"]], parse_iso(post["at"]), self.now()
+        video = self.store.get("videos", post["video_id"])
+        if not self.store.swap("posts", post["id"], {"status": "approved"}, status="sending", detail=None,
+                               tries=post["tries"] + 1, next_try=None):
+            return True
+        post = {**post, "status": "sending", "tries": post["tries"] + 1}
+        if not video or not video["path"] or not Path(video["path"]).exists():
+            self._set_post(post, "failed", detail="The video file is gone from your Videos folder. Press New clips on the "
+                                                  "video, then approve it again.")
+            return True
+        if at and now - at > LATE and not _may_be_out(post["resume"]):
+            # A pile of late posts all at once is not what was approved.
+            self._set_post(post, "failed", detail="Its time went by before it could be uploaded. "
+                                                  "Press Try again to post it now.")
+            return True
+
+        before = dict(post["resume"] or {})
+
+        def save(state: dict) -> None:
+            nonlocal before
+            self.store.update("posts", post["id"], resume=state)
+            cancelled = self._post(post["id"])["cancel"]
+            # The step these notes are about has not been taken yet, so this is a safe place to stop. If an earlier
+            # step may already have made the post, a cancel has to wait for the answer, and then take it back.
+            if self._stop.is_set() or (cancelled and not _may_be_out(before)):
+                raise Stopped
+            before = dict(state)
+
+        out = part("publish").Outgoing(
+            platform=post["platform"], video_path=video["path"], title=post["title"], caption=post["caption"],
+            when=at if at and at > now else None, idem_key=post["idem_key"], options=post["options"],
+            resume=dict(before), save=save)
+        try:
+            with self.awake:
+                result = self._publisher(post["platform"], post["route"]).send(out)
+        except Stopped:
+            if not self._stop.is_set():
+                self._set_post(post, "cancelled", cancel=False, detail="Cancelled before it went out.")
+        except Exception as problem:
+            self._send_failed(post, problem, name)
+        else:
+            self._sent(post, result)
+        return True
+
+    def _send_failed(self, post: dict, problem: Exception, name: str) -> None:
+        told = isinstance(problem, part("publish").PublishError)
+        if not told:
+            log.exception("sending hit a problem nobody expected")
+        else:
+            log.warning("%s, try %s: %s [%s]", name, post["tries"], scrub(str(problem)), getattr(problem, "code", ""))
+        now = self._post(post["id"])
+        if not told or problem.maybe_sent:
+            self._set_post(post, "unsure", detail=plain(problem, f"Something broke while sending this to {name}. "
+                                                                  f"Look on {name}: is it there?"))
+        elif now["cancel"]:
+            self._set_post(post, "cancelled", detail="Cancelled before it went out.")
+        elif problem.retryable and post["tries"] <= len(RETRY_WAITS):
+            wait = max(RETRY_WAITS[post["tries"] - 1], getattr(problem, "retry_after", None) or 0)
+            again = self.now() + timedelta(seconds=wait)
+            self._set_post(post, "approved", next_try=iso(again),
+                           detail=f"{plain(problem, '')} I will try again {self._say(again)}.")
+        else:
+            signed_out = getattr(problem, "reconnect", False)
+            # A flat no may be about the uploaded copy itself, so "Try again" must upload a fresh one. But only when the
+            # notes agree that nothing is out: they are what keeps a second try from posting twice.
+            stale = not problem.retryable and not signed_out and not _may_be_out(now["resume"] or {})
+            self._set_post(post, "failed", detail=plain(problem, ""), **({"resume": {}} if stale else {}))
+            if signed_out:
+                self._lost(post["platform"], plain(problem, ""))
+
+    def _sent(self, post: dict, result) -> None:
+        self._set_post(post, _status(result), remote_id=result.remote_id or None, url=result.url or None,
+                       detail=scrub(result.detail or "") or None, extra=result.extra or {}, uploaded=iso(self.now()))
+        now = self._post(post["id"])
+        if now["cancel"] and now["status"] in ("scheduled", "processing", "posted"):
+            self._undo(now)
+
+    def _undo(self, post: dict) -> None:
+        """Cancel was pressed too late to stop the upload. Take the post back, if that is still possible."""
+        name = NAMES[post["platform"]]
+        if post["status"] == "posted":
+            why = "It was already out when you pressed Cancel."
+        else:
+            try:
+                self._publisher(post["platform"], post["route"]).cancel(post["remote_id"], post["extra"] or {})
+            except part("publish").PublishError as problem:
+                why = f"I could not cancel this. {plain(problem, '')}"
+            else:
+                self._set_post(post, "cancelled", cancel=False, detail="Cancelled before it went out.")
+                return
+        self.store.update("posts", post["id"], cancel=False, detail=f"{why} Look on {name}, and delete it there if you "
+                                                                    "do not want it.")
+
+    def _say(self, when: datetime) -> str:
+        here, today = when.astimezone(self.tz), self.now().astimezone(self.tz).date()
+        return f"at {here:%H:%M}" if here.date() == today else f"on {here:%A} at {here:%H:%M}"
+
+    # what the person can do with a post
+
+    def cancel_post(self, post_id: str) -> dict:
+        with self._post_lock:
+            post = self._post(post_id)
+            name = NAMES[post["platform"]]
+            if post["status"] in ("draft", "approved", "failed", "unsure") and self._set_post(
+                    post, "cancelled", detail="Cancelled."):
+                return self.post_view(self._post(post_id))
+            post = self._post(post_id)  # it may have started sending a moment ago
+            if post["status"] == "sending":
+                self.store.swap("posts", post_id, {"status": "sending"}, cancel=True, detail="Stopping the upload.")
+            elif post["status"] == "posted":
+                raise Refused(f"This one is already out. Delete it in {name} if you do not want it.", 409)
+            elif post["status"] in ("scheduled", "processing"):
+                try:
+                    self._publisher(post["platform"], post["route"]).cancel(post["remote_id"], post["extra"] or {})
+                except part("publish").PublishError as problem:
+                    raise Refused(f"{name} did not let me cancel this. {plain(problem, '')}", 409) from problem
+                self.store.swap("posts", post_id, {"status": ("scheduled", "processing")}, status="cancelled",
+                                detail="Cancelled.")
+                self.store.event("cancelled", post_id, name)
+        return self.post_view(self._post(post_id))
+
+    def retry_post(self, post_id: str) -> dict:
+        with self._post_lock:
+            post = self._post(post_id)
+            if post["status"] == "approved":  # waiting for its next try: do that now
+                self.store.swap("posts", post_id, {"status": "approved"}, next_try=None)
+            elif post["status"] == "unsure":
+                raise Refused("First look whether it went out, then choose It posted or Send again.", 409)
+            elif post["status"] != "failed":
+                raise Refused("This post does not need another try.", 409)
+            else:
+                self._ready_video(post["video_id"])
+                self._must_be_connected(post["platform"])
+                self._send_again(post)
+        self._wake["send"].set()
+        return self.post_view(self._post(post_id))
+
+    def resolve_post(self, post_id: str, answer: dict) -> dict:
+        with self._post_lock:
+            post = self._post(post_id)
+            if post["status"] != "unsure":
+                raise Refused("This post is not waiting for an answer any more.", 409)
+            if answer.get("posted") is True:
+                self._set_post(post, "posted", detail="You said it is out.")
+            elif answer.get("posted") is False:
+                self._ready_video(post["video_id"])
+                self._send_again(post)
+                self._wake["send"].set()
+            else:
+                raise Refused("Choose It posted or Send again.")
+        return self.post_view(self._post(post_id))
+
+    def _send_again(self, post: dict) -> None:
+        """Keeps the key and the notes of the last try: if that one did get through after all, the sender finds out
+        and does not post it a second time."""
+        at = parse_iso(post["at"])
+        at = post["at"] if at and at > self.now() + NOTICE.get(post["platform"], MINUTE) else None
+        try:
+            self._set_post(post, "approved", at=at, tries=0, next_try=None, cancel=False, detail=None)
+        except sqlite3.IntegrityError:
+            raise Refused(f"This video is already approved again for {NAMES[post['platform']]}.", 409) from None
+
+    def move_post(self, post_id: str, change: dict) -> dict:
+        try:
+            when = datetime.fromisoformat(str(change.get("when")))
+        except ValueError:
+            raise Refused("Pick a date and a time.") from None
+        when = (when if when.tzinfo else when.replace(tzinfo=self.tz)).astimezone(timezone.utc)
+        with self._post_lock:
+            post = self._post(post_id)
+            check_time(post["platform"], when, self.now())
+            if post["status"] in ("draft", "approved"):
+                moved = self._set_post(post, post["status"], at=iso(when), next_try=None, detail=None)
+            elif post["status"] == "scheduled":
+                moved = self._move_remote(post, when)
+            else:
+                moved = False
+            if not moved:
+                raise Refused("This post can no longer be moved.", 409)
+        self._wake["send"].set()
+        return self.post_view(self._post(post_id))
+
+    def _move_remote(self, post: dict, when: datetime) -> bool:
+        publisher, extra = self._publisher(post["platform"], post["route"]), post["extra"] or {}
+        try:
+            result = publisher.move(post["remote_id"], extra, when)
+            if result is None:  # not possible over there: take it back, then send it with the new time
+                self._ready_video(post["video_id"])
+                publisher.cancel(post["remote_id"], extra)
+                return self._set_post(post, "approved", at=iso(when), resume={}, idem_key=_next_key(post),
+                                      remote_id=None, extra={}, tries=0, next_try=None, detail=None)
+        except part("publish").PublishError as problem:
+            raise Refused(f"{NAMES[post['platform']]} did not let me move this. {plain(problem, '')}", 409) from problem
+        return self._set_post(post, _status(result), at=iso(when), remote_id=result.remote_id or post["remote_id"],
+                              url=result.url or post["url"], detail=result.detail or None,
+                              extra={**extra, **(result.extra or {})})
+
+    # ------------------------------------------------------------ keeping an eye on things
+
+    _next_posts = _next_connections = _next_far = 0.0
+
+    def _tend(self) -> bool:
+        clock, wanted = time.monotonic(), self._refresh_wanted.is_set()
+        self._refresh_wanted.clear()
+        self._look_for_logins(clock)
+        if wanted or clock >= self._next_connections:
+            self._next_connections = clock + 1800
+            self.check_connections()
+        if wanted or clock >= self._next_posts:
+            self._next_posts = clock + 180
+            everything = wanted or clock >= self._next_far
+            if everything:  # posts whose time is still far away only need a look now and then
+                self._next_far = clock + 6 * 3600
+            self._check_posts(everything)
+            self._renew_media()
+        if wanted:
+            self._refresh_done.set()
+        return False
+
+    def _look_for_logins(self, clock: float) -> None:
+        """Somebody is signing in on another page right now. Notice it here by itself."""
+        for platform, until in list(self._signing_in.items()):
+            if clock < until:
+                self.check_connections((platform,))
+            if clock >= until or self._connections[platform]["ok"]:
+                self._signing_in.pop(platform, None)
+
+    def refresh(self) -> dict:
+        """Waits a little for the answers; a long list simply carries on in the background."""
+        self._refresh_done.clear()
+        self._refresh_wanted.set()
+        self._wake["tend"].set()
+        self._wake["look"].set()
+        return {"ok": True, "done": self._refresh_done.wait(10)}
+
+    def _check_posts(self, everything: bool) -> None:
+        soon = self.now() + 2 * MINUTE
+        posts = [p for p in self.store.rows("posts", "status IN ('processing', 'scheduled')", order="at, seq")
+                 if p["remote_id"] and (everything or p["status"] == "processing" or parse_iso(p["at"]) <= soon)]
+        for i, post in enumerate(posts):
+            if i >= 20 and self._stop.wait(1.1):  # Zernio takes 60 questions a minute
+                return
+            try:
+                result = self._publisher(post["platform"], post["route"]).status(post["remote_id"], post["extra"] or {})
+            except part("publish").PublishError as problem:
+                log.info("could not check a post: %s", scrub(problem))
+                continue
+            status, extra = _status(result), {**(post["extra"] or {}), **(result.extra or {})}
+            if extra.get("needs_reconnect") and self._connections.get(post["platform"], {}).get("ok"):
+                self._lost(post["platform"], scrub(result.detail or ""))
+            new = {"url": result.url or post["url"], "detail": scrub(result.detail or "") or None, "extra": extra}
+            due = parse_iso(post["at"])
+            if status == "failed" and extra.get("gone") and post["route"] == "zernio" and not (due and due > self.now()):
+                status = "unsure"  # gone from Zernio says nothing about the app itself, and its time has come
+            if status != post["status"]:
+                self._set_post(post, status, **new)
+            elif any(new[k] != post[k] for k in new):
+                self.store.swap("posts", post["id"], {"status": post["status"]}, **new)
+
+    def _fading(self) -> list[tuple[datetime, dict]]:
+        """Scheduled posts whose video Zernio may throw away before they go out, with the day that happens."""
+        out = []
+        for post in self.store.rows("posts", "status = 'scheduled' AND at IS NOT NULL AND uploaded IS NOT NULL"):
+            until = parse_iso(post["uploaded"]) + MEDIA_LIFE
+            if (post["extra"] or {}).get("media_kept") is False and parse_iso(post["at"]) > until:
+                out.append((until, post))
+        return sorted(out, key=lambda pair: pair[0])
+
+    def _renew_media(self) -> None:
+        for until, post in self._fading():
+            if until - self.now() > MEDIA_LIFE - RENEW_AFTER:
+                return
+            video = self.store.get("videos", post["video_id"])
+            if self._stop.is_set() or not video["path"] or not Path(video["path"]).exists():
+                continue
+            publisher = self._publisher(post["platform"], post["route"])
+            try:
+                with self.awake:
+                    result = publisher.refresh_media(post["remote_id"], post["extra"], video["path"])
+            except part("publish").PublishError as problem:
+                log.info("could not upload a waiting video again: %s", scrub(problem))
+                return
+            self.store.swap("posts", post["id"], {"status": "scheduled", "remote_id": post["remote_id"]},
+                            uploaded=iso(self.now()), remote_id=result.remote_id or post["remote_id"],
+                            extra={**post["extra"], **(result.extra or {})})
+
+    # ------------------------------------------------------------ keys and connections
+
+    def keys(self) -> dict:
+        """Which keys are there, never what they are. Remembered, because asking the Keychain is slow."""
+        if not self._keys:
+            get = part("secrets").get
+            self._keys = {name: bool(get(name)) for name in ("pixabay", "zernio", "youtube_client", "facebook")}
+        return self._keys
+
+    def save_key(self, name: str, body: dict) -> dict:
+        value = _text(body.get("value"), 500)
+        if name not in ("pixabay", "zernio"):
+            raise Refused("I do not know that key.", 404)
+        if not value:
+            raise Refused("Paste the key first.")
+        ok, message = part("pixabay").check(value) if name == "pixabay" else part("publish.zernio").check_key(value)
+        if ok:
+            part("secrets").set(name, value)
+            self._keys = {}
+            if name == "zernio":
+                self.check_connections()
+        return {"ok": bool(ok), "message": scrub(message).replace(value, "***")}
+
+    def save_youtube_client(self, body: dict) -> dict:
+        client, secret = _text(body.get("client_id"), 300), _text(body.get("client_secret"), 300)
+        if not client or not secret:
+            raise Refused("Paste both the client ID and the client secret.")
+        self._ask(part("publish.youtube").save_client, client, secret)
+        self._keys = {}
+        return {"ok": True, "message": "Saved. Now press Connect YouTube."}
+
+    def connect_youtube(self, redirect_uri: str) -> dict:
+        return {"url": self._ask(part("publish.youtube").begin, redirect_uri)}
+
+    def finish_youtube(self, query: dict) -> dict:
+        info = self._ask(part("publish.youtube").finish, query)
+        self.check_connections(("youtube",))
+        return info
+
+    def save_facebook(self, body: dict) -> dict:
+        given = [_text(body.get(k), 1000) for k in ("app_id", "app_secret", "user_token")]
+        if not all(given):
+            raise Refused("Paste all three: the app ID, the app secret and the token.")
+        pages = self._ask(part("publish.facebook").list_pages, *given)
+        self._keys = {}
+        return {"pages": [{"id": p["id"], "name": p["name"]} for p in pages]}
+
+    def connect_facebook(self, body: dict) -> dict:
+        info = self._ask(part("publish.facebook").choose_page, _text(body.get("page_id"), 100))
+        self._keys = {}
+        self.check_connections(("facebook",))
+        return info
+
+    def connect_zernio(self, platform: str) -> dict:
+        if platform not in PLATFORMS:
+            raise Refused("I do not know that platform.", 404)
+        if not self.keys()["zernio"]:
+            raise Refused("Paste your Zernio key first. The place for it is under Connections.")
+        url = self._ask(self._publisher(platform, "zernio").connect_url, platform)
+        if not url:  # Zernio could connect it without asking the person anything
+            self.check_connections((platform,))
+        else:
+            self._signing_in[platform] = time.monotonic() + 900
+        return {"url": url}
+
+
+    def disconnect(self, platform: str) -> dict:
+        if platform not in PLATFORMS:
+            raise Refused("I do not know that platform.", 404)
+        working = self._connections.get(platform, {}).get("ok")  # a broken login can always be thrown away
+        waiting = self.store.count("posts", "platform = ? AND (status IN ('approved', 'sending') OR "
+                                            "(status = 'scheduled' AND ?))", (platform, bool(working)))
+        if waiting:
+            raise Refused(f"{many(waiting, 'post')} for {NAMES[platform]} still {'has' if waiting == 1 else 'have'} to go "
+                          "out. Cancel or wait for that first.", 409)
+        self._ask(self._publisher(platform).disconnect)
+        self._keys = {}
+        self._forget_connection(platform)
+        self.check_connections((platform,))
+        return {"ok": True}
+
+    @staticmethod
+    def _ask(call: Callable, *args):
+        """Runs something from publish/ and turns its plain-word errors into an answer for the screen."""
+        try:
+            return call(*args)
+        except part("publish").PublishError as problem:
+            raise Refused(plain(problem, "That did not work. Try again."), 502 if problem.retryable else 400) from problem
+
+    def check_connections(self, platforms: tuple = PLATFORMS) -> None:
+        routes = self.settings()["routes"]
+        for platform in platforms:
+            try:
+                info = self._publisher(platform).check()
+            except Exception:
+                log.exception("could not check %s", platform)
+                info = {"ok": False, "name": "", "detail": "I could not check this. Try again in a few minutes."}
+            before = self._connections.get(platform, {})
+            if not info["ok"] and before.get("ok") and before["route"] == routes[platform] and info.get("passing"):
+                continue  # no internet for a moment is not the same as signed out
+            lost = not info["ok"] and bool(before.get("ok") or before.get("lost"))
+            now = {"route": routes[platform], "ok": bool(info["ok"]), "lost": lost,
+                   "detail": scrub(info.get("detail") or ""),
+                   "name": info.get("name") or (before.get("name") if lost else "") or ""}
+            if platform == "tiktok" and now["ok"]:
+                now["privacy_options"] = self._privacy_options() or before.get("privacy_options")
+            self._connections[platform] = now
+        self.store.set_setting("_connections", self._connections)
+
+    def _privacy_options(self) -> list[str] | None:
+        """TikTok wants the screen to offer what this account may choose, and nothing else."""
+        try:
+            return [p["value"] for p in self._publisher("tiktok").limits()["privacy"]] or None
+        except part("publish").PublishError:
+            return None
+
+    def _lost(self, platform: str, why: str) -> None:
+        before = self._connections.get(platform, {"route": self.settings()["routes"][platform], "name": ""})
+        self._connections[platform] = {**before, "ok": False, "detail": why, "lost": True}
+        self.store.set_setting("_connections", self._connections)
+
+    def _forget_connection(self, platform: str) -> None:
+        self._connections.pop(platform, None)
+
+    # ------------------------------------------------------------ opening things, and closing
+
+    def open(self, body: dict) -> dict:
+        what = body.get("what")
+        if what == "pexels":
+            url = part("clips").pexels_search_url(_text(body.get("term"), 100) or "city night")
+            webbrowser.open(url)
+            return {"ok": True, "url": url}
+        folders = {"clips": self.paths.clips_dir, "videos": self.paths.videos_dir}
+        if what not in folders:
+            raise Refused("I do not know what to open.")
+        folder = str(folders[what]())
+        opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
+        if not opener or subprocess.run([opener, folder], capture_output=True, timeout=15).returncode:
+            raise Refused(f"I could not open the folder. You can find it here: {folder}", 500)
+        return {"ok": True}
+
+    def uploading(self) -> int:
+        """Posts this Mac still has to hand over."""
+        return self.store.count("posts", "status IN ('sending', 'approved')")
+
+    def quit(self, force: bool) -> dict:
+        n = self.uploading()
+        if n and not force:
+            raise Refused(f"{many(n, 'post')} still {'has' if n == 1 else 'have'} to be uploaded. Keep Mr. Postman open "
+                          "until that is done, or close it anyway and it will carry on next time.", 409, uploading=n)
+        return {"ok": True}
+
+    # ------------------------------------------------------------ what the screen sees
+
+    def song_view(self, song: dict) -> dict:
+        kept = ("id", "title", "artist", "link", "hashtags", "status", "error", "confirmed", "created")
+        # The screen asks for this every second or two, so the finder's own notes (thousands of numbers) stay here.
+        heard = song.get("analysis") and {k: v for k, v in song["analysis"].items() if k not in ("level", "heard_drops")}
+        view = {**{k: song.get(k) for k in kept}, "has_cover": bool(song.get("cover")), "analysis": heard}
+        if song["status"] == "analysing":
+            view["progress"] = round(self._progress.get(song["id"], 0.0), 3)
+        return view
+
+    def clip_view(self, clip: dict) -> dict:
+        kept = ("id", "name", "duration", "width", "height", "hdr", "source")
+        return {**{k: clip.get(k) for k in kept}, "thumb": f"/api/clips/{clip['id']}/thumb"}
+
+    def video_view(self, video: dict) -> dict:
+        kept = ("id", "song_id", "batch_id", "status", "error", "hook", "captions", "duration", "bars", "kind", "rev",
+                "created")
+        done = 1.0 if video["status"] == "ready" else 0.0
+        return {**{k: video.get(k) for k in kept}, "progress": round(self._progress.get(video["id"], done), 3)}
+
+    def post_view(self, post: dict, video: dict | None = None) -> dict:
+        """hook is there so the history still reads well after a video was deleted."""
+        video = video or self.store.get("videos", post["video_id"]) or {}
+        kept = ("id", "video_id", "platform", "route", "status", "url", "detail", "created")
+        return {**{k: post.get(k) for k in kept}, "when": post["at"], "hook": video.get("hook"),
+                "cancelling": post["cancel"] and post["status"] == "sending"}
+
+    def state(self) -> dict:
+        if time.monotonic() - self._clips_read > LOOK_AGAIN:
+            self._wake["look"].set()  # files dropped into the folder show up by themselves
+        videos = self.store.rows("videos", order="created, n")
+        posts = self.store.rows("posts", order="seq")
+        by_id = {v["id"]: v for v in videos}
+        here = [v for v in videos if not v["deleted"]]
+        # What "Auto from my folder" would use: stock clips only when there is nothing else (see clips.choose).
+        clips = [c for c in self._clips if c["source"] != "pixabay"] or self._clips
+        began = self._clips_began
+        reading = began is not None and time.monotonic() - began > 1
+        return {
+            "version": VERSION, "home": str(self.paths.home()), "timezone": str(self.tz),
+            "songs": [self.song_view(s) for s in self.store.rows("songs", "deleted = 0", order="created, rowid")],
+            "clips": {"count": len(clips), "seconds": round(sum(c["duration"] or 0 for c in clips), 1),
+                      "problems": self._clip_problems, "reading": reading},
+            "videos": [self.video_view(v) for v in here],
+            "posts": [self.post_view(p, by_id.get(p["video_id"])) for p in posts],
+            "jobs": {"rendering": next((v["id"] for v in here if v["status"] == "rendering"), None),
+                     "queued": sum(v["status"] == "queued" for v in here),
+                     "sending": sum(p["status"] in ("sending", "approved") for p in posts),
+                     "message": self._message or ("Looking at your new clips" if reading else None)},
+            "connections": {p: self._connection_view(p) for p in PLATFORMS},
+            "keys": self.keys(), "settings": self.settings(), "alerts": self._alerts(posts, by_id),
+        }
+
+    def _connection_view(self, platform: str) -> dict:
+        known = self._connections.get(platform) or {"ok": False, "name": "", "detail": "Checking..."}
+        return {"route": self.settings()["routes"][platform], **{k: known[k] for k in ("ok", "name", "detail")},
+                **({"privacy_options": known["privacy_options"]} if known.get("privacy_options") else {})}
+
+    def _alerts(self, posts: list[dict], videos: dict[str, dict]) -> list[dict]:
+        out = []
+
+        def alert(key, level, text, label=None, view=None):
+            action = {"action": {"label": label, "view": view}} if label else {}
+            out.append({"id": key, "level": level, "text": text, **action})
+
+        for post in posts:
+            if post["status"] == "unsure":
+                alert(f"unsure-{post['id']}", "error", f"{_named(videos.get(post['video_id']))} may or may not be on "
+                      f"{NAMES[post['platform']]}. Look there, then tell me.", "Answer", "calendar")
+        failed: dict[tuple, list] = {}
+        for post in posts:
+            if post["status"] == "failed":
+                failed.setdefault((post["platform"], post["detail"] or ""), []).append(post)
+        for (platform, why), group in failed.items():  # one line per cause, not one per post
+            alert(f"failed-{group[0]['id']}-{len(group)}", "error",
+                  f"{many(len(group), NAMES[platform] + ' post')} did not go out. {why}".strip(), "Show", "calendar")
+        for platform, known in self._connections.items():
+            if known.get("lost"):
+                alert(f"lost-{platform}", "error", f"{NAMES[platform]} is no longer connected. {known['detail']}".strip(),
+                      "Connect", "connections")
+        busy = sum(p["status"] in ("sending", "approved") for p in posts)
+        if busy:
+            alert("uploading", "info", f"Keep Mr. Postman open until uploading finishes: {many(busy, 'post')} to go.")
+        held: dict[tuple, int] = {}
+        for post in posts:
+            if (post["extra"] or {}).get("attention") and post["status"] in ("scheduled", "processing"):
+                held[post["platform"], post["detail"]] = held.get((post["platform"], post["detail"]), 0) + 1
+        for (platform, why), n in held.items():
+            alert(f"held-{platform}-{n}", "warn",
+                  f"{many(n, NAMES[platform] + ' post')} waiting for you. {why or ''}".strip(),
+                  "Show", "calendar")
+        if self._stock_note:
+            alert("stock", "warn", self._stock_note)
+        fading = self._fading()
+        if fading:
+            by = fading[0][0].astimezone(self.tz)
+            alert("open-weekly", "warn", f"Open Mr. Postman once a week, next time before {by:%A} {by.day} {by:%B}. "
+                  f"Zernio may drop waiting videos after 7 days, and I upload them again when I am open.")
+        if self._clip_problems:
+            first = self._clip_problems[0]
+            more = len(self._clip_problems) - 1
+            alert(f"clips-{len(self._clip_problems)}", "warn",
+                  f"{first['name']} could not be used: {first['why']}" + (f" ({more} more like it)" if more else ""),
+                  "Show", "make")
+        return sorted(out, key=lambda a: ("error", "warn", "info").index(a["level"]))
+
+
+# ---------------------------------------------------------------- reading what came in
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value) -> list:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _text(value, most: int) -> str:
+    return value.replace("\x00", "").strip()[:most] if isinstance(value, str) else ""
+
+
+def _number(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value != value or abs(value) > 1e6:
+        raise Refused("That is not a number I can use.")
+    return float(value)
+
+
+def _fraction(news: tuple, before: float) -> float:
+    """How far along, from whatever a module reports (0..1). Never runs backwards."""
+    found = next((float(n) for n in news if isinstance(n, int | float)), before)
+    return min(1.0, max(before, found))
+
+
+def _not_ready(song: dict) -> str:
+    return song["error"] or "I am still listening to this song. Try again in a moment."
+
+
+def _named(video: dict | None) -> str:
+    return f"“{video['hook']}”" if video and video.get("hook") else "This video"
+
+
+def _status(result) -> str:
+    return result.state if result.state in ("scheduled", "processing", "posted", "failed") else "processing"
+
+
+def _with_new(clips: list[dict], new) -> list[dict]:
+    known = {c["id"] for c in clips}
+    return clips + [c for c in new if c["id"] not in known and Path(c["path"]).exists()]
+
+
+def _may_be_out(notes: dict | None) -> bool:
+    """Reads the notes the senders keep: could the post already exist on the other side?
+
+    "posting" (Zernio) and "ending" (YouTube, Facebook) are written just before the one step that makes the post,
+    an id just after it. Only Facebook hands out its id earlier, for an empty video; its notes also name the page.
+    """
+    notes = notes or {}
+    made = notes.get("post_id") or (notes.get("remote_id") and not notes.get("page"))
+    return bool(made or notes.get("posting") or notes.get("ending"))
+
+
+def _next_key(post: dict) -> str:
+    base, _, n = post["idem_key"].rpartition("-")
+    return f"{base}-{int(n) + 1}"

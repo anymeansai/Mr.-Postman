@@ -1,0 +1,30 @@
+# Mr. Postman
+
+Drop in a song. It cuts your clips to the beat, adds your cover art and a hook, and posts the videos to Instagram, TikTok, YouTube Shorts and your Facebook Page.
+
+## Install (Mac)
+
+1. Open the `Mr-Postman` download (for Macs with an Apple chip).
+2. Drag **Mr Postman** onto **Applications**.
+3. Open it from Applications.
+
+First time only: if your Mac blocks it, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+
+To update, do the same with the newer download. Your songs and settings stay.
+
+## Use it
+
+1. **Song:** drop in a song and cover art. Listen once to check the beat.
+2. **Clips:** use your own folder, pick them yourself, or let it get stock clips.
+3. **Press a button:** *Post now* makes one video. *Schedule the month* makes 28.
+4. **Watch them, then approve.** Nothing goes out until you do.
+
+You can make and save videos before connecting any account.
+
+## Good to know
+
+- After scheduling, wait until it says everything is uploaded. Then your Mac can be off.
+- Your keys stay in your Mac's Keychain. Your songs and clips stay on your Mac until you post.
+- Stock clips come from [Pixabay](https://pixabay.com/).
+
+How it works inside: [docs/DESIGN.md](docs/DESIGN.md). Build the Mac download: `packaging/mac/build.sh`.

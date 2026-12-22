@@ -1,0 +1,33 @@
+name: check
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - run: uv sync --frozen --python 3.12
+      - run: uv run --frozen pytest -q
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - run: uv sync --frozen --group mac --python 3.12
+      - run: uv run --frozen pytest -q
+      - name: Build the download
+        run: bash packaging/mac/build.sh
+      - name: Install it and use it like a person would
+        run: bash packaging/mac/check.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Mr-Postman
+          path: |
+            dist/*.dmg
+            dist/window.png
+            ~/Library/Application Support/MrPostman/postman.log

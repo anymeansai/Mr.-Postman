@@ -1,0 +1,315 @@
+"""What all three senders share: the contract types, one way to make a web call, and the time rules.
+
+The rule behind every step: a lost connection means either "it never left" (safe to do again) or
+"it may have arrived" (find out before doing it again). `Lost.sent` carries that answer up.
+"""
+
+import functools
+import logging
+import re
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+
+PLATFORMS = ("instagram", "tiktok", "youtube", "facebook")
+NAMES = {"instagram": "Instagram", "tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook"}
+
+TIMEOUT = httpx.Timeout(60, connect=15)
+# A slow home line can take long over one block; the platform can take long to answer after the last.
+UPLOAD_TIMEOUT = httpx.Timeout(300, connect=15, write=120)
+BLOCK = 1 << 20
+
+sleep = time.sleep  # tests replace this
+
+# httpx logs full addresses, and some of ours carry a login.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
+
+class PublishError(Exception):
+    """message is plain words for the screen.
+
+    retryable   calling send() again with the same idem_key and the last saved resume may work, and is
+                always safe: it can never post twice.
+    maybe_sent  it may already be out. send() again (same idem_key and resume) finds out; anything
+                else must ask the person.
+    retry_after seconds to wait first, when the platform said so
+    reconnect   the person has to sign in again
+    url         a page that fixes it, when there is one
+    code        short word for the program, never shown
+    """
+
+    def __init__(self, message: str, retryable: bool = False, maybe_sent: bool = False, *,
+                 retry_after: float | None = None, reconnect: bool = False,
+                 url: str | None = None, code: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.retryable = retryable
+        self.maybe_sent = maybe_sent
+        self.retry_after = retry_after
+        self.reconnect = reconnect
+        self.url = url
+        self.code = code
+
+
+@dataclass
+class Outgoing:
+    platform: str
+    video_path: str
+    title: str = ""
+    caption: str = ""
+    when: datetime | None = None  # with a time zone, or None for now
+    idem_key: str = ""
+    options: dict = field(default_factory=dict)
+    resume: dict = field(default_factory=dict, repr=False)  # may hold upload addresses
+    save: Callable[[dict], None] = field(default=lambda state: None, repr=False)
+
+
+@dataclass
+class Result:
+    state: str  # scheduled | processing | posted | failed
+    remote_id: str = ""
+    url: str = ""
+    detail: str = ""
+    extra: dict = field(default_factory=dict)
+
+
+# Always all in Result.extra, so that an old True never lingers when the app merges a new answer in.
+FLAGS = {
+    "needs_reconnect": False,  # it is stuck until the person signs in again
+    "attention": False,  # it waits for the person; detail says what to do
+    "cancelled": False,  # someone took it back on the platform's side
+    "gone": False,  # the platform no longer has it
+}
+
+
+class Publisher:
+    route = "direct"
+    platform = ""
+
+    def check(self) -> dict:
+        """{"ok", "name", "detail", "passing"}. Never raises. passing: it failed, but only for now."""
+        raise NotImplementedError
+
+    def send(self, o: Outgoing) -> Result:
+        """Makes the post happen, from wherever o.resume says it got to."""
+        raise NotImplementedError
+
+    def status(self, remote_id: str, extra: dict | None = None) -> Result:
+        raise NotImplementedError
+
+    def cancel(self, remote_id: str, extra: dict | None = None) -> None:
+        """Stops a post that is not out yet. Raises PublishError if it already is."""
+        raise NotImplementedError
+
+    def move(self, remote_id: str, extra: dict | None, when: datetime) -> Result | None:
+        """Changes the time of a scheduled post. None: not possible here, cancel and send again."""
+        return None
+
+    def disconnect(self) -> None:
+        raise NotImplementedError
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self.platform}>"
+
+
+def not_ok(e: PublishError) -> dict:
+    """check()'s answer when it did not work. No internet or a busy server is not the same as signed out."""
+    return {"ok": False, "name": "", "detail": e.message, "passing": e.retryable}
+
+
+class Progress(dict):
+    """How far a post got. Every change is saved before the next step starts."""
+
+    def __init__(self, o: Outgoing):
+        super().__init__(o.resume or {})
+        self._o = o
+
+    def put(self, **changes) -> None:
+        self.update(changes)
+        self._o.resume = dict(self)
+        self._o.save(dict(self))
+
+    def restart(self, **keep) -> None:
+        """Forgets the old try (it is known to be dead) and starts a new one."""
+        self.clear()
+        self.put(**keep)
+
+
+# --- web calls ---------------------------------------------------------------------------------
+
+
+class Lost(Exception):
+    """No answer came back. sent: False = it never left, True = it may have arrived."""
+
+    def __init__(self, sent: bool):
+        super().__init__("no answer")
+        self.sent = sent
+
+
+@dataclass
+class Reply:
+    status: int
+    headers: httpx.Headers = field(repr=False)
+    data: dict = field(repr=False)
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    def wait(self) -> float | None:
+        """Retry-After, in seconds."""
+        try:
+            return max(0.0, float(self.headers.get("retry-after", "")))
+        except ValueError:
+            return None
+
+
+@functools.lru_cache(maxsize=1)
+def _tls():
+    return httpx.create_ssl_context()
+
+
+def call(method: str, url: str, *, timeout: httpx.Timeout = TIMEOUT, **kw) -> Reply:
+    """One request on a fresh connection. A kept-open one that died quietly looks like "maybe sent".
+
+    httpx errors can quote addresses and headers, so they stop here: Lost is raised outside the
+    except block and carries nothing along.
+    """
+    sent = None
+    try:
+        with httpx.Client(timeout=timeout, verify=_tls()) as client:
+            r = client.request(method, url, **kw)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError,
+            httpx.UnsupportedProtocol, httpx.LocalProtocolError, httpx.InvalidURL, UnicodeError):
+        sent = False
+    except httpx.HTTPError:
+        sent = True
+    if sent is not None:
+        raise Lost(sent)
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    return Reply(r.status_code, r.headers, data if isinstance(data, dict) else {"data": data})
+
+
+def ask(method: str, url: str, who: str, tries: int = 4, **kw) -> Reply:
+    """For calls that are harmless to repeat. Tries again when the line drops or the server hiccups."""
+    reply = None
+    for n in range(tries):
+        if n:
+            sleep(min(2**n, 15))
+        try:
+            reply = call(method, url, **kw)
+        except Lost:
+            reply = None
+            continue
+        if reply.status < 500:
+            return reply
+    raise offline(who) if reply is None else busy(who)
+
+
+def offline(who: str, maybe_sent: bool = False) -> PublishError:
+    return PublishError(f"Couldn't reach {who}. Check your internet connection and try again.",
+                        retryable=True, maybe_sent=maybe_sent, code="offline")
+
+
+def busy(who: str, maybe_sent: bool = False, retry_after: float | None = None) -> PublishError:
+    return PublishError(f"{who} is having trouble right now. Try again in a few minutes.",
+                        retryable=True, maybe_sent=maybe_sent, retry_after=retry_after, code="busy")
+
+
+def unsure(who: str) -> PublishError:
+    return PublishError(f"The connection to {who} dropped at the moment of posting, so it may already be out.",
+                        retryable=True, maybe_sent=True, code="unsure")
+
+
+# --- files -------------------------------------------------------------------------------------
+
+
+def file_size(path: str) -> int:
+    try:
+        size = Path(path).stat().st_size
+    except OSError:
+        size = -1
+    if size <= 0:
+        why = "is empty" if size == 0 else "is gone"
+        raise PublishError(f"The video file {why}. Make the video again, then post it.", code="no_file")
+    return size
+
+
+def blocks(path: str, start: int = 0, before_last: Callable[[], None] | None = None) -> Iterator[bytes]:
+    """The file from `start`, a piece at a time. before_last runs just before the final piece leaves."""
+    left = Path(path).stat().st_size - start
+    with open(path, "rb") as f:
+        f.seek(start)
+        while piece := f.read(BLOCK):
+            left -= len(piece)
+            if left <= 0 and before_last:
+                before_last()
+            yield piece
+
+
+# --- time --------------------------------------------------------------------------------------
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def check_when(when: datetime | None) -> datetime | None:
+    """The time in UTC, or None for "now". Refuses a time without a zone, and one that has passed."""
+    if when is None:
+        return None
+    if when.utcoffset() is None:
+        raise PublishError("The posting time has no time zone, so it was not sent. Pick the time again.",
+                           code="bad_time")
+    when = when.astimezone(UTC)
+    late = now() - when
+    if late > timedelta(minutes=10):
+        raise PublishError(f"The time you picked ({say(when)}) has already passed. "
+                           "Pick a new time, or post it now.", code="past")
+    # A minute or two is only the time it took to get here.
+    return None if late > timedelta(seconds=-60) else when
+
+
+def stamp(when: datetime) -> str:
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse(text) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def say(when: datetime) -> str:
+    local = when.astimezone()
+    return f"{local:%a} {local.day} {local:%b}, {local:%H:%M}"
+
+
+# --- words -------------------------------------------------------------------------------------
+
+
+def title_line(text: str) -> str:
+    """A YouTube title: one line, at most 100 characters, without the two signs YouTube refuses."""
+    line = next((x for x in re.sub(r"[<>]", "", text or "").splitlines() if x.strip()), "")
+    line = " ".join(line.split())
+    return line if len(line) <= 100 else line[:101].rsplit(" ", 1)[0][:100]
+
+
+def clean(text, limit: int = 220) -> str:
+    """A platform's own error text, made safe to show: no addresses, nothing that could be a key."""
+    text = re.sub(r"https?://\S+", "", str(text or ""))
+    text = re.sub(r"[\w\-|.+/=~%]{24,}", "...", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + "..."
+    return text
