@@ -1,11 +1,13 @@
 # Built by packaging/mac/build.sh
 import os
+from PyInstaller.utils.hooks import collect_submodules
 from postman import VERSION
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 a = Analysis(
     [os.path.join(SPECPATH, "launch.py")], pathex=[ROOT],
     datas=[(os.path.join(ROOT, "postman", "ui"), "postman/ui"), (os.path.join(ROOT, "postman", "fonts"), "postman/fonts")],
-    hiddenimports=["postman.publish.zernio", "postman.publish.youtube", "postman.publish.facebook", "keyring.backends.macOS"],
+    # The engine loads its parts by name when they are first needed, which PyInstaller cannot see: take them all.
+    hiddenimports=[*collect_submodules("postman"), "keyring.backends.macOS"],
     excludes=["tkinter", "pytest", "PIL.ImageTk"],
 )
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="Mr Postman", console=False)
