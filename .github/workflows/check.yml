@@ -7,14 +7,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        include:
+          - {os: ubuntu-latest, browser: chromium}
+          - {os: macos-15, browser: webkit}  # the engine behind the window of the Mac app
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - run: uv sync --frozen --python 3.12
-      - run: uv run --frozen pytest -q
+      - name: Get a browser for the tests of the screen
+        run: |
+          npm install --silent --prefix "$RUNNER_TEMP/browser" playwright@1.63.0
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.browser }}
+          echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
+          echo "MRPOSTMAN_BROWSER=${{ matrix.browser }}" >> "$GITHUB_ENV"
+      - run: uv run --frozen pytest -q -rs
   app:
     runs-on: macos-15
     timeout-minutes: 20

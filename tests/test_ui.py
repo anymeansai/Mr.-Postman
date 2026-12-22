@@ -1,10 +1,13 @@
 """The screen: one safe, self-contained file that keeps to the agreed addresses and really works in a browser.
 
 The browser half needs Node with Playwright. Where those are missing it is skipped, the rest always runs.
+MRPOSTMAN_BROWSER picks the engine: chromium when it is not set, webkit is what the window of the Mac app uses. A browser
+that was asked for by name and is missing is a failure, so nothing is skipped without anybody noticing.
 """
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -208,9 +211,9 @@ def example() -> dict:
 
 
 DRIVE = r"""
-const { chromium } = require('playwright'), assert = require('assert'), base = process.argv[2];
+const chosen = require('playwright')[process.argv[3]], assert = require('assert'), base = process.argv[2];
 (async () => {
-  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  const browser = await chosen.launch(chosen.name() === 'chromium' ? { args: ['--autoplay-policy=no-user-gesture-required'] } : {});
   for (const width of [360, 1280]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } }), wrong = [];
     page.setDefaultTimeout(8000);
@@ -271,11 +274,15 @@ const { chromium } = require('playwright'), assert = require('assert'), base = p
 """
 
 
-def has_playwright() -> bool:
-    if not shutil.which("node"):
-        return False
-    look = "require('fs').accessSync(require('playwright').chromium.executablePath())"
-    return subprocess.run(["node", "-e", look], capture_output=True, timeout=30).returncode == 0
+def in_browser(script: str, base: str) -> str:
+    engine = os.environ.get("MRPOSTMAN_BROWSER")
+    look = f"require('fs').accessSync(require('playwright')['{engine or 'chromium'}'].executablePath())"
+    if not shutil.which("node") or subprocess.run(["node", "-e", look], capture_output=True, timeout=30).returncode:
+        assert not engine, f"{engine} is not here"
+        pytest.skip("needs Node with Playwright")
+    done = subprocess.run(["node", "-e", script, "x", base, engine or "chromium"], capture_output=True, text=True, timeout=90)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
 
 
 @pytest.fixture
@@ -342,12 +349,7 @@ def pretend():
 
 
 def test_in_a_browser(pretend):
-    if not has_playwright():
-        pytest.skip("needs Node with Playwright")
-    script = DRIVE.replace("}, BEAT);", "}, %r);" % BEAT)
-    done = subprocess.run(["node", "-e", script, "x", pretend], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0, done.stderr
-    for line in done.stdout.splitlines():
+    for line in in_browser(DRIVE.replace("}, BEAT);", "}, %r);" % BEAT), pretend).splitlines():
         log = json.loads(line)
         assert {x["token"] for x in log} == {"secret"}
         assert [x["path"] for x in log] == ["/api/connect/zernio/instagram", "/api/videos/v0", "/api/songs/s1/beat",
@@ -362,9 +364,9 @@ def test_in_a_browser(pretend):
 
 # One small story in the browser. "it" changes what the server says, "asked" is what the page sent to an address.
 STORY = r"""
-const { chromium } = require('playwright'), assert = require('assert'), base = process.argv[2];
+const chosen = require('playwright')[process.argv[3]], assert = require('assert'), base = process.argv[2];
 (async () => {
-  const browser = await chromium.launch(), page = await browser.newPage({ viewport: { width: 1280, height: 860 }, locale: 'en-US' }), wrong = [];
+  const browser = await chosen.launch(), page = await browser.newPage({ viewport: { width: 1280, height: 860 }, locale: 'en-US' }), wrong = [];
   page.setDefaultTimeout(8000); page.on('pageerror', e => wrong.push(e.message));
   const put = (where, what) => fetch(base + where, { method: 'POST', body: JSON.stringify(what) });
   const it = async (how, look = true) => { const s = await (await fetch(base + 'api/state')).json(); how(s); await put('state', s); if (look) await page.evaluate(() => refresh()); };
@@ -385,11 +387,7 @@ const { chromium } = require('playwright'), assert = require('assert'), base = p
 
 
 def tell(pretend, steps):
-    if not has_playwright():
-        pytest.skip("needs Node with Playwright")
-    done = subprocess.run(["node", "-e", STORY.replace("STEPS", steps), "x", pretend], capture_output=True, text=True,
-                          timeout=60)
-    assert done.returncode == 0, done.stderr
+    in_browser(STORY.replace("STEPS", steps), pretend)
 
 
 def test_the_tick_belongs_to_what_is_on_the_page(pretend):
