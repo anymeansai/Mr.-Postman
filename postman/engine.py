@@ -1437,7 +1437,10 @@ class Engine:
             self._unclear.discard(post["id"])
             status, extra = _status(result), {**(post["extra"] or {}), **(result.extra or {})}
             if extra.get("needs_reconnect") and self._connections.get(post["platform"], {}).get("ok"):
-                self._lost(post["platform"], scrub(result.detail or ""))
+                if result.state == "failed":  # that was at its time, and somebody may have signed in again since
+                    self.check_connections((post["platform"],))
+                else:
+                    self._lost(post["platform"], scrub(result.detail or ""))
             new = {"url": result.url or post["url"], "extra": extra,
                    "detail": scrub(result.detail or "") or extra.get("not_cancelled")}
             due, there = parse_iso(post["at"]), parse_iso(extra.get("scheduled_for"))
@@ -1522,6 +1525,8 @@ class Engine:
                     self._renew_later[post["id"]] = self.now() + 30 * MINUTE
                     return
                 self._no_renew[post["id"]] = self.now() + 360 * MINUTE
+                if problem.reconnect:  # when it is signed out, the red line comes now, and the others wait for that too
+                    self.check_connections((post["platform"],))
             else:
                 self.store.swap("posts", post["id"], {"status": "scheduled", "remote_id": post["remote_id"]},
                                 uploaded=iso(self.now()), remote_id=result.remote_id or post["remote_id"],
@@ -1687,6 +1692,7 @@ class Engine:
             # Those at Zernio say it too, and one whose time is far away would only be looked at in a few hours.
             self._unclear |= {p["id"] for p in self.store.rows("posts", "status = 'scheduled' AND platform = ?", (platform,))
                               if (p["extra"] or {}).get("attention")}
+            self._no_renew.clear()  # it was refused because of the login, and may have only hours left
             self._next_posts = 0.0
             self._wake["send"].set()
             self._wake["tend"].set()

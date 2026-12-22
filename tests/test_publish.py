@@ -2501,6 +2501,25 @@ def test_a_post_for_an_account_that_is_gone(app):
     assert app.live("instagram")[0]["account"] == "acc_9"
 
 
+@pytest.mark.parametrize("again", [True, False])
+def test_a_post_that_failed_because_it_was_signed_out(app, again):
+    """Signed in again on zernio.com since then, it still said for half an hour that Instagram is not connected."""
+    fake = app.fakes["instagram"]
+    missed, later = (app.approve("instagram", app.video(f"m{n}", n), days=n) for n in (1, 5))
+    app.send(2)
+    app.clock.ahead += timedelta(days=1, hours=2)
+    there = fake.posts[app.post(missed)["remote_id"]]
+    there["status"], there["error"] = "failed", {"category": "auth_expired", "message": "token expired"}
+    app.reopen()
+    app.engine.check_connections()
+    fake.accounts[0]["needsReconnection"] = not again
+    app.look()
+    assert app.engine.state()["connections"]["instagram"]["ok"] == again
+    assert ("Instagram is no longer connected" in app.alerts()) == (not again)
+    assert (app.post(missed)["status"], app.post(later)["status"]) == ("failed", "scheduled")
+    assert "1 Instagram post did not go out. Instagram signed Zernio out." in app.alerts() and len(app.live("instagram")) == 1
+
+
 def test_disconnect_does_not_throw_scheduled_posts_away(app):
     post = app.approve("instagram")
     app.send()
@@ -3596,6 +3615,58 @@ def test_no_uploads_for_an_account_that_is_signed_out(app):
     app.engine.check_connections()
     app.engine._renew_media()
     assert fake.calls.count("PATCH /v2/posts/ID") == 2 and "Open Mr. Postman once a week" in app.alerts()
+
+
+@pytest.mark.parametrize("asleep", [0, 9])
+def test_signed_out_while_waiting_videos_are_uploaded_again(app, asleep):
+    """All of them went up for nothing. And after the sign-in nothing happened for six hours, "keep open" was gone, and
+    Zernio dropped the videos."""
+    fake = app.fakes["instagram"]
+    posts = [app.approve("instagram", app.video(f"w{n}", n), days=8 + n) for n in range(4)]
+    app.send(4)
+    app.clock.ahead += timedelta(days=6, hours=15)
+    before = [app.post(p)["uploaded"] for p in posts]
+
+    def sign_out():
+        app.clock.ahead += timedelta(hours=asleep)
+        fake.accounts[0]["needsReconnection"] = True
+
+    app.on_upload(sign_out)
+    fake.plan = {"PATCH /v2/posts/ID": [fake.error(409, "account_reconnect_required")] * 5}
+    app.engine._tend()
+    assert "Instagram is no longer connected. Instagram signed Zernio out. Click Connect again" in app.alerts()
+    app.engine._tend()
+    assert fake.calls.count("PATCH /v2/posts/ID") == 1 and app.engine.quit(False) == {"ok": True}
+
+    fake.plan = {}
+    assert app.engine.connect_zernio("instagram")["url"]
+    fake.accounts[0]["needsReconnection"] = False
+    app.engine.check_connections()
+    assert "Keep Mr. Postman open for now. I am uploading the videos of 4 waiting posts again" in app.alerts()
+    with pytest.raises(engine.Refused, match=r"^4 posts still have to be uploaded\."):
+        app.engine.quit(False)
+    app.engine._tend()
+    assert all(app.post(p)["uploaded"] != old for p, old in zip(posts, before, strict=True))
+    assert {app.post(p)["status"] for p in posts} == {"scheduled"} and len(app.live("instagram")) == 4
+    assert "Keep Mr. Postman open" not in app.alerts() and "no longer connected" not in app.alerts()
+
+
+def test_a_waiting_video_for_an_account_from_before(app):
+    """Zernio refuses it because that one is signed out. The one on the screen works, and its posts go on."""
+    fake, old = app.fakes["instagram"], app.approve("instagram", days=20)
+    app.send()
+    fake.accounts[0] = {**fake.account("instagram", "acc_9"), "username": "new_me"}
+    app.engine.check_connections()
+    new = app.approve("instagram", app.video("v2"), days=9)
+    app.clock.ahead += timedelta(days=6)
+    fake.plan = {"PATCH /v2/posts/ID": [fake.error(409, "account_reconnect_required")] * 5}
+    app.engine._renew_media()
+    app.engine._renew_media()
+    assert fake.calls.count("PATCH /v2/posts/ID") == 1, "and not again and again"
+    assert app.engine.state()["connections"]["instagram"]["ok"] and "no longer connected" not in app.alerts()
+    app.send()
+    assert (app.post(old)["status"], app.post(new)["status"]) == ("scheduled", "scheduled")
+    assert app.live("instagram")[-1]["account"] == "acc_9"
 
 
 def test_a_waiting_video_whose_file_is_gone(app):
