@@ -238,19 +238,21 @@ def check_on_the_beat(file, song, one, drop):
     heard = ff.decode_audio(file, 22050)
     song = ff.decode_audio(song, 22050)
     start = int(np.argmax(correlate(song, heard, "valid"))) / 22050
-    # A strip below everything that is drawn on top, so only the clips themselves are seen.
+    # A strip below everything that is drawn on top, so only the clips themselves are seen. It is averaged here and
+    # not by ffmpeg: on a Mac, ffmpeg's shrinking to a few pixels now and then gets one frame's colours wrong.
     raw = file.with_suffix(".strip")
-    ff.run(["-y", "-loglevel", "error", "-i", file, "-an", "-vf", "crop=1000:240:40:1560,scale=2:2:flags=area",
-            "-f", "rawvideo", "-pix_fmt", "rgb24", raw])
-    seen = np.fromfile(raw, np.uint8).reshape(-1, 12).astype(int)
+    ff.run(["-y", "-loglevel", "error", "-i", file, "-an", "-vf", "crop=1000:240:40:1560", "-f", "rawvideo", "-pix_fmt", "yuv420p", raw])
+    strip = np.memmap(raw, np.uint8, "r").reshape(-1, 1000 * 240 * 3 // 2)
+    seen = np.array([[f[:240000].mean(), f[240000:300000].mean(), f[300000:].mean()] for f in strip])
+    del strip
     raw.unlink()
-    changes = np.flatnonzero(np.abs(np.diff(seen, axis=0)).max(1) > 9) + 1
+    changes = np.flatnonzero(np.abs(np.diff(seen, axis=0)).max(1) > 4) + 1
     hit_at = round((drop - start) * 30)
     cuts = [c for c in changes if not 0 < c - hit_at <= 3]  # the white flash on the drop takes three frames to fade
     off = [abs((start + c / 30 - one + BEAT / 2) % BEAT - BEAT / 2) for c in cuts]
     assert len(cuts) >= 8 and max(off) < 1 / 60 + 0.003, "\n".join(  # which frames, how far off, and what was seen around them
         [f"{file.name}: starts at {start:.3f}, drop at frame {hit_at}, changes {changes.tolist()}"]
-        + [f"frame {c} is {x * 1000:.0f} ms off: {seen[c - 2:c + 3, :3].tolist()}" for c, x in zip(cuts, off) if x > 1 / 60])
+        + [f"frame {c} is {x * 1000:.0f} ms off: {seen[c - 2:c + 3].round().tolist()}" for c, x in zip(cuts, off) if x > 1 / 60])
     assert hit_at in cuts, "the drop has its own cut"
     assert abs(len(heard) / 22050 - len(seen) / 30) < 0.05  # sound and picture stop together
 

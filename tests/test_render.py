@@ -77,9 +77,17 @@ def make_plan(media, names, song="song.wav", start=1.0, **more):
 
 
 def frames_of(path, w=54, h=96):
-    raw = subprocess.run([ff.exe(), "-loglevel", "error", "-i", str(path), "-vf", f"scale={w}:{h}:flags=area",
-                          "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
-    return np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3).astype(int)
+    """Every frame, shrunk, in RGB. Done here and not by ffmpeg, whose shrinking on a Mac now and then gets a frame's colours wrong."""
+    p = ff.probe(path)
+    raw = subprocess.run([ff.exe(), "-loglevel", "error", "-i", str(path), "-fps_mode", "passthrough", "-f", "rawvideo",
+                          "-pix_fmt", "yuv420p", "-"], capture_output=True).stdout
+    area, out = p.width * p.height, []
+    for f in np.frombuffer(raw, np.uint8).reshape(-1, area * 3 // 2):
+        planes = (f[:area].reshape(p.height, p.width), *f[area:].reshape(2, p.height // 2, p.width // 2))
+        y, u, v = (x.reshape(h, x.shape[0] // h, w, x.shape[1] // w).mean((1, 3)) for x in planes)
+        y, u, v = (y - 16) / 219, (u - 128) / 224, (v - 128) / 224
+        out.append(np.stack([y + 1.5748 * v, y - 0.1873 * u - 0.4681 * v, y + 1.8556 * u], -1))
+    return (np.array(out).clip(0, 1) * 255).round().astype(int)
 
 
 def sync_error_ms(video, song, start):
