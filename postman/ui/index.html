@@ -753,7 +753,7 @@ async function openLater(getUrl) {
 
 /* ---------- state ---------- */
 let S = null, lastText = '', pollTimer, zone;
-const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) };
+const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) && !p.cancelling };
 const songOf = id => S.songs.find(s => s.id === id);
 const videoOf = id => S.videos.find(v => v.id === id);
 const making = v => v.status === 'queued' || v.status === 'rendering';
@@ -1644,6 +1644,11 @@ async function moveTo(posts, day, time) {
   finally { lastText = ''; await refresh(); }
   C.go(day); paint(); toast(`Moved to ${asShort(target)}`);
 }
+async function takeBack(posts) {
+  let looking = false; // sending broke off at the last moment: it can be out already, and that is looked up first
+  try { for (const p of posts) looking = (await call('POST', `/api/posts/${p.id}/cancel`)).cancelling || looking; } finally { await refresh(); }
+  toast(looking ? 'Stopping. First I check that it is not out already.' : 'Cancelled');
+}
 function paintPanel() {
   const list = groups(C.day);
   txt($('pn-h'), asDay(fromKey(C.day))); show($('pn-none'), !list.length);
@@ -1662,7 +1667,7 @@ function makeGroup(g) {
       h('button', { class: 'btn', onclick: () => { const at = new Date(Math.min(...live().map(whenOf))); date.value = dayKey(at); time.value = `${pad(at.getHours())}:${pad(at.getMinutes())}`; show(form, form.hidden); } }, icon('calendar'), 'Move'),
       h('button', { class: 'btn quiet', onclick: e => run(e.currentTarget, async () => {
         const posts = live(); if (!await ask({ title: `Cancel ${posts.length === 1 ? 'this post' : `these ${posts.length} posts`}?`, text: afterCancel(posts), yes: posts.length === 1 ? 'Cancel the post' : 'Cancel them', no: 'Keep' })) return;
-        try { for (const p of posts) await call('POST', `/api/posts/${p.id}/cancel`); } finally { await refresh(); } toast('Cancelled');
+        await takeBack(posts);
       }) }, 'Cancel all')), form, h('div', { class: 'tight', 'data-rows': true }));
   return el;
 }
@@ -1684,7 +1689,7 @@ function patchGroup(el, g) {
     const help = p.status === 'unsure' ? `Did this post go out? I lost the connection while sending it. Look on ${SHORT[p.platform]}, then tell me.` : ['failed', 'processing', 'approved', 'scheduled'].includes(p.status) ? p.detail : '';
     txt(why, help); show(why, help);
     acts.replaceChildren(...{ unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false })], failed: [act('Try again', 'retry', undefined, 'hot'), act('Leave it', 'cancel')] }[p.status] || []);
-    if (post.movable(p) && g.posts.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) { await call('POST', `/api/posts/${p.id}/cancel`); await refresh(); toast('Cancelled'); } }) }, icon('x')));
+    if (post.movable(p) && g.posts.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) await takeBack([p]); }) }, icon('x')));
   });
 }
 function postmark(d) {

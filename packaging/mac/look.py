@@ -15,6 +15,7 @@ import Quartz
 import webview
 
 URL = "http://127.0.0.1:8174/"
+DIGITS, ESCAPE = dict(zip("1234567890", (18, 19, 20, 21, 23, 22, 26, 28, 25, 29))), 53
 wrong = []
 
 
@@ -40,15 +41,24 @@ def until(script, seconds, what):
     return None
 
 
-def click(selector):
+def click(selector, from_left=None):
     """A real click, because sound and file choosers only answer to a person."""
     spot = js(f"const e = document.querySelector({json.dumps(selector)}); e.scrollIntoView({{block: 'center'}}); "
               "const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerHeight]")
     left, top = window.x, window.y + window.height - spot[2]  # the title bar is what is left over
+    if from_left is not None:
+        spot[0] = js(f"return document.querySelector({json.dumps(selector)}).getBoundingClientRect().x") + from_left
     at = (left + spot[0], top + spot[1])
     for kind in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, kind, at, Quartz.kCGMouseButtonLeft))
         time.sleep(.08)
+
+
+def press(*keys):
+    for key in keys:
+        for down in (True, False):
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateKeyboardEvent(None, key, down))
+        time.sleep(.15)
 
 
 def check(what, right, seen=None):
@@ -69,7 +79,19 @@ def walk():
     seen = js("const v = document.querySelector('.vid video'); return v && {at: v.currentTime, wide: v.videoWidth, paused: v.paused, error: v.error && v.error.code}")
     check("the video plays after a click", bool(seen) and seen["at"] > 1 and seen["wide"] == 1080 and not seen["paused"], seen)
     picture("review")
-    js("stopVideos(); location.hash = '#make'; return 1")
+    js("stopVideos(); P.when = 'schedule'; location.hash = '#review/post'; return 1")
+    until("return document.querySelector('#p-date').offsetParent && true", 10, "the day can be picked")
+    year = time.localtime().tm_year + 1
+    click("#p-date", from_left=18)
+    time.sleep(1)
+    picture("day")
+    press(*(DIGITS[d] for d in f"0115{year}"))
+    time.sleep(1.5)  # the page asks for news in the meantime, which must not undo what was typed
+    day = js("return [document.querySelector('#p-date').value, P.date, document.querySelector('#p-facts').innerText]")
+    check("a day typed on the keyboard stays that day", day[:2] == [f"{year}-01-15"] * 2 and "Jan 15" in day[2], day)
+    press(ESCAPE)
+    picture("day typed")
+    js("P.when = ''; location.hash = '#make'; return 1")
     until("return document.querySelector('#m-songs .song')?.offsetParent && true", 10, "the song is on the Make page")
     click("#m-songs .song")
     time.sleep(1)
@@ -105,8 +127,7 @@ def walk():
         click("#" + picked)
         time.sleep(3)
         picture("file chooser")
-        for down in (True, False):  # Escape
-            Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateKeyboardEvent(None, 53, down))
+        press(ESCAPE)
         time.sleep(1)
     errors = js("return lookErrors")
     check("no errors on the page", not errors, errors)

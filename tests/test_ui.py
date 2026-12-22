@@ -229,7 +229,7 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
       assert(await page.isVisible('#' + name.split('/')[0]), name);
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert(wide <= 0, `${name} is ${wide}px too wide at ${width}`);
-      const nameless = await page.$$eval('button, a', all => all.filter(e => e.offsetHeight && !(e.innerText.trim() || e.ariaLabel)).map(e => e.outerHTML));
+      const nameless = await page.$$eval('button, a', all => all.filter(e => e.offsetHeight && !(e.innerText.trim() || e.ariaLabel || e.matches('.sr') && e.textContent.trim())).map(e => e.outerHTML));
       assert.deepEqual(nameless, []);
     }
     assert.equal((await page.$$eval('#connections button', all => all.filter(b => b.offsetHeight && b.innerText === 'Disconnect'))).length, 1); // only where something is connected
@@ -544,6 +544,19 @@ def test_only_promises_what_is_true_when_a_post_is_cancelled(pretend):
     await it(s => { s.posts[0].status = status; s.posts[1].status = 'cancelled'; }); assert.match(await lock(), /^On the calendar, so it can't change right now\.$/, status);
     await it(s => { s.posts[1].status = 'scheduled'; }); assert.match(await lock(), /^On the calendar, so it can't change right now\.$/, status + ' next to one that can');
   }
+""")
+
+
+def test_a_cancel_that_still_has_to_look_does_not_say_cancelled(pretend):
+    tell(pretend, r"""
+  await it(s => { s.posts[0].when = noon(1); s.posts[0].status = 'approved'; }); await at('calendar');
+  const id = await page.evaluate(() => S.posts[0].id), cancel = async () => { await page.click('#panel [data-acts] .quiet'); await page.click('#ask-yes'); };
+  await answer(`/api/posts/${id}/cancel`, 200, { id, status: 'approved', cancelling: true }); await it(s => { s.posts[0].cancelling = true; }, false);
+  await cancel(); await page.waitForSelector('text=Stopping. First I check that it is not out already.');
+  assert.equal(await page.locator('text=Cancelled').count(), 0); assert.match(await page.innerText('#panel .pr'), /Stopping/);
+  assert(!await page.locator('#panel [data-acts]').isVisible(), 'nothing more to press while it looks');
+  await answer(`/api/posts/${id}/cancel`, 200, { id, status: 'cancelled', cancelling: false }); await it(s => { s.posts[0].cancelling = false; });
+  await cancel(); await page.waitForSelector('text=Cancelled');
 """)
 
 

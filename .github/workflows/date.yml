@@ -1,0 +1,14 @@
+name: date
+on: [push]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          npm install --silent --prefix "$RUNNER_TEMP/browser" playwright@1.63.0
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install webkit
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node packaging/mac/date.js
