@@ -16,7 +16,8 @@ from test_beats import save, track  # noqa: E402
 
 from postman import ff  # noqa: E402
 
-URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8174"
+KEEP = "--keep" in sys.argv  # leave the song, clips and video there, for look.py
+URL = next((a for a in sys.argv[1:] if a.startswith("http")), "http://127.0.0.1:8174")
 
 
 def until(true, seconds, what):
@@ -78,6 +79,8 @@ with tempfile.TemporaryDirectory() as folder:
         sys.exit(f"the video is not right: {got}")
     print(f"made a {got.duration:.1f} second video in {time.monotonic() - began:.0f} seconds")
 
+    if KEEP:
+        sys.exit()
     ask("DELETE", f"/api/videos/{video_id}")
     ask("DELETE", f"/api/songs/{song_id}")
     for clip_id in added:

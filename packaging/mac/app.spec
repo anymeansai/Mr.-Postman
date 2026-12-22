@@ -15,7 +15,7 @@ coll = COLLECT(exe, a.binaries, a.datas, name="Mr Postman")
 app = BUNDLE(
     coll, name="Mr Postman.app", icon=os.path.join(ROOT, "build", "icon.icns"), bundle_identifier="com.mrpostman.app", version=VERSION,
     info_plist={
-        "LSMinimumSystemVersion": "12.0", "NSHighResolutionCapable": True, "NSRequiresAquaSystemAppearance": False,
+        "LSMinimumSystemVersion": "13.0", "NSHighResolutionCapable": True, "NSRequiresAquaSystemAppearance": False,
         "NSDownloadsFolderUsageDescription": "To add the clips you downloaded.",
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
     },

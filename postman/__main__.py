@@ -135,23 +135,27 @@ def main(argv: list[str] | None = None) -> int:
         options.error("--port must be between 1024 and 65535")
 
     lock = _take_lock()
+    for _ in range(75):  # the other copy may still be starting, or closing: that takes up to ten seconds
+        if lock or _show_running(not chosen.no_browser):
+            break
+        time.sleep(0.2)
+        lock = _take_lock()
+    else:
+        print("Mr. Postman is already running but does not answer. Restart your Mac, then open it again.")
+        return 1
     if not lock:
-        return _show_running(not chosen.no_browser)
+        return 0
     with lock:
         return _run(chosen.port, not chosen.no_browser)
 
 
-def _show_running(browser: bool) -> int:
-    for _ in range(50):  # it may still be starting
-        url = running_url()
-        if url:
-            print(f"Mr. Postman is already open: {url}")
-            if browser:
-                webbrowser.open(url)
-            return 0
-        time.sleep(0.2)
-    print("Mr. Postman is already running but does not answer. Restart your Mac, then open it again.")
-    return 1
+def _show_running(browser: bool) -> bool:
+    url = running_url()
+    if url:
+        print(f"Mr. Postman is already open: {url}")
+        if browser:
+            webbrowser.open(url)
+    return bool(url)
 
 
 def _run(first_port: int, browser: bool) -> int:

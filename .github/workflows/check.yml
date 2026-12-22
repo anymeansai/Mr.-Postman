@@ -4,21 +4,27 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - run: uv sync --frozen --python 3.12
       - run: uv run --frozen pytest -q
-  mac:
+  app:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
-      - run: uv sync --frozen --group mac --python 3.12
-      - run: uv run --frozen pytest -q
+      - name: Get the parts, in the builds that also run on macOS 13
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=13.0 uv sync --frozen --group mac --python 3.12 --python-platform aarch64-apple-darwin
+          echo UV_NO_SYNC=1 >> "$GITHUB_ENV"
       - name: Build the download
         run: bash packaging/mac/build.sh
       - name: Install it and use it like a person would
@@ -29,5 +35,4 @@ jobs:
           name: Mr-Postman
           path: |
             dist/*.dmg
-            dist/window.png
             ~/Library/Application Support/MrPostman/postman.log

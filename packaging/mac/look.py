@@ -1,0 +1,122 @@
+"""Uses the screen the way the Mac app shows it (Apple's WebKit, not Chrome), with a real mouse: does video play, does sound
+play, does the file chooser open, do links leave for the normal browser? check.sh runs it while the app is open.
+
+Pictures of the screen go into the log, so they can be looked at without downloading anything.
+"""
+import base64
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+import Quartz
+import webview
+
+URL = "http://127.0.0.1:8174/"
+wrong = []
+
+
+def picture(name):
+    subprocess.run(["screencapture", "-x", "/tmp/look.png"])
+    subprocess.run(["sips", "-Z", "1000", "-s", "format", "jpeg", "-s", "formatOptions", "50", "/tmp/look.png", "--out", "/tmp/look.jpg"], capture_output=True)
+    text = base64.b64encode(open("/tmp/look.jpg", "rb").read()).decode()
+    print(f"PICTURE-START {name}", *(text[i:i + 400] for i in range(0, len(text), 400)), "PICTURE-END", sep="\n", flush=True)
+
+
+def js(script):
+    answer = window.run_js(f"JSON.stringify((() => {{ {script} }})() ?? null)")
+    return json.loads(answer) if answer else None
+
+
+def until(script, seconds, what):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if found := js(script):
+            return found
+        time.sleep(.3)
+    wrong.append(what)
+    return None
+
+
+def click(selector):
+    """A real click, because sound and file choosers only answer to a person."""
+    spot = js(f"const e = document.querySelector({json.dumps(selector)}); e.scrollIntoView({{block: 'center'}}); "
+              "const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerHeight]")
+    left, top = window.x, window.y + window.height - spot[2]  # the title bar is what is left over
+    at = (left + spot[0], top + spot[1])
+    for kind in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, kind, at, Quartz.kCGMouseButtonLeft))
+        time.sleep(.08)
+
+
+def check(what, right, seen=None):
+    print("LOOK", "ok   " if right else "WRONG", what, "" if seen is None else seen, flush=True)
+    if not right:
+        wrong.append(what)
+
+
+def walk():
+    until("return document.querySelector('#f-clips') && true", 30, "the page opens")
+    js("window.lookErrors = []; addEventListener('error', e => lookErrors.push(String(e.message))); "
+       "addEventListener('unhandledrejection', e => lookErrors.push(String(e.reason))); return 1")
+    js("location.hash = '#review'; return 1")
+    until("return document.querySelector('.vid .play') && true", 15, "the video is on the Review page")
+    time.sleep(1)
+    click(".vid .play")
+    time.sleep(3)
+    seen = js("const v = document.querySelector('.vid video'); return v && {at: v.currentTime, wide: v.videoWidth, paused: v.paused, error: v.error && v.error.code}")
+    check("the video plays after a click", bool(seen) and seen["at"] > 1 and seen["wide"] == 1080 and not seen["paused"], seen)
+    picture("review")
+    js("stopVideos(); location.hash = '#make'; document.querySelector('#s-beat').click(); return 1")
+    until("const b = document.querySelector('#b-play'); return b.offsetParent && !b.hasAttribute('aria-busy')", 20, "the beat check opens")
+    check("the song can be read for the beat check", js("return beat.sound && beat.sound.duration > 5"))
+    click("#b-play")
+    time.sleep(1)
+    first = js("return [beat.playing, beat.ctx && beat.ctx.state, beat.ear()]")
+    time.sleep(2)
+    then = js("return [beat.playing, beat.ctx && beat.ctx.state, beat.ear()]")
+    check("the song plays with clicks, in time", first[0] and then[1] == "running" and 1.8 < then[2] - first[2] < 2.4, [first, then])
+    picture("beat")
+    js("beat.stop(); location.hash = '#calendar'; return 1")
+    time.sleep(1)
+    picture("calendar")
+    js("location.hash = '#connections'; return 1")
+    time.sleep(1)
+    picture("connections")
+    link = until("const a = [...document.querySelectorAll('#connections a[target=_blank], main a[target=_blank]')].find(a => a.offsetParent); if (!a) return null; a.id ||= 'look-link'; return a.id", 5, "a link to an outside page")
+    if link:
+        click("#" + link)
+        time.sleep(5)
+        browsers = subprocess.run("pgrep -l Safari; pgrep -l Chrome; pgrep -l firefox", shell=True, capture_output=True, text=True).stdout.split()
+        check("a link opens in the normal browser", bool(browsers) and js("return location.host") == "127.0.0.1:8174", browsers[1::2][:3])
+        subprocess.run("pkill Safari; pkill Chrome; pkill firefox", shell=True)
+        time.sleep(2)
+    window.show()
+    js("location.hash = '#make'; return 1")
+    time.sleep(1)
+    picked = js("const i = [...document.querySelectorAll('input[type=file]')].map(i => i.closest('label') || i).find(e => e.offsetParent); if (!i) return null; i.id ||= 'look-file'; return i.id")
+    if picked:
+        click("#" + picked)
+        time.sleep(3)
+        picture("file chooser")
+        for down in (True, False):  # Escape
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateKeyboardEvent(None, 53, down))
+        time.sleep(1)
+    errors = js("return lookErrors")
+    check("no errors on the page", not errors, errors)
+
+
+def run():
+    try:
+        walk()
+    except Exception as e:  # say so and still close the window
+        wrong.append(repr(e))
+    print("LOOK finished", wrong or "all fine", flush=True)
+    os._exit(1 if wrong else 0)
+
+
+window = webview.create_window("Mr Postman check", URL, width=1100, height=720, x=20, y=40, background_color="#0d0d11")
+threading.Timer(150, lambda: (print("LOOK took too long", flush=True), os._exit(1))).start()
+webview.start(run, private_mode=False)

@@ -19,7 +19,7 @@ def _wait(url, seconds=60):
     end = time.time() + seconds
     while time.time() < end:
         try:
-            return _get(url + "api/state")
+            return _get(url + "api/hello")  # reads no keys, so a Keychain question on screen cannot hold up the window
         except OSError:
             time.sleep(.2)
     return None
@@ -74,8 +74,11 @@ def main():
             waiting = _get(url + "api/state")["jobs"]["sending"]
         except (OSError, ValueError, KeyError, TypeError):
             return True
-        if not waiting:
+        # Cmd-Q ends this process without coming back to main(), so the program is stopped here. It refuses if a post
+        # has started in the meantime; then the person is asked after all.
+        if not waiting and (program.stop_running() or not program.running_url()):
             return True
+        waiting = waiting or 1
         # The dialog must not run inside the close event, so answer "not yet" and ask on another thread.
         if not asking.locked():
             threading.Thread(target=ask, args=(waiting,), daemon=True).start()
