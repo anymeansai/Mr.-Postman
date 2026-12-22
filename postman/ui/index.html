@@ -932,7 +932,6 @@ async function sendClips(files) {
   try {
     clearError($('f-clips')); clearError(box); show(box, true); txt(box.firstElementChild, `Adding ${plural(files.length, 'clip')}`); bar.style.width = '0'; box.scrollIntoView({ block: 'nearest' });
     const { added, problems = [] } = await upload('/api/clips', form, p => { bar.style.width = p * 100 + '%'; if (p === 1) txt(box.firstElementChild, 'Looking through them'); });
-    if (added) clearError($('go-one')); // "Your clips folder is empty"
     await refresh();
     toast(`${plural(added, 'clip')} added${problems.length ? `, ${problems.length} left out` : ''}`);
     if (problems.length) complain(box, `${plural(problems.length, 'file')} left out. ${problems[0].why.includes(problems[0].name) ? '' : problems[0].name + ': '}${problems[0].why}`);
@@ -1187,6 +1186,8 @@ const clips = { list: null, picked: new Set(M.picked), src: 'all' };
 function paintClips() {
   const c = S.clips, key = S.keys.pixabay, stock = M.mode === 'stock' || (M.mode === 'folder' && M.mix);
   for (const r of all('input[name=mode]')) if (r.checked !== (r.value === M.mode)) r.checked = r.value === M.mode;
+  if (c.count && !clips.had) { clearError($('go-one')); clearError($('c-choose')); } // "Your clips folder is empty"
+  clips.had = c.count;
   txt($('t-folder'), c.count ? `${plural(c.count, 'clip')} ready` : c.reading ? 'Reading your clips' : 'Empty right now');
   txt($('t-pick'), clips.picked.size ? `${clips.picked.size} picked` : 'You choose which ones');
   txt($('t-stock'), key ? 'Free videos from Pixabay' : 'Needs a free key');
@@ -1216,7 +1217,7 @@ on('px-find', () => {
 on('px-add', async () => {
   const { added } = await call('POST', '/api/clips/downloads');
   if (!added) throw new Error('No new Pexels videos in your Downloads folder. Download some first.');
-  clearError($('go-one')); await refresh(); toast(`${plural(added, 'clip')} added to your folder`);
+  await refresh(); toast(`${plural(added, 'clip')} added to your folder`);
 });
 
 on('c-choose', async () => {

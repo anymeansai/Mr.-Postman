@@ -2561,6 +2561,34 @@ def test_the_answer_to_a_move_is_lost(app, platform):
     assert abs(parse_iso(app.engine.state()["posts"][0]["when"]) - new) < timedelta(minutes=1)
 
 
+def test_moved_once_more_during_the_look_for_the_first_time(app):
+    """That look brings the day of the first try, and the calendar kept it for hours."""
+    post = app.approve("instagram", days=3)
+    app.send()
+    first, second = (app.clock.now() + timedelta(days=n) for n in (5, 9))
+    real = zernio.Zernio.status
+
+    def lost(method, url, **kw):
+        answer = app.real(method, url, **kw)
+        if method == "PATCH":
+            raise base.Lost(True)
+        return answer
+
+    def slow(self, remote_id, extra=None):
+        app.patch.setattr(zernio.Zernio, "status", real)
+        answer = real(self, remote_id, extra)
+        app.engine.move_post(post, {"when": second.isoformat()})
+        return answer
+
+    app.patch.setattr(base, "call", lost)
+    with pytest.raises(engine.Refused, match="did not let me move this"):
+        app.engine.move_post(post, {"when": first.isoformat()})
+    app.online()
+    app.patch.setattr(zernio.Zernio, "status", slow)
+    app.engine._check_posts(False)
+    assert app.live("instagram")[0]["body"]["scheduledFor"] == base.stamp(second) and app.post(post)["at"] == iso(second)
+
+
 def test_moved_just_as_it_starts(app):
     """Between picking the post and marking it. The sender has to use the new time."""
     post, swap = app.approve("instagram"), app.store.swap
@@ -2802,6 +2830,51 @@ def test_what_is_too_late_is_taken_back_before_the_sign_in(app):
     assert app.post(tiktok)["status"] == "scheduled" and fake.calls.count("GET /v2/posts/ID") == 2, "nobody signs in there"
 
 
+def test_signed_in_again_the_posts_at_zernio_do_not_ask_for_that_any_more(app):
+    """For six hours every card said "Click Connect again", and by then the only button there was Disconnect."""
+    fake, posts = app.fakes["instagram"], held(app, (3, 4, 5))
+    app.approve("tiktok", days=3)
+    app.send()
+    app.reopen()
+    app.engine._tend()
+    assert "3 Instagram posts waiting for you. Instagram is signed out, so this post is waiting." in app.alerts()
+    fake.accounts[0]["needsReconnection"] = False
+    for there in fake.posts.values():
+        there["leg"] = {}
+    fake.plan = {"GET /v2/posts/ID": [fake.error(503, "down")] * 4}  # busy just then: it asks once more
+    app.engine.check_connections()
+    fake.calls.clear()
+    app.engine._tend()
+    assert fake.calls.count("GET /v2/posts/ID") == 6 and "1 Instagram post waiting for you" in app.alerts(), "not TikTok"
+    app.clock.ahead += timedelta(minutes=3)
+    app.engine._tend()
+    assert "waiting for you" not in app.alerts() and {app.post(p)["detail"] for p in posts} == {None}
+    assert {app.post(p)["status"] for p in posts} == {"scheduled"} and len(app.live("instagram")) == 3
+    app.clock.ahead += timedelta(minutes=3)
+    fake.calls.clear()
+    app.engine._tend()
+    assert "GET /v2/posts/ID" not in fake.calls
+
+
+def test_signed_in_with_another_zernio_account(app):
+    """That one will never know these posts, so once is enough. They are looked at again every few hours."""
+    fake, (post,) = app.fakes["instagram"], held(app, (5,))
+    fake.posts.clear()
+    fake.accounts[0].update(id="acc_new", needsReconnection=False)
+    app.look()
+    assert "another Zernio connection" in app.post(post)["detail"]
+    app.engine._tend()
+    for asked in (True, False):
+        fake.calls.clear()
+        if asked:
+            app.engine._lost("instagram", "signed out")
+            app.engine.check_connections()
+        app.clock.ahead += timedelta(minutes=3)
+        app.engine._tend()
+        assert ("GET /v2/posts/ID" in fake.calls) == asked
+    assert app.post(post)["status"] == "scheduled" and "another Zernio connection" in app.alerts()
+
+
 def test_no_internet_after_the_lid_was_opened(app):
     first, *_ = held(app, (1, 2))
     app.clock.ahead += timedelta(days=3)
@@ -2895,6 +2968,32 @@ def test_one_video_that_can_not_be_renewed_does_not_hold_up_the_rest(app):
     app.clock.ahead += timedelta(hours=7)
     app.engine._renew_media()
     assert app.post(posts[0])["uploaded"] != before[0]
+
+
+@pytest.mark.parametrize("many", [1, 3])
+def test_one_that_waits_after_a_bad_connection_still_counts(app, many):
+    """Zernio was busy for a moment, and the line went away with a video left that it may drop the next morning."""
+    fake = app.fakes["instagram"]
+    posts = [app.approve("instagram", app.video(f"w{n}", n), days=20 + n) for n in range(many)]
+    app.send(many)
+    app.clock.ahead += timedelta(days=6, hours=12)
+    before = [app.post(p)["uploaded"] for p in posts]
+    fake.plan = {"PATCH /v2/posts/ID": [fake.error(503, "down")] * 4}
+    app.engine._renew_media()
+    app.engine._renew_media()
+    assert [app.post(p)["uploaded"] != old for p, old in zip(posts, before, strict=True)] == [False, True, True][:many]
+    assert "Keep Mr. Postman open for now. I am uploading the video of 1 waiting post again" in app.alerts()
+    jobs = app.engine.state()["jobs"]
+    assert (jobs["sending"], jobs["renewing"]) == (1, 1)
+    with pytest.raises(engine.Refused, match=r"^1 post still has to be uploaded\."):
+        app.engine.quit(False)
+    fake.calls.clear()
+    app.engine._renew_media()
+    assert not fake.calls, "not the whole video again every three minutes"
+    app.clock.ahead += timedelta(minutes=30)
+    app.engine._renew_media()
+    assert app.post(posts[0])["uploaded"] != before[0] and app.engine.quit(False) == {"ok": True}
+    assert "Keep Mr. Postman open" not in app.alerts() and "Open Mr. Postman once a week" in app.alerts()
 
 
 def test_somebody_signs_in_while_videos_are_uploaded_again(app):

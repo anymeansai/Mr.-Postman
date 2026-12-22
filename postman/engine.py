@@ -278,10 +278,13 @@ class Engine:
         self._clips_began: float | None = None
         self._stock_note: str | None = None
         self._signing_in: dict[str, float] = {}  # platform -> until when to keep looking for the new login
-        self._maybe_moved: set[str] = set()  # posts with maybe a new time over there: the answer to the move got lost
+        # Posts to look at until there is an answer: the one to a move got lost, or their account is connected again.
+        self._unclear: set[str] = set()
         self._refresh_wanted = threading.Event()
         self._refresh_done = threading.Event()
-        self._no_renew: dict[str, datetime] = {}  # post -> until when not to upload its video again: that just failed
+        # post -> until when not to upload its video again: Zernio said no, or it was only a bad connection
+        self._no_renew: dict[str, datetime] = {}
+        self._renew_later: dict[str, datetime] = {}
         self._keys_refused: set[str] = set()  # platforms whose key the Mac did not hand over
         # One check per platform at a time, so an old answer never lands on top of a new one.
         self._checking = {platform: threading.RLock() for platform in PLATFORMS}
@@ -1343,7 +1346,7 @@ class Engine:
         except part("publish").PublishError as problem:
             self._notice_login(post, problem)
             if problem.retryable:
-                self._maybe_moved.add(post["id"])
+                self._unclear.add(post["id"])
             raise Refused(f"{NAMES[post['platform']]} did not let me move this. {plain(problem, '')}", 409) from problem
         return self._set_post(post, _status(result), at=iso(when), remote_id=result.remote_id or post["remote_id"],
                               url=result.url or post["url"], detail=result.detail or None,
@@ -1412,7 +1415,7 @@ class Engine:
         soon = self.now() + 2 * MINUTE
         posts = [p for p in self.store.rows("posts", "status IN ('processing', 'scheduled')", order="at, seq")
                  if p["remote_id"] and (everything or p["status"] == "processing" or not p["at"]
-                                        or parse_iso(p["at"]) <= soon or p["id"] in self._maybe_moved)
+                                        or parse_iso(p["at"]) <= soon or p["id"] in self._unclear)
                  and (not signing_in or (p["platform"], p["route"]) == (signing_in, "zernio"))]
         for i, post in enumerate(posts):
             if i >= 20 and self._stop.wait(1.1):  # Zernio takes 60 questions a minute
@@ -1424,13 +1427,14 @@ class Engine:
                 if signing_in and problem.retryable:
                     raise
                 if _elsewhere(problem):
+                    self._unclear.discard(post["id"])  # an answer too, and in three minutes it is still the same
                     self._out_of_sight(post, plain(problem, ""))
                 elif getattr(problem, "code", "") in ("not_connected", "no_client") and self._its_time_is_over(post):
                     name = NAMES[post["platform"]]  # its login was thrown away, and nobody has to make a new one
                     self._out_of_sight(post, f"{name} is not connected any more, so I can't see what became of this. "
                                              f"Look on {name}: is it there?")
                 continue
-            self._maybe_moved.discard(post["id"])
+            self._unclear.discard(post["id"])
             status, extra = _status(result), {**(post["extra"] or {}), **(result.extra or {})}
             if extra.get("needs_reconnect") and self._connections.get(post["platform"], {}).get("ok"):
                 self._lost(post["platform"], scrub(result.detail or ""))
@@ -1446,7 +1450,7 @@ class Engine:
                 new["at"] = iso(there)  # it was moved, and the answer never got here
             if status == "failed" and extra.get("gone") and post["route"] == "zernio" and not (due and due > self.now()):
                 status = "unsure"  # gone from Zernio says nothing about the app itself, and its time has come
-            same = {"status": post["status"], "remote_id": post["remote_id"]}  # not moved to a new post meanwhile
+            same = {k: post[k] for k in ("status", "remote_id", "at") if post[k]}  # not moved meanwhile
             with self._post_lock:  # gone because it is being taken back right now? Then that is written down first
                 if status != post["status"]:
                     if self.store.swap("posts", post["id"], same, status=status, **new):
@@ -1494,7 +1498,8 @@ class Engine:
         return sorted(out, key=lambda pair: pair[0])
 
     def _to_renew(self) -> list[dict]:
-        """The ones whose video has to be uploaded again now. Not for a signed-out account: Zernio would refuse it."""
+        """The ones whose video has to be uploaded again now. Not for a signed-out account: Zernio would refuse it. One
+        that waits half an hour after a bad connection counts too: closing the app now would leave it out."""
         now = self.now()
         return [post for until, post in self._fading()
                 if until - now <= MEDIA_LIFE - RENEW_AFTER and self._no_renew.get(post["id"], now) <= now
@@ -1502,18 +1507,21 @@ class Engine:
 
     def _renew_media(self) -> None:
         began = self.now()
-        while (waiting := self._to_renew()) and not self._stop.is_set():
-            post = waiting[0]
+        while not self._stop.is_set():
+            ready = [p for p in self._to_renew() if self._renew_later.get(p["id"], began) <= self.now()]
+            if not ready:
+                return
+            post = ready[0]
             publisher, video = self._publisher(post["platform"], post["route"]), self.store.get("videos", post["video_id"])
             try:
                 with self.awake:
                     result = publisher.refresh_media(post["remote_id"], post["extra"], video["path"])
             except part("publish").PublishError as problem:
                 log.info("could not upload a waiting video again: %s", scrub(problem))
-                # There are days left for it, and the others need their turn too.
-                self._no_renew[post["id"]] = self.now() + (30 * MINUTE if problem.retryable else 360 * MINUTE)
-                if problem.retryable:
+                if problem.retryable:  # the others need their turn too
+                    self._renew_later[post["id"]] = self.now() + 30 * MINUTE
                     return
+                self._no_renew[post["id"]] = self.now() + 360 * MINUTE
             else:
                 self.store.swap("posts", post["id"], {"status": "scheduled", "remote_id": post["remote_id"]},
                                 uploaded=iso(self.now()), remote_id=result.remote_id or post["remote_id"],
@@ -1676,7 +1684,12 @@ class Engine:
             for post in self.store.rows("posts", "status = 'approved' AND platform = ?", (platform,)):
                 self.store.swap("posts", post["id"], {"status": "approved"}, next_try=None,
                                 **({} if post["cancel"] else {"detail": None}))
+            # Those at Zernio say it too, and one whose time is far away would only be looked at in a few hours.
+            self._unclear |= {p["id"] for p in self.store.rows("posts", "status = 'scheduled' AND platform = ?", (platform,))
+                              if (p["extra"] or {}).get("attention")}
+            self._next_posts = 0.0
             self._wake["send"].set()
+            self._wake["tend"].set()
 
     def _privacy_options(self) -> list[str] | None:
         """TikTok wants the screen to offer what this account may choose, and nothing else."""

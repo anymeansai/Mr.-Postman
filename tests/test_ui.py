@@ -703,9 +703,14 @@ def test_a_folder_that_is_still_being_read_is_not_empty(pretend):
   await page.click('#go-one'); await page.waitForSelector('text=I am still reading your clips. Try again in a moment.');
   await it(s => { s.clips.reading = false; }); assert.equal(await page.innerText('#t-folder'), 'Empty right now');
   await page.click('#go-one'); await page.waitForSelector('text=Your clips folder is empty.'); assert.deepEqual(await asked('/api/batches'), []);
-  const add = async n => { await answer('/api/clips', 200, { added: n, clips: [], problems: [] }); await page.setInputFiles('#f-clips', { name: 'a.mp4', mimeType: 'video/mp4', buffer: Buffer.from('x') }); await page.waitForSelector(`text=${n} clips added`); };
+  const add = async n => { await answer('/api/clips', 200, { added: n, clips: [], problems: [] }); await it(s => { s.clips.count = n; }, false); await page.setInputFiles('#f-clips', { name: 'a.mp4', mimeType: 'video/mp4', buffer: Buffer.from('x') }); await page.waitForSelector(`text=${n} clips added`); };
   await add(0); await seen('text=Your clips folder is empty.');
   await add(10); assert.equal(await page.locator('.err').count(), 0, 'it still said that the folder is empty');
+
+  // dropped into the folder in Finder: the page notices that by itself
+  await it(s => { s.clips.count = 0; }); await page.click('#go-one'); await page.waitForSelector('#m-go >> text=Your clips folder is empty.');
+  await it(s => { s.jobs.message = 'News'; }); await seen('#m-go .err'); // still true
+  await it(s => { s.clips.count = 12; }); assert.equal(await page.innerText('#t-folder'), '12 clips ready'); assert.equal(await page.locator('.err').count(), 0, 'still red after Finder');
 """)
 
 
