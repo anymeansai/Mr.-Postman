@@ -1525,8 +1525,9 @@ function missing() {
   if (!$('p-seen').checked) return [todo().length === 1 ? 'Watch the video first, then tick the box.' : 'Watch the videos first, then tick the box.', $('p-seen')];
 }
 for (const r of all('[name=when]')) r.onchange = () => { P.when = r.value; clearError($('p-go')); paint(); };
-$('p-date').onchange = e => { P.date = e.target.value; P.mine = true; clearError($('p-go')); paint(); };
-$('p-time').onchange = e => { P.time = e.target.value; keepP(); clearError($('p-go')); paint(); };
+// Safari's engine says "change" only when the box is left, so without "input" a typed day would not count yet.
+$('p-date').oninput = $('p-date').onchange = e => { P.date = e.target.value; P.mine = true; clearError($('p-go')); paint(); };
+$('p-time').oninput = $('p-time').onchange = e => { P.time = e.target.value; keepP(); clearError($('p-go')); paint(); };
 $('p-vary').onchange = e => { P.vary = e.target.checked; keepP(); paint(); };
 $('tt-own').onchange = e => { if (e.target.checked) $('tt-paid').checked = false; paint(); };
 $('tt-paid').onchange = e => { if (e.target.checked) { $('tt-own').checked = false; if ($('tt-privacy').value === 'SELF_ONLY') { $('tt-privacy').value = ''; toast('Paid videos can\'t be "Only me" on TikTok'); } } paint(); };

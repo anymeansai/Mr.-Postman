@@ -491,13 +491,15 @@ def test_a_few_waiting_posts_do_not_push_the_month_away(pretend):
 def test_a_day_typed_on_the_keyboard_stays_that_day(pretend):
     tell(pretend, r"""
   await at('review'); await next(); const year = new Date().getFullYear() + 1, P_date = () => page.evaluate(() => P.date);
-  const type = async (...parts) => { // Apple's box waits for the arrow key between month, day and year, Chrome's goes on by itself
-    await page.focus('#p-date'); for (const [i, part] of parts.entries()) { if (i && chosen.name() === 'webkit') await page.keyboard.press('ArrowRight'); await page.keyboard.type(part, { delay: 60 }); }
+  const type = async (box, ...parts) => { // Apple's box waits for the arrow key between month, day and year, Chrome's goes on by itself
+    await page.focus(box); for (const [i, part] of parts.entries()) { if (i && chosen.name() === 'webkit') await page.keyboard.press('ArrowRight'); await page.keyboard.type(part, { delay: 60 }); }
   };
-  await type('01', '15', String(year)); assert.equal(await page.inputValue('#p-date'), `${year}-01-15`); assert.equal(await P_date(), `${year}-01-15`);
+  await type('#p-date', '01', '15', String(year)); await page.evaluate(() => refresh()); // news in the meantime changes nothing
+  assert.equal(await page.inputValue('#p-date'), `${year}-01-15`); assert.equal(await P_date(), `${year}-01-15`);
   assert.match(await page.innerText('#p-facts'), /Jan 15/);
-  await page.locator('#p-date').blur(); await type('12', '28'); assert.equal(await page.inputValue('#p-date'), `${year}-12-28`); assert.equal(await P_date(), `${year}-12-28`);
+  await page.locator('#p-date').blur(); await type('#p-date', '12', '28'); assert.equal(await page.inputValue('#p-date'), `${year}-12-28`); assert.equal(await P_date(), `${year}-12-28`);
   assert.equal(await page.getAttribute('#p-date', 'min'), key(0));
+  await type('#p-time', '07', '30', 'PM'); await page.evaluate(() => refresh()); assert.equal(await page.evaluate(() => P.time), '19:30'); assert.match(await page.innerText('#p-facts'), /7:30/);
 """)
 
 
