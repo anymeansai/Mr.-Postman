@@ -79,7 +79,8 @@ def walk():
     seen = js("const v = document.querySelector('.vid video'); return v && {at: v.currentTime, wide: v.videoWidth, paused: v.paused, error: v.error && v.error.code}")
     check("the video plays after a click", bool(seen) and seen["at"] > 1 and seen["wide"] == 1080 and not seen["paused"], seen)
     picture("review")
-    js("stopVideos(); P.when = 'schedule'; location.hash = '#review/post'; return 1")
+    js("stopVideos(); location.hash = '#review/post'; return 1")
+    until("const it = document.querySelector('[name=when][value=schedule]'); if (!it?.closest('label').offsetParent) return false; it.click(); return true", 10, "it can be scheduled")
     until("return document.querySelector('#p-date').offsetParent && true", 10, "the day can be picked")
     year = time.localtime().tm_year + 1
     click("#p-date", from_left=18)
