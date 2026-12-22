@@ -91,20 +91,22 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
     get(name) set(name, value) delete(name)       # macOS Keychain through keyring, service "Mr Postman", all keys in the one entry "keys" so macOS asks at most once; elsewhere or if the keychain fails, a 0600 file in data(). Values never logged, never sent to the browser.
     get_json(name) set_json(name, dict)           # a login of several values
     Names: pixabay, zernio, youtube_client, youtube_token, facebook. With MRPOSTMAN_DATA set (tests, a second copy) the real keychain is left alone.
+    Never read one while answering /api/state: after an update macOS asks for a password per key, and the reader waits for that. The yes/no answers the screen needs are in the settings row "_keys": worked out in the background when missing, written when a key is saved, corrected by every real read (engine._read_key).
 
 ### publish/  (owner: publish)
     base.py:
       PLATFORMS = ("instagram","tiktok","youtube","facebook")
       class PublishError(Exception): message (plain words), retryable: bool, maybe_sent: bool, + retry_after: s, reconnect: bool, url (a page that fixes it), code
           # retryable = send() again with the same idem_key and the last saved resume may work and can never post twice
-      @dataclass Outgoing: platform, video_path, title, caption, when (aware datetime or None = now), idem_key, options: dict, resume: dict, save: Callable[[dict], None]
+      @dataclass Outgoing: platform, video_path, title, caption, when (aware datetime or None = now), idem_key, options: dict, resume: dict, save: Callable[[dict], None], cancelled: bool, stop_here: Callable[[], None]
           # `save` persists progress (remote ids) BEFORE the next step, `resume` is what was last saved, so a crash never posts twice
+          # cancelled = it was taken back but may be out: say what became of it and send nothing. stop_here and options "account": see "Rules for posts"
       @dataclass Result: state ("scheduled"|"processing"|"posted"|"failed"), remote_id, url, detail, extra: dict
-          # extra always has the flags needs_reconnect, attention (waits for the person, detail says what to do), cancelled, gone; Zernio adds media_kept
-      class Publisher: route, check() -> {"ok","name","detail", + "passing" when not ok, "privacy_options" for TikTok}, send(Outgoing) -> Result, status(remote_id, extra) -> Result, cancel(remote_id, extra) -> None
+          # extra always has the flags needs_reconnect, attention (waits for the person, detail says what to do), cancelled, gone, broken (the upload went wrong over there: another try needs a new one); Zernio adds media_kept
+      class Publisher: route, check() -> {"ok","name","detail", + "passing" when not ok, "account" (id) for Zernio, "privacy_options" for TikTok}, send(Outgoing) -> Result, status(remote_id, extra) -> Result, cancel(remote_id, extra) -> None
           # passing = it failed only for now (no internet, busy server); the engine then keeps showing the account as connected
           move(remote_id, extra, when) -> Result | None (None: cancel it and send again), disconnect()
-      Notes in `resume` that the engine reads, to know whether a post may already exist: "posting" (Zernio) and "ending" (YouTube, Facebook) are saved just before the step that makes the post, "post_id" / "remote_id" just after it. Facebook gives its id earlier, for an empty video; those notes also have "page".
+      Notes in `resume` that the engine reads, to know whether a post may already exist: "posting" (Zernio) and "ending" (YouTube, Facebook) are saved just before the step that makes the post, "post_id" / "remote_id" just after it. Facebook gives its id earlier, for an empty video; those notes also have "page", and "finished" = when the last step was asked.
     zernio.py   Zernio API v2 (https://api.zernio.com/v2). accounts() -> [{"id","platform","name"}]; connect_url(platform); check_key(key) -> (ok, message); limits(); refresh_media(remote_id, extra, video_path) -> Result
     youtube.py  Google OAuth desktop loopback flow with PKCE, resumable upload, publishAt. save_client(id, secret); begin(redirect_uri) -> url; finish(query) -> {"ok","name","detail"}
     facebook.py Graph v27.0 Page Reels, video_state=SCHEDULED. list_pages(app_id, app_secret, user_token); choose_page(page_id)
@@ -117,7 +119,25 @@ SQLite, one writer lock, JSON columns. Tables: songs, batches (what was asked fo
 `unsure` = we lost the connection at a moment when it may have gone out. Never retried automatically; the screen asks the person to look and choose "It posted" or "Send again". Also used when Zernio no longer knows a post whose time has passed.
 A post that comes up more than 3 hours late (the Mac was off) is not sent on its own: it becomes `failed` and the person decides. The database itself refuses a second live post of one video on one platform.
 
-Engine: one render worker, one send worker. On start: posts stuck in `sending` resume through `resume` data, or become `unsure`.
+Engine: one render worker, one send worker. On start: posts stuck in `sending` carry on from their notes (`resume`). Every sender writes a note before the step that posts, so no notes = nothing had left yet.
+
+### Rules for posts
+"May be out" = what engine._may_be_out reads in the notes: from just before the step that makes the post until a sender looked and found nothing. Only that sender may take the note back, and only when it is sure. Everything else follows:
+- `cancelled`, or `failed` for being too late or without its video file, may only be said while the notes do not say "may be out". Every save() is a place to stop for these two; stop_here() is the same for a moment when nothing is out although the notes say so (just before Zernio's own retry).
+- Cancel while it may be out: the post stays `approved` (the screen gets `cancelling`), goes to the front of the line, and the sender looks: there = taken back, not there = `cancelled` (but not in the first minute after Zernio was asked for the post: it may still be coming). No answer (no internet, busy server, signed out, before or after the post was found) = it tries again, at most 30 minutes later, for as long as it takes, with a warning on the screen. A "no" (already out) ends it and stays on the screen (`extra.not_cancelled`). An account that is not connected here any more = `unsure`. A cancel survives a restart.
+- Without a cancel, a look that fails for now (any `retryable` error) is tried again like any other try, and becomes `unsure` after the fifth. Code `unsure` = the answer to the last step itself is missing: that asks at once.
+- The last step is only repeated within base.SLEPT (20 minutes, by the clock on the wall). Longer means that the Mac was asleep: then the sender stops, and the next try starts with a look and the 3-hour rule.
+- Move while it may be out is refused until the sender has looked. Delete video cancels first, and is refused while that is still going on.
+- `unsure` has two ways out, "It posted" and "Send again" (which still looks first). It can't be cancelled, moved or deleted.
+- Try again sends what was approved: same file (`options.rev`), same words, same account (`options.account`). If one changed it is refused: Leave it (cancel), then approve again. It keeps the key and the notes, and `at` becomes now if that time is over. A post without `at` was approved as "now" and is never too late. Waiting in line after Try again is not late either (`options.again`, engine._keep_in_line), hours with the Mac off are.
+- A platform's "come back later" that would end more than 3 hours late fails at once, with the platform's reason.
+- Times are checked again after the upload, because that can take longer than the time left.
+- Through Zernio a post never goes to another account than the one on the screen when it was approved, also not while that one is signed out. (YouTube and Facebook without Zernio have one login each; a post that has not started goes to the one there is.) Error codes that start with `other_` mean the post belongs to an account that is not connected here: a warning (`attention`) until its time, then `unsure` with `extra.elsewhere`. "Send again" looks like always, because the right account may be back; if not, it becomes `failed` (it was answered already) and is not sent.
+- Disconnect is refused while posts wait. For Zernio also when the login is broken, because its scheduled posts go with the account. Also while a post is being taken back: that needs the login.
+- The platform's time counts: when `scheduled_for` differs from `at`, `at` follows. That happens when the answer to a move got lost, so such a post is looked at every 3 minutes until there is one.
+- Zernio says yes to a retry at once and does it later. "failed" just after it is the old answer, so the post is `processing`.
+- An answer from a platform only counts for the post it was asked about: compare `remote_id` when writing it down.
+- A file is only thrown away when no other song or video that is still here uses it, and a new video never takes a name that another one has in its row.
 
 ## HTTP API (127.0.0.1 only)
 Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET needs header `X-Postman: <token>`; the token is in the page (`<meta name="postman-token">`, filled in by the server where the file has `__TOKEN__`). JSON in and out. Errors: `{"error": "plain words"}` with 4xx/5xx.

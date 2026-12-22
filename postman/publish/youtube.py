@@ -188,10 +188,14 @@ class YouTube(Publisher):
     def send(self, o: Outgoing) -> Result:
         p = Progress(o)
         if p.get("remote_id"):
-            result = self.status(p["remote_id"], _asked(p))
-            if not result.extra["gone"]:
+            try:
+                result = self.status(p["remote_id"], _asked(p))
+            except PublishError as e:
+                e.maybe_sent = True
+                raise
+            if not result.extra["gone"] and not result.extra["broken"]:
                 return result
-            p.restart()  # deleted on YouTube, so a new upload is the only way
+            p.restart()  # deleted on YouTube, or never became a video there: only a new upload helps
         done = self._ask_session(p) if p.get("session") else None
         if isinstance(done, dict):  # it was finished after all, whatever the clock says by now
             return self._keep(p, done)
@@ -200,6 +204,7 @@ class YouTube(Publisher):
         mark = hashlib.sha256(repr((video, size)).encode()).hexdigest()[:16]
         if p and (done is None or p.get("mark") != mark):  # nothing there, or the words or the time changed since
             p.restart()
+            done = 0
         for _ in range(2):
             if not p.get("session"):
                 session = self._open_session(video, size)
@@ -275,7 +280,10 @@ class YouTube(Publisher):
             raise
         if r.status == 308:
             got = re.fullmatch(r"bytes=0-(\d+)", r.headers.get("range") or "")
-            return int(got[1]) + 1 if got else 0
+            got = int(got[1]) + 1 if got else 0
+            if got < p["size"] and p.get("ending"):
+                p.put(ending=False)  # the last piece never arrived, so there is no video
+            return got
         if r.ok and r.data.get("id"):
             return r.data
         if not p.get("ending"):
@@ -362,7 +370,7 @@ class YouTube(Publisher):
         privacy, upload = s.get("privacyStatus"), s.get("uploadStatus")
         at, asked = base.parse(s.get("publishAt")), base.parse(extra.get("when"))
         out = Result("processing", video["id"], f"https://www.youtube.com/shorts/{video['id']}", "", {
-            **extra, **base.FLAGS, "privacy": privacy,
+            **extra, **base.FLAGS, "privacy": privacy, "broken": upload == "failed",
             "scheduled_for": base.stamp(at) if at else None,
         })
         if upload in ("failed", "rejected", "deleted"):
@@ -399,7 +407,7 @@ def _settings(ai: bool) -> dict:
 def _video(o: Outgoing, when: datetime | None) -> dict:
     title = base.title_line(o.title) or base.title_line(o.caption)
     if not title:
-        raise PublishError("This video needs a title for YouTube. Type one, then try again.", code="no_title")
+        raise PublishError("This video needs a title for YouTube. Type one, then approve it again.", code="no_title")
     ai = bool(o.options.get("ai"))
     return {
         "snippet": {"title": title, "description": re.sub(r"[<>]", "", o.caption or "")[:5000], "categoryId": MUSIC},
@@ -455,9 +463,9 @@ def _refusal(r: Reply) -> PublishError:
     if r.status >= 500:
         return base.busy(WHO, retry_after=r.wait())
     known = {
-        "invalidTitle": "YouTube did not take the title. Change it and try again.",
-        "invalidDescription": "YouTube did not take the caption. Change it and try again.",
-        "invalidPublishAt": "YouTube did not take the time. Pick another one and try again.",
+        "invalidTitle": "YouTube did not take the title. Change it and approve it again.",
+        "invalidDescription": "YouTube did not take the caption. Change it and approve it again.",
+        "invalidPublishAt": "YouTube did not take the time. Pick another one and approve it again.",
         "forbiddenPrivacySetting": "YouTube does not let this channel post publicly. Open YouTube Studio to see why.",
         "uploadTooLarge": "The video is too big for YouTube.",
     }

@@ -109,8 +109,11 @@ class Publisher:
     def send(self, o):
         w, notes = self.world, dict(o.resume)
         w.sent.append(o)
-        if notes.get("posting") and o.idem_key in w.out:  # the last try got through after all
-            return self.read(o.idem_key)
+        if notes.get("posting"):
+            if o.idem_key in w.out:  # the last try got through after all
+                return self.read(o.idem_key)
+            notes["posting"] = False  # looked, and nothing is there
+            o.save(dict(notes))
         if not notes.get("upload"):
             w.stop_at("upload", o)
             notes["upload"] = "done"
@@ -563,6 +566,54 @@ def test_keys_never_come_back(app, caplog):
     assert app.state()["keys"] == {"pixabay": True, "zernio": True, "youtube_client": False, "facebook": False}
 
 
+def test_the_screen_does_not_wait_for_the_keychain(parts, start, monkeypatch):
+    """After an update macOS asks for a password for every saved key, and everything that reads one waits for that."""
+    answered, asked = threading.Event(), []
+
+    def get(name):
+        asked.append(name)
+        answered.wait(20)
+        return parts.secrets.get(name)
+
+    monkeypatch.setattr(sys.modules["postman.secrets"], "get", get)
+    app = start()
+    try:
+        until(lambda: asked, what="looking which keys are there")
+        state = app.http.get("/api/state", timeout=3).json()
+        assert not any(state["keys"].values()) and state["songs"] == []
+    finally:
+        answered.set()
+    until(lambda: app.state()["keys"]["pixabay"] and app.state()["keys"]["zernio"], what="noting the keys")
+    app.restart()
+    asked.clear()
+    assert app.state()["keys"] == {"pixabay": True, "zernio": True, "youtube_client": False, "facebook": False}
+    app.ok("POST", "/api/refresh")
+    assert not {"pixabay", "zernio"} & set(asked), "what is known needs no other look"
+
+
+def test_the_notes_about_keys_follow_the_real_ones(app, parts):
+    until(lambda: app.state()["keys"]["zernio"] and app.state()["keys"]["pixabay"], what="noting the keys")
+    parts.secrets.clear()  # taken out in Keychain Access
+    for platform in ("instagram", "tiktok"):
+        app.world.checks[platform] = {"ok": False, "name": "", "detail": "Paste your Zernio key."}
+    assert "Paste your Zernio key first" in app.no("POST", "/api/connect/zernio/tiktok")
+    app.ok("PUT", "/api/keys/zernio", {"value": KEYS[1]})
+    parts.secrets.clear()
+    app.ok("POST", "/api/refresh")
+    assert app.state()["keys"]["zernio"] is False
+    app.add_clips()
+    wanted = {"song_id": app.add_song()["id"], "count": 1, "mode": "stock", "stock_term": "rave"}
+    assert "free Pixabay key" in app.no("POST", "/api/batches", wanted)
+    assert app.state()["keys"]["pixabay"] is False
+    app.ok("PUT", "/api/keys/pixabay", {"value": KEYS[0]})
+    parts.secrets["youtube_client"] = "{}"
+    app.ok("PUT", "/api/keys/youtube", {"client_id": "a", "client_secret": "b"})
+    assert app.state()["keys"] == {"pixabay": True, "zernio": False, "youtube_client": True, "facebook": False}
+    parts.secrets["zernio"] = KEYS[1]  # it was there all along, but the Keychain was locked
+    app.ok("POST", "/api/refresh")
+    assert app.state()["keys"]["zernio"] is True
+
+
 def test_scrub():
     for text in (
         "Bearer abcdef123456",
@@ -794,7 +845,6 @@ def test_batches_that_cannot_work_say_why(app):
     assert "Tick at least one clip" in ask(mode="pick", clip_ids=["gone"])
     assert "where the clips come from" in ask(mode="magic")
     app.parts.secrets.pop("pixabay")
-    app.engine._keys = {}
     assert "Pixabay key" in ask(mode="stock")
     app.no("POST", "/api/batches", {"song_id": "nope", "count": 1, "mode": "folder"}, status=404)
 
@@ -1245,10 +1295,7 @@ def test_restart_in_the_middle_of_sending(app, point):
     held = app.world.hold.pop(point)
     app.close(wait=0.2)  # the old copy is stuck in the middle of a call, as if its line hangs
     app.open()
-    first = app.post(posts[0])["status"]
-    if point == "upload":  # nothing was noted yet, so nobody can say how far it got
-        assert first == "unsure"
-        app.ok("POST", f"/api/posts/{posts[0]}/resolve", {"posted": False})
+    assert app.post(posts[0])["status"] != "unsure"  # no notes yet means that nothing is out, so there is nothing to ask
     for post in posts:
         app.wait_post(post, "posted")
     held.set()
@@ -1321,7 +1368,7 @@ def test_cancel_while_it_is_being_sent(app, point, state, left):
     assert answer["status"] == "sending" and answer["cancelling"] is True
     gate.set()
     if left:  # it was already on its way out: say so honestly
-        assert "already out when you pressed Cancel" in app.wait_post(post, "posted")["detail"]
+        assert "It went out before I could take it back" in app.wait_post(post, "posted")["detail"]
     else:
         app.wait_post(post, "cancelled")
     assert sum(p["state"] == "posted" for p in app.world.out.values()) == left

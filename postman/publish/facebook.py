@@ -20,6 +20,7 @@ LOGIN = "facebook"  # name in secrets
 WHO = "Facebook"
 # Facebook wants more than 10 minutes and at most 29 days.
 SOONEST, FURTHEST = timedelta(minutes=10, seconds=30), timedelta(days=29)
+SHOWS = timedelta(hours=1)  # by then the status of a video surely shows whether "finish" got through
 NEEDED = ("pages_show_list", "pages_read_engagement", "pages_manage_posts")
 
 
@@ -122,33 +123,45 @@ class Facebook(Publisher):
         secrets.delete(LOGIN)
 
     def send(self, o: Outgoing) -> Result:
-        p, page = Progress(o), _page()
+        p = Progress(o)
+        try:
+            page = _page()
+        except PublishError as e:
+            e.maybe_sent = bool(p.get("ending"))
+            raise
         if p.get("page", page["page_id"]) != page["page_id"]:
             if p.get("ending"):
                 raise PublishError("You changed the Facebook Page while this was being posted. Look at the old Page "
                                    "to see if it went out.", maybe_sent=True, code="other_page")
             p.restart()
-        if p.get("accepted"):
+        if p.get("accepted") and not o.cancelled:
             result = self._wait(p, page)
-            if not result.extra["gone"]:
+            if not result.extra["gone"] and result.state != "failed":
                 return result
             p.restart()
+        asked = False
         if p.get("ending"):
             # The last run stopped right around "finish". Only the video's status knows how that went.
-            result = self._settled(p, page)
+            result = self._settled(p, page, o)
             if result:
                 return result
-        size, when = base.file_size(o.video_path), base.check_when(o.when)
-        when, note = _allowed(when, late=bool(p.get("remote_id")))
+            asked = bool(p.get("remote_id"))  # not if that one turned out to be dead
+        # Once "finish" was asked the file is over there, and asking again for the same video can't make a second post.
+        size = p["size"] if p.get("ending") else base.file_size(o.video_path)
+        when, note = _allowed(base.check_when(o.when), late=bool(p.get("remote_id")))
         if p and p.get("size") != size:
             p.restart()
         for _ in range(3):
             if not p.get("remote_id"):
+                size = base.file_size(o.video_path)
                 # An id nobody finishes stays invisible, so losing this answer costs nothing.
                 r = self._start(page)
                 p.put(remote_id=str(r.data["video_id"]), page=page["page_id"], size=size)
             if self._upload(p, page, o.video_path):
-                result = self._finish(o, p, page, when)
+                if when:  # the upload may have used up the margin, or all of the time
+                    when, note = _allowed(base.still_ahead(o.when), late=True)
+                result = self._finish(o, p, page, when, asked)
+                asked = False
                 if result:
                     if note and result.state in ("scheduled", "processing"):
                         result.detail = note
@@ -216,7 +229,7 @@ class Facebook(Publisher):
         # Facebook's own spelling, plus the right one in case they fix it.
         return int(phase.get("bytes_transfered") or phase.get("bytes_transferred") or 0)
 
-    def _finish(self, o: Outgoing, p: Progress, page: dict, when: datetime | None) -> Result | None:
+    def _finish(self, o: Outgoing, p: Progress, page: dict, when: datetime | None, asked: bool) -> Result | None:
         """The one step that posts. None: Facebook dropped this id, start over."""
         text = (o.caption or o.title)[:5000]
         body = {
@@ -226,11 +239,14 @@ class Facebook(Publisher):
             **({"description": text} if text else {}), **({"title": o.title[:255]} if o.title else {}),
             **({"is_ai_generated": True} if o.options.get("ai") else {}),
         }
-        maybe = bool(p.get("ending"))  # an earlier try got no answer
-        p.put(ending=True, when=base.stamp(when) if when else None)
+        maybe = asked or bool(p.get("ending"))  # an earlier try got no answer
+        p.put(ending=True, when=base.stamp(when) if when else None, finished=base.stamp(base.now()))
+        began = base.now()
         for n in range(4):
             if n:
                 base.sleep(2 ** (n + 1))
+                if base.now() - began > base.SLEPT:
+                    raise base.offline(WHO, maybe_sent=True)
             try:
                 r = base.call("POST", f"{GRAPH}/{page['page_id']}/video_reels", json=body)
             except Lost as e:
@@ -256,8 +272,10 @@ class Facebook(Publisher):
         p.put(ending=False)
         raise base.offline(WHO)
 
-    def _settled(self, p: Progress, page: dict) -> Result | None:
-        """After a "finish" whose answer is missing: did it get through? None = no, and it is safe to go on."""
+    def _settled(self, p: Progress, page: dict, o: Outgoing | None = None) -> Result | None:
+        """After a "finish" whose answer is missing: did it get through? None = nothing shows that it did. That is no
+        proof, but asking again for the same video can't make a second post. o: at the start of a new run, when
+        Facebook has had some time to show it."""
         try:
             s = self._look(p["remote_id"], page)
         except PublishError as e:
@@ -265,10 +283,17 @@ class Facebook(Publisher):
             raise
         result = self._read(p["remote_id"], s, _asked(p))
         phase = s.get("publishing_phase") or {}
-        if result.state in ("posted", "scheduled") or phase.get("status") in ("in_progress", "complete", "completed"):
+        overdue = result.state == "processing" and phase.get("publish_status") == "scheduled"
+        if overdue or result.state in ("posted", "scheduled") or phase.get("status") == "in_progress" or _done(phase):
             return result
+        if o and o.cancelled:
+            return result  # not to be asked again: whatever it is, the app takes it away
         if result.state == "failed":
             p.restart()
+        elif o:
+            waiting = s.get("video_status") in ("uploading", "upload_complete")  # Facebook's words for "not finished"
+            if _age(p.get("finished")) > (timedelta(minutes=1) if waiting else SHOWS):
+                p.put(ending=False)  # nothing came of it
         return None
 
     def _wait(self, p: Progress, page: dict) -> Result:
@@ -360,6 +385,11 @@ def _allowed(when: datetime | None, late: bool) -> tuple[datetime | None, str]:
     return when, f"The upload took a while, so Facebook posts it at {when.astimezone():%H:%M} instead."
 
 
+def _age(at: str | None) -> timedelta:
+    at = base.parse(at)
+    return base.now() - at if at else timedelta(days=999)
+
+
 def _done(phase: dict) -> bool:
     return phase.get("status") in ("complete", "completed")  # their pages use both
 
@@ -411,7 +441,7 @@ def _refusal(r: Reply) -> PublishError:
         return PublishError("Facebook has blocked posting on your Page for now. Open the Page to see why.",
                             code="blocked")
     if code == 506:
-        return PublishError("Facebook says you just posted exactly this. Change the text and try again.",
+        return PublishError("Facebook says you just posted exactly this. Change the text and approve it again.",
                             code="duplicate")
     if code in (1, 2) or r.status >= 500 or r.ok:
         return base.busy(WHO, retry_after=r.wait())

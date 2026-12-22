@@ -5,6 +5,7 @@ The rule behind every step: a lost connection means either "it never left" (safe
 """
 
 import functools
+import json
 import logging
 import re
 import time
@@ -22,6 +23,9 @@ TIMEOUT = httpx.Timeout(60, connect=15)
 # A slow home line can take long over one block; the platform can take long to answer after the last.
 UPLOAD_TIMEOUT = httpx.Timeout(300, connect=15, write=120)
 BLOCK = 1 << 20
+# The tries of the last step together take less. More means that the Mac was asleep in between: then the key of the first
+# try may be forgotten over there, or the time may have gone by. So start again with a look.
+SLEPT = timedelta(minutes=20)
 
 sleep = time.sleep  # tests replace this
 
@@ -65,8 +69,11 @@ class Outgoing:
     when: datetime | None = None  # with a time zone, or None for now
     idem_key: str = ""
     options: dict = field(default_factory=dict)
+    cancelled: bool = False  # taken back, but it may be out: say what became of it, send nothing
     resume: dict = field(default_factory=dict, repr=False)  # may hold upload addresses
     save: Callable[[dict], None] = field(default=lambda state: None, repr=False)
+    # Ends it, if that is wanted. For a moment when nothing is out although the notes say there may be.
+    stop_here: Callable[[], None] = field(default=lambda: None, repr=False)
 
 
 @dataclass
@@ -84,6 +91,7 @@ FLAGS = {
     "attention": False,  # it waits for the person; detail says what to do
     "cancelled": False,  # someone took it back on the platform's side
     "gone": False,  # the platform no longer has it
+    "broken": False,  # the upload itself went wrong over there, so sending it again needs a new one
 }
 
 
@@ -92,11 +100,18 @@ class Publisher:
     platform = ""
 
     def check(self) -> dict:
-        """{"ok", "name", "detail", "passing"}. Never raises. passing: it failed, but only for now."""
+        """{"ok", "name", "detail", "passing"}. Never raises. passing: it failed, but only for now.
+
+        Zernio adds "account", the id behind the name. send() wants it back in o.options["account"].
+        """
         raise NotImplementedError
 
     def send(self, o: Outgoing) -> Result:
-        """Makes the post happen, from wherever o.resume says it got to."""
+        """Makes the post happen, from wherever o.resume says it got to.
+
+        The notes say "may be out" from just before the step that posts. A sender that looked and found nothing takes
+        that back, because the app only stops (cancelled, or hours too late) where the notes say nothing is out.
+        """
         raise NotImplementedError
 
     def status(self, remote_id: str, extra: dict | None = None) -> Result:
@@ -192,7 +207,8 @@ def call(method: str, url: str, *, timeout: httpx.Timeout = TIMEOUT, **kw) -> Re
     if sent is not None:
         raise Lost(sent)
     try:
-        data = r.json()
+        # Half an emoji, from a text the platform cut off, can be neither saved nor shown: it becomes a "?".
+        data = json.loads(json.dumps(r.json(), ensure_ascii=False).encode("utf-8", "replace"))
     except ValueError:
         data = {}
     return Reply(r.status_code, r.headers, data if isinstance(data, dict) else {"data": data})
@@ -276,6 +292,11 @@ def check_when(when: datetime | None) -> datetime | None:
                            "Pick a new time, or post it now.", code="past")
     # A minute or two is only the time it took to get here.
     return None if late > timedelta(seconds=-60) else when
+
+
+def still_ahead(when: datetime | None) -> datetime | None:
+    """For after an upload: the time, or None (= now) if it went by meanwhile."""
+    return when if when and when - now() > timedelta(minutes=1) else None
 
 
 def stamp(when: datetime) -> str:

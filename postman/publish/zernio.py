@@ -23,6 +23,8 @@ UPLOAD_LIFE = timedelta(days=5)
 UPLOAD_URL_LIFE = timedelta(minutes=50)
 # The free plan allows 60 (weighted) calls a minute, so a batch runs into the limit in normal use.
 LONGEST_WAIT = 75
+# A post that was asked for just now may not be in Zernio's list yet.
+STILL_COMING = timedelta(minutes=1)
 
 
 def check_key(key: str) -> tuple[bool, str]:
@@ -70,24 +72,38 @@ class Zernio(Publisher):
         return found
 
     def _pick(self) -> dict | None:
-        """The account to post to: the one named in settings["zernio_accounts"], else a working one."""
+        """The account to post to: the one named in settings["zernio_accounts"], even while it is signed out, because
+        that is the name on the screen. Else a working one."""
         picked = (self.settings.get("zernio_accounts") or {}).get(self.platform)
         mine = sorted(self._accounts(self.platform), key=lambda a: (a["id"] != picked, bool(_account_problem(a))))
         return mine[0] if mine else None
 
-    def _account(self) -> dict:
-        account = self._pick()
+    def _account(self, wanted: str | None = None) -> dict:
+        """wanted: the account a post was approved for. It never goes to another one."""
+        if wanted:
+            account = next((a for a in self._accounts(self.platform) if a["id"] == wanted), None)
+            if not account:  # signing in again would not bring it back, so this does not ask for that
+                raise PublishError(f"This was approved for another {self.name} account. Press Leave it, then approve "
+                                   "the video again.", code="other_account")
+        else:
+            account = self._pick()
         if not account:
             raise PublishError(f"{self.name} is not connected yet. Click Connect next to {self.name}.",
                                reconnect=True, code="not_connected")
         problem = _account_problem(account)
         if problem:
-            raise PublishError(problem.format(name=self.name), reconnect="Connect again" in problem, code="account")
+            text = problem.format(name=self.name)
+            other = None if wanted else next((a for a in self._accounts(self.platform) if not _account_problem(a)), None)
+            if other:  # signed in with that one on purpose, or by accident?
+                text += f" To use {_account_name(other)} instead of {_account_name(account)}, press Disconnect."
+            raise PublishError(text, reconnect="Connect again" in problem, code="account")
         return account
 
     def check(self) -> dict:
         try:
-            return {"ok": True, "name": _account_name(self._account()), "detail": "Connected through Zernio"}
+            account = self._account()
+            return {"ok": True, "name": _account_name(account), "detail": "Connected through Zernio",
+                    "account": account["id"]}
         except PublishError as e:
             return base.not_ok(e)
 
@@ -154,28 +170,36 @@ class Zernio(Publisher):
             result = self._again(o, p)
             if result:
                 return result
+        asked = False
         if p.get("posting"):
             # The last run stopped right around the create call. Look before doing anything else.
             found = self._find(p)
             if found:
                 return self._keep(p, found)
+            began = base.parse(p["posting"])
+            if o.cancelled and began and base.now() - began < STILL_COMING:
+                raise base.unsure(WHO)
+            asked = True
+            p.put(posting=False)  # looked, and nothing is there
         if self.platform == "tiktok":
             _check_tiktok(_tiktok(o))
         when = base.check_when(o.when)
         base.file_size(o.video_path)
         if not p.get("external_id"):
             p.put(external_id=o.idem_key)
-        account = self._account()
+        account = self._account(o.options.get("account"))
         options, note = self._options(o, account["id"], when)
+        url = self._upload(p, o.video_path)
+        when = base.still_ahead(when)
         body = {
             "content": o.caption or o.title,
-            "mediaItems": [{"type": "video", "url": self._upload(p, o.video_path)}],
+            "mediaItems": [{"type": "video", "url": url}],
             "platforms": [{"platform": self.platform, "accountId": account["id"],
                            **({"platformOptions": options} if options else {})}],
             "externalId": p["external_id"],
             **({"scheduledFor": base.stamp(when)} if when else {"publishNow": True}),
         }
-        result = self._create(p, body)
+        result = self._create(p, body, asked)
         if note and not result.detail:
             result.detail = note
         return result
@@ -263,18 +287,20 @@ class Zernio(Publisher):
             base.sleep(2**n)  # 404 = storage has not noticed the file yet
         return False
 
-    def _create(self, p: Progress, body: dict) -> Result:
+    def _create(self, p: Progress, body: dict, asked: bool = False) -> Result:
         """The one step that posts. Every way out either knows what happened or says it does not."""
         if not p.get("key") or p.get("body") != body:
             p.put(key=str(uuid.uuid4()), body=body)
-        maybe = p.get("posting", False)  # an earlier try got no answer
-        if not maybe:
-            p.put(posting=True)
+        maybe = asked or p.get("posting", False)  # an earlier try got no answer
+        if not p.get("posting"):
+            p.put(posting=base.stamp(base.now()))
         # No saving between tries: a save is where the app may stop us, and by then one may have got through.
-        why = base.offline(WHO)
+        why, began = base.offline(WHO), base.now()
         for n in range(5):
             if n:
                 base.sleep(min(2**n, 15))
+                if base.now() - began > base.SLEPT:
+                    raise base.offline(WHO, maybe_sent=True)
             try:
                 r = _call("POST", "/posts", json=body, headers={"Idempotency-Key": p["key"]})
             except Lost as e:
@@ -308,7 +334,8 @@ class Zernio(Publisher):
             if code == "duplicate_content":
                 raise PublishError(
                     f"This same video and text already went to {self.name} in the last 24 hours, so it was not "
-                    f"sent again. Look at your {self.name} first. If it isn't there, change the text and try again.",
+                    f"sent again. Look at your {self.name} first. If it isn't there, change the text and approve it "
+                    "again.",
                     code="duplicate")
             raise _refusal(r, self.name)
         if maybe:
@@ -346,33 +373,49 @@ class Zernio(Publisher):
 
     def _again(self, o: Outgoing, p: Progress) -> Result | None:
         """send() for a post Zernio already has: report it, or push a failed one again. None = start over."""
-        r = _api("GET", f"/posts/{p['remote_id']}", errors=(404,))
+        try:
+            r = _api("GET", f"/posts/{p['remote_id']}", errors=(404,))
+            if not r.ok:
+                self._really_gone(p.get("account"))
+        except PublishError as e:
+            e.maybe_sent = True
+            raise
         result = self._read(r.data, p.get("upload")) if r.ok else None
-        if result is None:
-            self._really_gone(p.get("account"), maybe_sent=True)
         if result is None or result.extra.get("cancelled"):
             # Taken back before it went out, or the person looked and says it is not there.
             p.restart(external_id=str(uuid.uuid4()), upload=p.get("upload"))
             return None
-        if result.state != "failed":
+        if result.state != "failed" or o.cancelled:
             return result
-        # Zernio's own retry is the safe one: it skips anything that did get out.
+        post_id = p["remote_id"]
         if _age(p.get("upload") or {}) > timedelta(days=1):
-            self._swap_media(p, p["remote_id"], o.video_path)
+            self._swap_media(p, post_id, o.video_path)
+        o.stop_here()  # our notes say it is there, but it failed, so nothing is out
+        # Zernio's own retry is the safe one: it skips anything that did get out.
         try:
-            r = _call("POST", f"/posts/{p['remote_id']}/retries", json={})
+            r = _call("POST", f"/posts/{post_id}/retries", json={})
         except Lost:
             r = None  # the status below tells whether it got there
-        if r and not r.ok:
+        if r and 400 <= r.status < 500:
             raise _refusal(r, self.name)
-        base.sleep(2)
-        return self.status(p["remote_id"], {"upload": p.get("upload")})
+        # It says yes at once and does the work a little later. Until then "failed" is the old answer.
+        for _ in range(6):
+            base.sleep(5)
+            try:
+                result = self.status(post_id, {"upload": p.get("upload")})
+            except PublishError as e:
+                e.maybe_sent = True
+                raise
+            if result.state != "failed":
+                return result
+        result.state, result.detail = "processing", ""  # the app keeps looking, and says so if it stays failed
+        return result
 
-    def _really_gone(self, account_id: str | None, maybe_sent: bool = False) -> None:
+    def _really_gone(self, account_id: str | None) -> None:
         """Zernio does not know a post. Deleted, or only out of sight because the key was changed?"""
         if account_id and account_id not in {a["id"] for a in self._accounts(self.platform)}:
             raise PublishError(f"This post was made with another Zernio connection. Look on zernio.com or on "
-                               f"{self.name} to see where it is.", maybe_sent=maybe_sent, code="other_account")
+                               f"{self.name} to see where it is.", code="other_account")
 
     def refresh_media(self, remote_id: str, extra: dict | None, video_path: str) -> Result:
         """Gives a waiting post a fresh copy of its video. The post and its time stay as they are."""
