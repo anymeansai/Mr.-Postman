@@ -23,7 +23,9 @@ open "/Applications/Mr Postman.app"; up && echo "app opened again" && quit_app |
 # The very first open of a copy that came from the internet: "could not verify" is right (Open Anyway helps), "damaged" would be a dead end.
 xattr -r -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "/Applications/Mr Postman.app"
 echo "first open: $(spctl --status 2>&1); $(spctl -a -vv "/Applications/Mr Postman.app" 2>&1 | tr '\n' ' ')"
-open "/Applications/Mr Postman.app" 2>&1 | sed 's/^/first open: /'; sleep 8; screencapture -x /tmp/first.png
+open "/Applications/Mr Postman.app" >/dev/null 2>&1 & asking=$!  # comes back only when somebody has answered
+sleep 12; screencapture -x /tmp/first.png
 sips -Z 1000 -s format jpeg -s formatOptions 50 /tmp/first.png --out /tmp/first.jpg >/dev/null && { echo "PICTURE-START first open"; base64 -b 400 -i /tmp/first.jpg; echo "PICTURE-END"; }
 pgrep -f "Mr Postman.app" >/dev/null && echo "first open: it runs" || echo "first open: it waits for the person"
+kill $asking 2>/dev/null
 exit $looked
