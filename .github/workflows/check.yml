@@ -19,7 +19,7 @@ jobs:
       - name: Get a browser for the tests of the screen
         run: |
           npm install --silent --prefix "$RUNNER_TEMP/browser" playwright@1.63.0
-          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.browser }}
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium ${{ matrix.browser }}
           echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
           echo "MRPOSTMAN_BROWSER=${{ matrix.browser }}" >> "$GITHUB_ENV"
       - run: uv run --frozen pytest -q -rs

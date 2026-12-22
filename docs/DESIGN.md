@@ -50,7 +50,7 @@ Ground rules
 
 Cut rules: frame = round(beat_time * 30) from ABSOLUTE beat times, so there is never drift and every cut is within half a frame of the beat.
 Before the drop 1 cut per bar (2 bars allowed when quiet). In the 4 bars after a drop: every 2 beats, with 1-beat bursts in the last bar of a phrase and on the drop bar. Loud parts away from a drop: every 2 or 4 beats.
-Lengths: 8, 12 or 16 bars. Every video must stay under 58 s. A batch mixes lengths, windows, hook styles, cover layouts and grades so no two neighbours look alike (YouTube and Meta punish near-identical videos). Never reuse the same clip moment twice in one batch until every moment is used once. Avoid the same clip twice in a row inside one video.
+Lengths: 8, 12 or 16 bars. Every video must stay under 58 s. A batch mixes lengths, windows, hook styles, cover layouts and grades so no two neighbours look alike (YouTube and Meta punish near-identical videos). Never reuse the same clip moment twice in one batch until every moment is used once. Avoid the same clip twice in a row inside one video, and never have it on both sides of the drop when there is another.
 
 VideoPlan (plain JSON, saved in the db, all a render needs):
     { "song_path", "cover_path"|null, "fps":30, "width":1080, "height":1920,

@@ -274,13 +274,14 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
 """
 
 
-def in_browser(script: str, base: str) -> str:
-    engine = os.environ.get("MRPOSTMAN_BROWSER")
-    look = f"require('fs').accessSync(require('playwright')['{engine or 'chromium'}'].executablePath())"
+def in_browser(script: str, base: str, engine: str | None = None) -> str:
+    asked = os.environ.get("MRPOSTMAN_BROWSER")
+    engine = engine or asked or "chromium"
+    look = f"require('fs').accessSync(require('playwright')['{engine}'].executablePath())"
     if not shutil.which("node") or subprocess.run(["node", "-e", look], capture_output=True, timeout=30).returncode:
-        assert not engine, f"{engine} is not here"
+        assert not asked, f"{engine} is not here"
         pytest.skip("needs Node with Playwright")
-    done = subprocess.run(["node", "-e", script, "x", base, engine or "chromium"], capture_output=True, text=True, timeout=90)
+    done = subprocess.run(["node", "-e", script, "x", base, engine], capture_output=True, text=True, timeout=90)
     assert done.returncode == 0, done.stderr
     return done.stdout
 
@@ -386,8 +387,8 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
 """
 
 
-def tell(pretend, steps):
-    in_browser(STORY.replace("STEPS", steps), pretend)
+def tell(pretend, steps, engine=None):
+    in_browser(STORY.replace("STEPS", steps), pretend, engine)
 
 
 def test_the_tick_belongs_to_what_is_on_the_page(pretend):
@@ -490,10 +491,12 @@ def test_a_few_waiting_posts_do_not_push_the_month_away(pretend):
 def test_a_day_typed_on_the_keyboard_stays_that_day(pretend):
     tell(pretend, r"""
   await at('review'); await next(); const year = new Date().getFullYear() + 1, P_date = () => page.evaluate(() => P.date);
-  const type = async keys => { await page.focus('#p-date'); await page.keyboard.type(keys, { delay: 60 }); };
-  await type('0115' + year); assert.equal(await page.inputValue('#p-date'), `${year}-01-15`); assert.equal(await P_date(), `${year}-01-15`);
+  const type = async (...parts) => { // Apple's box waits for the arrow key between month, day and year, Chrome's goes on by itself
+    await page.focus('#p-date'); for (const [i, part] of parts.entries()) { if (i && chosen.name() === 'webkit') await page.keyboard.press('ArrowRight'); await page.keyboard.type(part, { delay: 60 }); }
+  };
+  await type('01', '15', String(year)); assert.equal(await page.inputValue('#p-date'), `${year}-01-15`); assert.equal(await P_date(), `${year}-01-15`);
   assert.match(await page.innerText('#p-facts'), /Jan 15/);
-  await page.locator('#p-date').blur(); await type('1228'); assert.equal(await page.inputValue('#p-date'), `${year}-12-28`); assert.equal(await P_date(), `${year}-12-28`);
+  await page.locator('#p-date').blur(); await type('12', '28'); assert.equal(await page.inputValue('#p-date'), `${year}-12-28`); assert.equal(await P_date(), `${year}-12-28`);
   assert.equal(await page.getAttribute('#p-date', 'min'), key(0));
 """)
 
@@ -618,4 +621,4 @@ def test_the_times_follow_the_mac_to_another_time_zone(pretend):
   assert.equal(await page.innerText('#p-title'), '1 video'); assert(await page.isChecked('#p-seen')); assert.equal(await page.inputValue('#tt-privacy'), 'SELF_ONLY');
   await page.evaluate(() => { go('calendar'); }); await page.waitForFunction(() => !window.same && S, null, { timeout: 4000 }); await page.waitForTimeout(200); await shows('#panel', 'America/New_York');
   await page.evaluate(() => { window.same = true; return refresh(); }); await page.waitForTimeout(300); assert(await page.evaluate(() => window.same), 'reloads for ever');
-""")
+""", engine="chromium")  # only this one can be told that it is somewhere else now

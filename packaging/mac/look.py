@@ -15,7 +15,7 @@ import Quartz
 import webview
 
 URL = "http://127.0.0.1:8174/"
-DIGITS, ESCAPE = dict(zip("1234567890", (18, 19, 20, 21, 23, 22, 26, 28, 25, 29))), 53
+DIGITS, ESCAPE, RIGHT = dict(zip("1234567890", (18, 19, 20, 21, 23, 22, 26, 28, 25, 29))), 53, 124
 wrong = []
 
 
@@ -85,7 +85,7 @@ def walk():
     click("#p-date", from_left=18)
     time.sleep(1)
     picture("day")
-    press(*(DIGITS[d] for d in f"0115{year}"))
+    press(*(RIGHT if key == ">" else DIGITS[key] for key in f"01>15>{year}"))  # Apple's box waits for the arrow key
     time.sleep(1.5)  # the page asks for news in the meantime, which must not undo what was typed
     day = js("return [document.querySelector('#p-date').value, P.date, document.querySelector('#p-facts').innerText]")
     check("a day typed on the keyboard stays that day", day[:2] == [f"{year}-01-15"] * 2 and "Jan 15" in day[2], day)

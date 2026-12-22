@@ -59,10 +59,17 @@ def check(plan, a, lengths):
         assert plan["drop_frame"] in cuts
         t = plan["start"] + plan["drop_frame"] / FPS
         assert min(abs(t - d) for d in a["drops"]) <= .5 / FPS + 1e-5
+        assert len(lengths) == 1 or not over_the_drop(plan), "the picture has to change on the drop"
     assert plan["cover"]["from_frame"] in cuts
     assert plan["hook"]["style"] in planner.STYLES and plan["hook"]["pos"] in ("top", "center")
     assert plan["cover"]["layout"] in {"none", *planner.COVERS} and plan["grade"] in planner.GRADES
     assert plan["flash"] in (True, False) and not (plan["flash"] and not plan["drop_frame"])   # never on the first frame
+
+
+def over_the_drop(plan):
+    """The number of the shot on the drop when it shows the same clip as the shot before it."""
+    i, ids = cut_frames(plan).index(plan["drop_frame"]) if plan["drop_frame"] else 0, [s["clip_id"] for s in plan["segments"]]
+    return i if i and ids[i] == ids[i - 1] else 0
 
 
 def cut_frames(plan):
@@ -180,6 +187,15 @@ def test_no_video_opens_white():
     assert sum(p["flash"] for p in plans) > 40                                    # later drops still flash
 
 
+@pytest.mark.parametrize("lengths", [[4, 4], [30, 3], [4, 4, 4], [5, 4, 6, 4], [2, 40, 2]])
+def test_a_few_clips_still_change_on_the_drop(lengths):
+    for seed in range(40):
+        plans = batch(song(), lengths, 6, seed)
+        assert sum(bool(p["drop_frame"]) for p in plans) >= 3
+        for p in plans:
+            check(p, song(), lengths)
+
+
 def test_footage_is_not_reused_before_it_runs_out():
     lengths = [12, 8, 15, 30, 7, 22, 9, 14, 6, 11]
     for count, seed in ((6, 1), (28, 2)):
@@ -187,11 +203,15 @@ def test_footage_is_not_reused_before_it_runs_out():
         plans = batch(song(), lengths, count, seed)
         in_a_row = sum(s["clip_id"] == t["clip_id"] for p in plans for s, t in zip(p["segments"], p["segments"][1:]))
         # The first shots of all videos are handed out before anything else.
-        for shots in [[p["segments"][0] for p in plans]] + [p["segments"][1:] for p in plans]:
-            for s in shots:
+        for shots in [[(p, 0) for p in plans]] + [[(p, k) for k in range(1, len(p["segments"]))] for p in plans]:
+            for p, k in shots:
+                s, before = p["segments"][k], p["segments"][k - 1]["clip_id"]
+                on_drop = k and cut_frames(p)[k] == p["drop_frame"]  # there the clip before it does not count
                 i, a, n = int(s["clip_id"][1:]), round(s["src_start"] * FPS), s["frames"]
                 if used[i][a:a + n].any():               # seen before: then nothing fresh this long was left anywhere
-                    for u, sec in zip(used.values(), lengths):
+                    for c, (u, sec) in enumerate(zip(used.values(), lengths)):
+                        if on_drop and before == f"c{c}":
+                            continue
                         free = "".join("0" if x else "1" for x in u[:int((sec - planner.TAIL) * FPS)])
                         assert max(map(len, free.split("0"))) < n
                 used[i][a:a + n] += 1

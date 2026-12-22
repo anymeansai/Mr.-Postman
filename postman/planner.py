@@ -181,8 +181,9 @@ class _Footage:
             return self.rng.randint(a + self.longest, z - n - self.longest)
         return self.rng.choice([a, a + room])
 
-    def take(self, n, previous, seen):
-        """The clip and moment for a shot of n frames. `seen` counts the clips already in this video."""
+    def take(self, n, previous, seen, drop=False):
+        """The clip and moment for a shot of n frames. `seen` counts the clips already in this video.
+        On the drop another clip always wins, even over fresh footage: that cut is the one everybody waits for."""
         progress = self.taken / self.goal
         avoid = previous or self.last_opener             # the shot before, or how the video before this one opened
 
@@ -195,7 +196,7 @@ class _Footage:
                 tired += .3 * c["opened"]
             # Fresh footage always wins. Once there is none, better a third showing than the same clip twice in a row.
             uses = self._fit(c, n)[0]
-            return uses and uses + 1.5 * (c is avoid), (c is avoid) + 2 * early, tired
+            return drop and c is avoid, uses and uses + 1.5 * (c is avoid), (c is avoid) + 2 * early, tired
         c = min(self.clips, key=cost)
         again, runs = self._fit(c, n)
         size = len(c["used"])
@@ -340,7 +341,7 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
 def _segments(shots, drop_frame, footage, opener, seen, rng):
     out = []
     for shot in shots:
-        last, start, again = footage.take(shot["frames"], last, seen) if out else opener
+        last, start, again = footage.take(shot["frames"], last, seen, shot["at_frame"] == drop_frame) if out else opener
         # Zoom in on the hits, stay calm before them, and make footage seen before look different.
         hit = drop_frame is not None and shot["at_frame"] >= drop_frame and shot["beats"] == 1
         zoom = (rng.choice([1.0, 1.08, 1.15]) if hit else rng.choice([1.0, 1.0, 1.04, 1.08])) + (.06 if again else 0)
