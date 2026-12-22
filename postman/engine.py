@@ -1352,6 +1352,7 @@ class Engine:
     # ------------------------------------------------------------ keeping an eye on things
 
     _next_posts = _next_connections = _next_far = 0.0
+    _posts_by: datetime | None = None
 
     def _tend(self) -> bool:
         clock, wanted = time.monotonic(), self._refresh_wanted.is_set()
@@ -1365,8 +1366,10 @@ class Engine:
         if wanted or clock >= self._next_connections:
             self._next_connections = clock + 1800
             self.check_connections()
-        if wanted or clock >= self._next_posts:
-            self._next_posts = clock + 180
+        # Also by the clock on the wall: the other one stands still while the Mac sleeps, and what Zernio held meanwhile has
+        # to be looked at before somebody signs in.
+        if wanted or clock >= self._next_posts or self.now() >= self._posts_by:
+            self._next_posts, self._posts_by = clock + 180, self.now() + 3 * MINUTE
             everything = wanted or clock >= self._next_far
             if everything:  # posts whose time is still far away only need a look now and then
                 self._next_far = clock + 6 * 3600
@@ -1404,11 +1407,13 @@ class Engine:
         self._wake["look"].set()
         return {"ok": True, "done": self._refresh_done.wait(10)}
 
-    def _check_posts(self, everything: bool) -> None:
+    def _check_posts(self, everything: bool, signing_in: str | None = None) -> None:
+        """signing_in: only what Zernio has for this platform, and when it does not answer, that is an error."""
         soon = self.now() + 2 * MINUTE
         posts = [p for p in self.store.rows("posts", "status IN ('processing', 'scheduled')", order="at, seq")
                  if p["remote_id"] and (everything or p["status"] == "processing" or not p["at"]
-                                        or parse_iso(p["at"]) <= soon or p["id"] in self._maybe_moved)]
+                                        or parse_iso(p["at"]) <= soon or p["id"] in self._maybe_moved)
+                 and (not signing_in or (p["platform"], p["route"]) == (signing_in, "zernio"))]
         for i, post in enumerate(posts):
             if i >= 20 and self._stop.wait(1.1):  # Zernio takes 60 questions a minute
                 return
@@ -1416,6 +1421,8 @@ class Engine:
                 result = self._publisher(post["platform"], post["route"]).status(post["remote_id"], post["extra"] or {})
             except part("publish").PublishError as problem:
                 log.info("could not check a post: %s", scrub(problem))
+                if signing_in and problem.retryable:
+                    raise
                 if _elsewhere(problem):
                     self._out_of_sight(post, plain(problem, ""))
                 elif getattr(problem, "code", "") in ("not_connected", "no_client") and self._its_time_is_over(post):
@@ -1433,20 +1440,21 @@ class Engine:
             again = post["options"].get("again") == post["at"]  # then over there it still has its old time
             meant = due if again or not there else there  # it may have been moved, see below
             if status == "scheduled" and extra.get("attention") and meant and self.now() - meant > LATE:
-                self._take_back_held(post, extra)
+                self._take_back_held(post, extra, bool(signing_in))
                 continue
             if status in ("scheduled", "posted") and due and there and abs(there - due) > MINUTE and not again:
                 new["at"] = iso(there)  # it was moved, and the answer never got here
             if status == "failed" and extra.get("gone") and post["route"] == "zernio" and not (due and due > self.now()):
                 status = "unsure"  # gone from Zernio says nothing about the app itself, and its time has come
             same = {"status": post["status"], "remote_id": post["remote_id"]}  # not moved to a new post meanwhile
-            if status != post["status"]:
-                if self.store.swap("posts", post["id"], same, status=status, **new):
-                    self.store.event(status, post["id"], f"{NAMES[post['platform']]}. {new['detail'] or ''}".strip())
-            elif any(new[k] != post[k] for k in new):
-                self.store.swap("posts", post["id"], same, **new)
+            with self._post_lock:  # gone because it is being taken back right now? Then that is written down first
+                if status != post["status"]:
+                    if self.store.swap("posts", post["id"], same, status=status, **new):
+                        self.store.event(status, post["id"], f"{NAMES[post['platform']]}. {new['detail'] or ''}".strip())
+                elif any(new[k] != post[k] for k in new):
+                    self.store.swap("posts", post["id"], same, **new)
 
-    def _take_back_held(self, post: dict, extra: dict) -> None:
+    def _take_back_held(self, post: dict, extra: dict, signing_in: bool) -> None:
         """Zernio holds the posts of a signed-out account and sends them all the moment somebody signs in again. Days
         late and all at once is not what was approved, so whatever is too late is taken back."""
         with self._post_lock:
@@ -1457,6 +1465,8 @@ class Engine:
                 self._publisher(post["platform"], post["route"]).cancel(post["remote_id"], extra)
             except part("publish").PublishError as problem:
                 log.info("could not take a held post back: %s", scrub(problem))
+                if signing_in and problem.retryable:
+                    raise
                 return  # it is looked at again in a few minutes
             self._set_post(post, "failed", detail=HELD_TOO_LONG, resume={}, idem_key=_next_key(post), remote_id=None,
                            extra={})
@@ -1483,16 +1493,18 @@ class Engine:
                 out.append((until, post))
         return sorted(out, key=lambda pair: pair[0])
 
+    def _to_renew(self) -> list[dict]:
+        """The ones whose video has to be uploaded again now. Not for a signed-out account: Zernio would refuse it."""
+        now = self.now()
+        return [post for until, post in self._fading()
+                if until - now <= MEDIA_LIFE - RENEW_AFTER and self._no_renew.get(post["id"], now) <= now
+                and not self._signed_out(post) and _has_file(self.store.get("videos", post["video_id"]))]
+
     def _renew_media(self) -> None:
-        for until, post in self._fading():
-            if until - self.now() > MEDIA_LIFE - RENEW_AFTER:
-                return
-            if self._no_renew.get(post["id"], self.now()) > self.now():
-                continue
-            video = self.store.get("videos", post["video_id"])
-            if self._stop.is_set() or not _has_file(video) or self._signed_out(post):  # Zernio would refuse it afterwards
-                continue
-            publisher = self._publisher(post["platform"], post["route"])
+        began = self.now()
+        while (waiting := self._to_renew()) and not self._stop.is_set():
+            post = waiting[0]
+            publisher, video = self._publisher(post["platform"], post["route"]), self.store.get("videos", post["video_id"])
             try:
                 with self.awake:
                     result = publisher.refresh_media(post["remote_id"], post["extra"], video["path"])
@@ -1507,8 +1519,9 @@ class Engine:
                                 uploaded=iso(self.now()), remote_id=result.remote_id or post["remote_id"],
                                 extra={**post["extra"], **(result.extra or {})})
             # A month of videos takes a while. Somebody who signs in or presses Check again meanwhile does not wait for it.
+            # And the posts that are due are looked at in between, above all when the Mac slept halfway.
             self._look_for_logins(time.monotonic())
-            if self._refresh_wanted.is_set():
+            if self._refresh_wanted.is_set() or self.now() - began > 3 * MINUTE:
                 return
 
     # ------------------------------------------------------------ keys and connections
@@ -1585,6 +1598,8 @@ class Engine:
             raise Refused("I do not know that platform.", 404)
         if not self._read_key("zernio"):
             raise Refused(self._missing("Paste your Zernio key first. The place for it is under Connections."))
+        # The sign-in makes Zernio send all it holds at once, so what is too late by now is taken back first.
+        self._ask(self._check_posts, False, platform)
         url = self._ask(self._publisher(platform, "zernio").connect_url, platform)
         if not url:  # Zernio could connect it without asking the person anything
             self.check_connections((platform,))
@@ -1657,9 +1672,10 @@ class Engine:
         if platform == "tiktok" and now["ok"]:
             now["privacy_options"] = self._privacy_options() or before.get("privacy_options")
         self._connections[platform] = now
-        if now["ok"] and not before.get("ok"):  # what waited for this goes on right away
+        if now["ok"] and not before.get("ok"):  # what waited for this goes on right away, and no longer says "Connect again"
             for post in self.store.rows("posts", "status = 'approved' AND platform = ?", (platform,)):
-                self.store.swap("posts", post["id"], {"status": "approved"}, next_try=None)
+                self.store.swap("posts", post["id"], {"status": "approved"}, next_try=None,
+                                **({} if post["cancel"] else {"detail": None}))
             self._wake["send"].set()
 
     def _privacy_options(self) -> list[str] | None:
@@ -1708,10 +1724,10 @@ class Engine:
         return {"ok": True}
 
     def uploading(self) -> int:
-        """Posts this Mac still has to hand over, or to take back. Staying open does not help one that waits for a
-        sign-in."""
-        return sum(p["status"] == "sending" or p["cancel"] or not self._signed_out(p)
-                   for p in self.store.rows("posts", "status IN ('sending', 'approved')"))
+        """Posts this Mac still has to hand over or to take back, or whose video it has to upload again. Staying open does
+        not help one that waits for a sign-in."""
+        return len(self._to_renew()) + sum(p["status"] == "sending" or p["cancel"] or not self._signed_out(p)
+                                           for p in self.store.rows("posts", "status IN ('sending', 'approved')"))
 
     def quit(self, force: bool) -> dict:
         n = self.uploading()
@@ -1771,7 +1787,7 @@ class Engine:
             "posts": [self.post_view(p, by_id.get(p["video_id"])) for p in posts],
             "jobs": {"rendering": next((v["id"] for v in here if v["status"] == "rendering"), None),
                      "queued": sum(v["status"] == "queued" for v in here),
-                     "sending": self.uploading(),
+                     "sending": self.uploading(), "renewing": len(self._to_renew()),
                      "message": self._message or ("Looking at your new clips" if reading else None)},
             "connections": {p: self._connection_view(p) for p in PLATFORMS},
             "keys": self.keys(), "settings": self.settings(), "alerts": self._alerts(posts, by_id),
@@ -1840,8 +1856,13 @@ class Engine:
             alert(f"files-{n}", "warn", (one if n == 1 else f"{n} videos are gone from your Videos folder. Put them back, or "
                   "their") + f" {places} {'post' if len(gone) == 1 else 'posts'} may not go out.", "Show", "calendar")
         # Those of a signed-out account wait for the person to sign in, not for this day.
-        fading = [until for until, post in waiting if post not in gone and not self._signed_out(post)]
-        if fading:
+        fading = [until for until, post in waiting if until > self.now() and post not in gone and not self._signed_out(post)]
+        again = len(self._to_renew())
+        if again:
+            alert("renewing", "warn", "Keep Mr. Postman open for now. I am uploading the " + (
+                "video of 1 waiting post again, because Zernio may drop it" if again == 1 else
+                f"videos of {again} waiting posts again, because Zernio may drop them") + " after 7 days.")
+        elif fading:
             by = fading[0].astimezone(self.tz)
             alert("open-weekly", "warn", f"Open Mr. Postman once a week, next time before {by:%A} {by.day} {by:%B}. "
                   f"Zernio may drop waiting videos after 7 days, and I upload them again when I am open.")

@@ -703,6 +703,9 @@ def test_a_folder_that_is_still_being_read_is_not_empty(pretend):
   await page.click('#go-one'); await page.waitForSelector('text=I am still reading your clips. Try again in a moment.');
   await it(s => { s.clips.reading = false; }); assert.equal(await page.innerText('#t-folder'), 'Empty right now');
   await page.click('#go-one'); await page.waitForSelector('text=Your clips folder is empty.'); assert.deepEqual(await asked('/api/batches'), []);
+  const add = async n => { await answer('/api/clips', 200, { added: n, clips: [], problems: [] }); await page.setInputFiles('#f-clips', { name: 'a.mp4', mimeType: 'video/mp4', buffer: Buffer.from('x') }); await page.waitForSelector(`text=${n} clips added`); };
+  await add(0); await seen('text=Your clips folder is empty.');
+  await add(10); assert.equal(await page.locator('.err').count(), 0, 'it still said that the folder is empty');
 """)
 
 
@@ -727,6 +730,52 @@ def test_closing_tells_what_is_left(pretend):
   assert.equal(await left(), '1 post still has to be taken back. That carries on the next time you open it.');
   await it(s => { for (const id of ['p2', 'p3']) s.posts.push({ ...s.posts[0], id, status: 'sending', cancelling: false }); });
   assert.equal(await left(), '2 posts still have to be handed over. 1 post still has to be taken back. That carries on the next time you open it.');
+""")
+
+
+def test_closing_tells_about_waiting_videos_too(pretend):
+    tell(pretend, r"""
+  const left = async () => { await page.click('#foot-quit'); const words = await page.innerText('#ask-t'); await page.click('#ask-no'); return words; };
+  await it(s => { s.jobs.sending = s.jobs.renewing = 1; });
+  assert.equal(await left(), '1 waiting video still has to be uploaded again. That carries on the next time you open it.');
+  await it(s => { s.jobs.renewing = 40; s.jobs.sending = 41; s.posts[0].status = 'approved'; });
+  assert.equal(await left(), '1 post still has to be handed over. 40 waiting videos still have to be uploaded again. That carries on the next time you open it.');
+""")
+
+
+SONG_WITH_POSTS = r"""
+  await it(s => {
+    const p = s.posts[0]; s.songs[0].confirmed = true; s.songs.push({ ...s.songs[0], id: 's2', title: 'Another' }); s.videos.push({ ...s.videos[0], id: 'x', song_id: 's2' });
+    s.posts = ['scheduled', 'approved', 'posted', 'failed', 'cancelled'].map((status, i) => ({ ...p, id: 'p' + i, status })); s.posts.push({ ...p, id: 'other', video_id: 'x' });
+  });
+  await at('make'); await page.click('#m-songs button >> nth=0');
+"""
+
+
+def test_deleting_a_song_tells_about_its_posts(pretend):
+    """Deleting a video cancels its posts, so everybody thinks that this does too."""
+    tell(pretend, SONG_WITH_POSTS + r"""
+  const says = async () => { await page.click('#m-bar >> text=Details'); await page.click('#s-del'); const words = await page.innerText('#ask-t'); await page.click('#ask-no'); await page.click('#info [data-close]'); return words; };
+  assert.equal(await says(), '"<b>Night</b>" and its cover art leave Mr. Postman. 2 posts of it on the calendar still go out. If you do not want that, cancel them in the Calendar first.');
+  await it(s => { s.posts[1].status = 'posted'; });
+  assert.match(await says(), /leave Mr\. Postman\. 1 post of it on the calendar still goes out\. If you do not want that, cancel it in the Calendar first\.$/);
+  await it(s => { s.posts[0].status = 'posted'; });
+  assert.equal(await says(), '"<b>Night</b>" and its cover art leave Mr. Postman.');
+""")
+
+
+def test_new_song_details_do_not_reach_the_calendar(pretend):
+    """It said "Saved", and then a month went out without the artist."""
+    tell(pretend, SONG_WITH_POSTS + r"""
+  const save = async artist => { await answer('/api/songs/s1', 200, { ...await page.evaluate(() => S.songs[0]), artist }); await page.click('#m-bar >> text=Details'); await page.fill('#s-artist', artist); await page.click('#info .hot'); await page.waitForSelector('#info', { state: 'hidden' }); };
+  await save('KILO'); await page.waitForSelector('text=Saved for new videos');
+  assert.equal(await page.innerText('#ask-t'), '2 posts on the calendar keep the old words. To change them, cancel the posts of a video in the Calendar, save the details again, then schedule that video again.');
+  await page.click('#ask-no'); await seen('#make'); await it(s => { s.songs[0].artist = 'KILO'; });
+  const quiet = async () => { await page.waitForTimeout(200); assert(!await page.isVisible('#ask')); await seen('#toast'); };
+  await save('KILO'); await quiet(); // nothing changed
+  await save('KILO 2'); await page.click('#ask-yes'); await page.waitForSelector('#calendar >> visible=true'); await at('make');
+  await it(s => { for (const p of s.posts) if (p.id !== 'other') p.status = 'posted'; });
+  await save('KILO 3'); await quiet(); // nothing of this song is waiting
 """)
 
 

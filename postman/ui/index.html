@@ -757,6 +757,7 @@ const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable
   stoppable: p => post.movable(p) || (p.status === 'sending' && !p.cancelling) }; // an upload can be stopped, but not moved
 const songOf = id => S.songs.find(s => s.id === id);
 const videoOf = id => S.videos.find(v => v.id === id);
+const waitingOf = song => S.posts.filter(p => post.stoppable(p) && videoOf(p.video_id)?.song_id === song);
 const making = v => v.status === 'queued' || v.status === 'rendering';
 const isBusy = () => S && (S.jobs.message || S.jobs.rendering || S.jobs.queued || S.jobs.sending || S.songs.some(s => s.status === 'analysing') || S.posts.some(p => ['sending', 'processing'].includes(p.status)) || waitingFor);
 const connected = p => !!S.connections[p]?.ok;
@@ -845,8 +846,9 @@ function paint() {
 on('foot-videos', () => call('POST', '/api/open', { what: 'videos' }));
 on('foot-quit', async () => {
   const left = S ? S.posts.filter(p => ['approved', 'sending'].includes(p.status)) : [], back = left.filter(p => p.cancelling).length, out = left.length - back;
-  const must = (n, what) => n ? `${plural(n, 'post')} still ${n === 1 ? 'has' : 'have'} to be ${what}. ` : '';
-  const text = left.length ? must(out, 'handed over') + must(back, 'taken back') + 'That carries on the next time you open it.' : 'Posts marked Scheduled still go out while it is closed.';
+  const must = (n, what, one = 'post') => n ? `${plural(n, one)} still ${n === 1 ? 'has' : 'have'} to be ${what}. ` : '';
+  const todo = must(out, 'handed over') + must(back, 'taken back') + must(S?.jobs.renewing, 'uploaded again', 'waiting video');
+  const text = todo ? todo + 'That carries on the next time you open it.' : 'Posts marked Scheduled still go out while it is closed.';
   if (await ask({ title: 'Close Mr. Postman?', text, yes: 'Close it', no: 'Keep it open' })) { await call('POST', '/api/quit', { force: true }); refresh(); }
 });
 
@@ -930,6 +932,7 @@ async function sendClips(files) {
   try {
     clearError($('f-clips')); clearError(box); show(box, true); txt(box.firstElementChild, `Adding ${plural(files.length, 'clip')}`); bar.style.width = '0'; box.scrollIntoView({ block: 'nearest' });
     const { added, problems = [] } = await upload('/api/clips', form, p => { bar.style.width = p * 100 + '%'; if (p === 1) txt(box.firstElementChild, 'Looking through them'); });
+    if (added) clearError($('go-one')); // "Your clips folder is empty"
     await refresh();
     toast(`${plural(added, 'clip')} added${problems.length ? `, ${problems.length} left out` : ''}`);
     if (problems.length) complain(box, `${plural(problems.length, 'file')} left out. ${problems[0].why.includes(problems[0].name) ? '' : problems[0].name + ': '}${problems[0].why}`);
@@ -973,14 +976,18 @@ $('info').querySelector('form').addEventListener('submit', e => {
   run($('info').querySelector('.end .hot'), async () => {
     const web = $('s-link').value.trim();
     if (web && !/^https?:\/\/\S+\.\S+/.test(web)) throw new Error('The link should start with https://');
-    await call('PATCH', `/api/songs/${M.song}`, { title: $('s-title').value.trim(), artist: $('s-artist').value.trim(), link: web, hashtags: $('s-tags').value.split(/[\s,]+/).map(t => t.replace(/^#+/, '')).filter(Boolean) });
+    const words = s => JSON.stringify([s.title, s.artist, s.link, s.hashtags]), before = words(songOf(M.song)), waiting = waitingOf(M.song).length;
+    const song = await call('PATCH', `/api/songs/${M.song}`, { title: $('s-title').value.trim(), artist: $('s-artist').value.trim(), link: web, hashtags: $('s-tags').value.split(/[\s,]+/).map(t => t.replace(/^#+/, '')).filter(Boolean) });
     $('info').close(); toast('Saved'); await refresh();
+    if (waiting && words(song) !== before && await ask({ title: 'Saved for new videos', bad: false, yes: 'Open the Calendar', no: 'OK',
+      text: `${plural(waiting, 'post')} on the calendar ${waiting === 1 ? 'keeps' : 'keep'} the old words. To change them, cancel the posts of a video in the Calendar, save the details again, then schedule that video again.` })) go('calendar');
   });
 });
 $('s-beat').onclick = () => { recheck = true; $('info').close(); paint(); };
 on('s-del', async () => {
-  const s = songOf(M.song);
-  if (!await ask({ title: 'Delete this song?', text: `"${s.title}" and its cover art leave Mr. Postman.`, yes: 'Delete it' })) return;
+  const s = songOf(M.song), n = waitingOf(s.id).length;
+  const still = n ? ` ${plural(n, 'post')} of it on the calendar still ${n === 1 ? 'goes' : 'go'} out. If you do not want that, cancel ${n === 1 ? 'it' : 'them'} in the Calendar first.` : '';
+  if (!await ask({ title: 'Delete this song?', text: `"${s.title}" and its cover art leave Mr. Postman.${still}`, yes: 'Delete it' })) return;
   await call('DELETE', `/api/songs/${s.id}`); M.song = null; delete M.words[s.id]; keepM(); $('info').close(); toast('Song deleted'); await refresh();
 });
 
@@ -1209,7 +1216,7 @@ on('px-find', () => {
 on('px-add', async () => {
   const { added } = await call('POST', '/api/clips/downloads');
   if (!added) throw new Error('No new Pexels videos in your Downloads folder. Download some first.');
-  await refresh(); toast(`${plural(added, 'clip')} added to your folder`);
+  clearError($('go-one')); await refresh(); toast(`${plural(added, 'clip')} added to your folder`);
 });
 
 on('c-choose', async () => {

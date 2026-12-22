@@ -20,13 +20,14 @@ To update, do the same with the newer download. Your songs and settings stay.
 1. **Song:** drop in a song and cover art. Listen once to check the beat.
 2. **Clips:** use your own folder, pick them yourself, or let it get stock clips.
 3. **Press a button:** *Post now* makes one video. *Schedule the month* makes 28.
-4. **Watch them, then approve.** Nothing goes out until you do.
+4. **Connect your accounts** under *Connections*. It shows you each step.
+5. **Watch them, then approve.** Nothing goes out until you do.
 
 You can make and save videos before connecting any account.
 
 ## Good to know
 
-- After scheduling, wait until it says everything is uploaded. Then your Mac can be off.
+- After scheduling, leave it open until the line "Keep Mr. Postman open" is gone. Then your Mac can be off. Open it once a week when it asks you to.
 - Your keys stay in your Mac's Keychain. Your songs and clips stay on your Mac until you post.
 - Stock clips come from [Pixabay](https://pixabay.com/).
 
