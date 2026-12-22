@@ -753,7 +753,8 @@ async function openLater(getUrl) {
 
 /* ---------- state ---------- */
 let S = null, lastText = '', pollTimer, zone;
-const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) && !p.cancelling };
+const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) && !p.cancelling,
+  stoppable: p => post.movable(p) || (p.status === 'sending' && !p.cancelling) }; // an upload can be stopped, but not moved
 const songOf = id => S.songs.find(s => s.id === id);
 const videoOf = id => S.videos.find(v => v.id === id);
 const making = v => v.status === 'queued' || v.status === 'rendering';
@@ -843,8 +844,9 @@ function paint() {
 }
 on('foot-videos', () => call('POST', '/api/open', { what: 'videos' }));
 on('foot-quit', async () => {
-  const waiting = S ? S.posts.filter(p => ['approved', 'sending'].includes(p.status)).length : 0;
-  const text = waiting ? `${plural(waiting, 'post')} still ${waiting === 1 ? 'has' : 'have'} to be handed over. That carries on the next time you open it.` : 'Posts marked Scheduled still go out while it is closed.';
+  const left = S ? S.posts.filter(p => ['approved', 'sending'].includes(p.status)) : [], back = left.filter(p => p.cancelling).length, out = left.length - back;
+  const must = (n, what) => n ? `${plural(n, 'post')} still ${n === 1 ? 'has' : 'have'} to be ${what}. ` : '';
+  const text = left.length ? must(out, 'handed over') + must(back, 'taken back') + 'That carries on the next time you open it.' : 'Posts marked Scheduled still go out while it is closed.';
   if (await ask({ title: 'Close Mr. Postman?', text, yes: 'Close it', no: 'Keep it open' })) { await call('POST', '/api/quit', { force: true }); refresh(); }
 });
 
@@ -889,7 +891,7 @@ function paintBar(song) {
   sync($('m-bar'), [song], s => s.id + s.has_cover, s => h('div', { class: 'song', 'data-err': true },
     h('label', { class: 'art' + (s.has_cover ? ' full' : ''), title: 'Change the cover art' }, icon('image'), s.has_cover && h('img', { src: `/api/songs/${s.id}/cover?${Date.now()}`, alt: '' }),
       h('span', { class: 'sr' }, s.has_cover ? 'Change the cover art' : 'Add cover art'), h('input', { type: 'file', accept: 'image/*', onchange: e => e.target.files[0] && sendCover(e.target.files[0], e.target) })),
-    h('span', { class: 'grow' }, h('b', { class: 'cut' }), h('span', { class: 'dim small cut', style: 'display:block' })),
+    h('span', { class: 'grow' }, h('b', { style: 'overflow-wrap:anywhere' }), h('span', { class: 'dim small cut', style: 'display:block' })), // the whole name: it goes into the posts
     h('button', { class: 'btn quiet', 'aria-label': 'Song details', onclick: openInfo }, icon('edit'), h('span', { class: 'word' }, 'Details')),
     h('button', { class: 'btn quiet', onclick: () => { beat.close(); M.song = null; recheck = false; keepM(); paint(); } }, 'Change', h('span', { class: 'sr' }, 'to another song'))), (el, s) => {
     txt(el.querySelector('b'), s.title || 'Untitled');
@@ -1178,13 +1180,13 @@ const clips = { list: null, picked: new Set(M.picked), src: 'all' };
 function paintClips() {
   const c = S.clips, key = S.keys.pixabay, stock = M.mode === 'stock' || (M.mode === 'folder' && M.mix);
   for (const r of all('input[name=mode]')) if (r.checked !== (r.value === M.mode)) r.checked = r.value === M.mode;
-  txt($('t-folder'), c.count ? `${plural(c.count, 'clip')} ready` : 'Empty right now');
+  txt($('t-folder'), c.count ? `${plural(c.count, 'clip')} ready` : c.reading ? 'Reading your clips' : 'Empty right now');
   txt($('t-pick'), clips.picked.size ? `${clips.picked.size} picked` : 'You choose which ones');
   txt($('t-stock'), key ? 'Free videos from Pixabay' : 'Needs a free key');
   show($('c-folder'), M.mode === 'folder'); show($('c-pick'), M.mode === 'pick');
   show($('c-stock'), stock && key); show($('c-nokey'), stock && !key); show($('c-mixrow'), M.mode !== 'pick');
   txt($('c-choose'), clips.picked.size ? 'Change my picks' : 'Choose clips');
-  $('f-clips').parentElement.classList.toggle('hot', !c.count);
+  $('f-clips').parentElement.classList.toggle('hot', !c.count && !c.reading);
   txt($('c-mixt'), M.mode === 'stock' ? 'Mix in my own clips too' : 'Mix in stock clips too');
   $('c-mix').checked = M.mix;
   if (document.activeElement !== $('c-term')) $('c-term').value = M.term;
@@ -1249,14 +1251,14 @@ $('pick').addEventListener('close', () => { $('pk-grid').querySelector('video')?
 async function makeVideos(count) {
   const c = S.clips, mode = M.mode !== 'pick' && M.mix ? 'mix' : M.mode;
   if (mode === 'pick' && !clips.picked.size) throw new Error('Choose at least one clip first.');
-  if (mode === 'folder' && !c.count) throw new Error('Your clips folder is empty. Add some clips first.');
+  if (mode === 'folder' && !c.count) throw new Error(c.reading ? 'I am still reading your clips. Try again in a moment.' : 'Your clips folder is empty. Add some clips first.');
   if ((mode === 'stock' || mode === 'mix') && !S.keys.pixabay) throw new Error('Stock clips need a free key first. Press "Set it up".');
   const hooks = (M.words[M.song] || '').split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [] };
   if ((mode === 'stock' || mode === 'mix') && M.term.trim()) body.stock_term = M.term.trim();
   if (hooks.length) body.hooks = hooks;
   const { video_ids } = await call('POST', '/api/batches', body);
   clearError($('c-up')); await refresh();
-  R.batch = videoOf(video_ids[0])?.batch_id ?? null; P.when = count === 1 ? 'now' : 'schedule'; P.only = null; P.mine = false;
+  R.batch = videoOf(video_ids[0])?.batch_id ?? null; P.only = null; P.mine = false;
   go('review');
 }
 on('go-one', () => makeVideos(1));
@@ -1440,12 +1442,13 @@ $('edit').addEventListener('cancel', e => { if (editor.dirty()) { e.preventDefau
 $('edit').addEventListener('close', () => { $('ed-media').querySelector('video')?.pause(); editor.id = null; });
 
 /* ---------- where and when ---------- */
-// only: the videos this is about. mine: the person picked the day. videos and plan: what the answers and the tick were given for. shown: what the button sends.
-const P = { when: null, only: null, ...saved('postman.post', { on: null, time: '18:00', vary: true, cadence: {} }), date: '', mine: false, videos: '', plan: '', changed: false, shown: null };
-const keepP = () => save('postman.post', { on: P.on, time: P.time, vary: P.vary, cadence: P.cadence });
+// only: the videos this is about, and about: those that "when" was said for. mine: the person picked the day. videos and plan: what the answers and the tick were given for. places: what was connected then. shown: what the button sends.
+const P = { when: null, only: null, ...saved('postman.post', { on: null, time: '18:00', vary: true, cadence: {} }), date: '', mine: false, videos: '', plan: '', about: '', places: '', changed: false, shown: null };
+const keepP = () => save('postman.post', { on: P.on, time: P.time || '18:00', vary: P.vary, cadence: P.cadence });
 // TikTok's own names on the left. There is no default on purpose: TikTok wants the person to choose every time.
 const PRIVACY = { PUBLIC_TO_EVERYONE: 'Everyone', FOLLOWER_OF_CREATOR: 'My followers', MUTUAL_FOLLOW_FRIENDS: 'Friends (you follow each other)', SELF_ONLY: 'Only me' };
 const EVERY = { daily: 'Every day', every2: 'Every 2 days', every3: 'Every 3 days' };
+const every = p => Object.keys(EVERY).indexOf(P.cadence[p] || 'daily') + 1; // a place takes every 1st, 2nd or 3rd video
 const chosen = () => PLATFORMS.filter(p => connected(p) && (P.on ? P.on.includes(p) : true));
 const isNow = () => P.when === 'now' && todo().length === 1;
 const waitingDays = places => S.posts.filter(p => p.when && places.includes(p.platform) && post.active(p) && p.status !== 'posted').map(p => dayKey(whenOf(p)));
@@ -1469,13 +1472,17 @@ function cleanAnswers() { // they belong to these videos on this account only
 function paintPost() {
   P.only ||= todo().map(v => v.id); // a video that gets finished meanwhile does not slip in
   const list = todo(), one = list.length === 1, picked = chosen(), today = dayKey(new Date()), taken = waitingDays(picked), last = taken.sort().at(-1) || '';
-  if (!P.when) P.when = one ? 'now' : 'schedule';
+  if (P.about !== String(P.only)) { P.about = String(P.only); P.when = null; } // "right now" was said about other videos
+  // What is left of a month was never meant to go out this minute, so "now" comes first only for a video made on its own.
+  if (!P.when) P.when = one && S.videos.filter(v => v.batch_id === list[0].batch_id).length === 1 ? 'now' : 'schedule';
   if (!P.mine) P.date = firstDay(list.length, picked, taken);
   const now = isNow(), nameOf = p => S.connections[p]?.name || '';
   const videos = list.map(seenKey) + nameOf('tiktok'), plan = JSON.stringify([picked.map(p => [p, nameOf(p), one || P.cadence[p] || 'daily']), now || [P.date, P.time, P.vary]]);
   if (videos !== P.videos) cleanAnswers();
   else if (plan !== P.plan && $('p-seen').checked) { $('p-seen').checked = false; P.changed = true; }
-  P.videos = videos; P.plan = plan; P.shown = { ids: list.map(v => v.id), places: picked, now };
+  const places = String(PLATFORMS.filter(connected));
+  if (plan !== P.plan || places !== P.places) clearError($('p-go')); // what was missing may be there now
+  P.videos = videos; P.plan = plan; P.places = places; P.shown = { ids: list.map(v => v.id), places: picked, now };
   sync($('p-plats'), PLATFORMS, p => p + connected(p) + nameOf(p), p => {
     const ok = connected(p), c = S.connections[p] || {};
     if (!ok) return h('div', { class: 'plat sw off' }, logo(p), h('span', {}, NAMES[p], h('small', {}, 'Not connected')), h('a', { class: 'btn', href: `#connections/${p}`, 'aria-label': `Connect ${NAMES[p]}` }, 'Connect'));
@@ -1501,14 +1508,17 @@ function paintPost() {
   sync($('tt-privacy'), ['', ...Object.keys(PRIVACY).filter(k => allowed.includes(k))], k => k, k => h('option', { value: k }, k ? PRIVACY[k] : 'Choose one'), (o, k) => { o.disabled = k === 'SELF_ONLY' && $('tt-paid').checked; });
   if ($('tt-privacy').value !== had) $('tt-privacy').value = had;
 
-  sync($('p-fan'), list.slice(0, 6), v => v.id, () => h('img', { alt: '' }), (img, v) => attr(img, 'src', thumbUrl(v)));
-  txt($('p-title'), plural(list.length, 'video'));
+  // When no chosen place takes every video, some of them go nowhere this time.
+  const going = one || !picked.length ? list : list.filter((v, i) => picked.some(p => i % every(p) === 0)), n = going.length, rest = list.length - n;
+  sync($('p-fan'), going.slice(0, 6), v => v.id, () => h('img', { alt: '' }), (img, v) => attr(img, 'src', thumbUrl(v)));
+  txt($('p-title'), plural(n, 'video'));
   const start = P.date && P.time && new Date(`${P.date}T${P.time}`);
-  const facts = [['send', picked.length ? picked.map(p => SHORT[p] + (one ? '' : ` (${Math.ceil(list.length / (Object.keys(EVERY).indexOf(P.cadence[p] || 'daily') + 1))})`)).join(', ') : 'No place picked yet'],
-    ['clock', now ? 'As soon as you press the button' : start ? `${one ? '' : 'From '}${asShort(start)}, ${P.vary ? 'around ' : ''}${asTime(start)}` : 'No day or time yet']];
+  const facts = [['send', picked.length ? picked.map(p => SHORT[p] + (one ? '' : ` (${Math.ceil(list.length / every(p))})`)).join(', ') : 'No place picked yet'],
+    ['clock', now ? 'As soon as you press the button' : start ? `${one ? '' : 'From '}${asShort(start)}, ${P.vary ? 'around ' : ''}${asTime(start)}` : 'No day or time yet'],
+    ...rest ? [['film', `The other ${rest === 1 ? 'one stays' : `${rest} stay`} in Review`]] : []];
   sync($('p-facts'), facts, f => f[0], f => h('li', {}, icon(f[0]), h('span')), (li, f) => txt(li.lastChild, f[1]));
-  txt($('p-seen-t'), one ? 'I watched this video' : `I watched these ${list.length} videos`);
-  txt($('p-go'), now ? 'Post it now' : one ? 'Schedule it' : `Schedule ${list.length} videos`);
+  txt($('p-seen-t'), n === 1 ? 'I watched this video' : `I watched these ${n} videos`);
+  txt($('p-go'), now ? 'Post it now' : one ? 'Schedule it' : `Schedule ${plural(n, 'video')}`);
 }
 // The first thing still missing, in words, and where to fix it.
 function missing() {
@@ -1559,10 +1569,11 @@ const STATE_ICON = { posted: 'check', failed: 'alert', unsure: 'help', scheduled
 const C = { day: dayKey(new Date()), month: null, touched: false, go(day) { this.day = day; const d = fromKey(day); this.month = new Date(d.getFullYear(), d.getMonth(), 1); this.touched = true; } };
 const whenOf = p => new Date(p.when || p.created);
 const weekStart = (() => { try { const l = new Intl.Locale(navigator.language); return (l.getWeekInfo?.() || l.weekInfo).firstDay % 7; } catch { return 0; } })();
+const kept = posts => posts.filter(p => p.status !== 'cancelled');
 function groups(day) { // one group is one video with everything it does that day
   const m = new Map();
   for (const p of S.posts) if (dayKey(whenOf(p)) === day) { if (!m.has(p.video_id)) m.set(p.video_id, []); m.get(p.video_id).push(p); }
-  return [...m].map(([id, posts]) => ({ id, posts: posts.sort((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform)), at: new Date(Math.min(...posts.map(whenOf))) })).sort((a, b) => a.at - b.at);
+  return [...m].map(([id, posts]) => ({ id, posts: posts.sort((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform)), at: new Date(Math.min(...(kept(posts).length ? kept(posts) : posts).map(whenOf))) })).sort((a, b) => a.at - b.at);
 }
 const worst = posts => URGENT.find(s => posts.some(p => p.status === s));
 const names = posts => { const list = posts.map(p => SHORT[p.platform]), end = list.pop(); return list.length ? `${list.join(', ')} and ${end}` : end; };
@@ -1608,7 +1619,7 @@ function makeDay(d) {
 }
 let drag = null;
 function patchDay(el, d, today) {
-  const key = dayKey(d), list = groups(key), live = list.map(g => ({ ...g, posts: g.posts.filter(p => p.status !== 'cancelled') })).filter(g => g.posts.length);
+  const key = dayKey(d), list = groups(key), live = list.map(g => ({ ...g, posts: kept(g.posts) })).filter(g => g.posts.length);
   el.className = `day${d.getMonth() !== C.month.getMonth() ? ' out' : ''}${key === today ? ' today' : ''}${key < today ? ' past' : ''}${key === C.day ? ' sel' : ''}`;
   const sig = JSON.stringify(live); // no typing happens inside a day, so it can simply be rebuilt when its posts change
   if (el.sig === sig) return; el.sig = sig;
@@ -1631,7 +1642,9 @@ $('cal-days').addEventListener('keydown', e => {
 });
 const turn = by => { C.month = new Date(C.month.getFullYear(), C.month.getMonth() + by, 1); C.day = dayKey(C.month) === dayKey(new Date()).slice(0, 8) + '01' ? dayKey(new Date()) : dayKey(C.month); paint(); };
 $('cal-prev').onclick = () => turn(-1); $('cal-next').onclick = () => turn(1); $('cal-today').onclick = () => { C.go(dayKey(new Date())); paint(); };
-on('cal-check', async () => { await call('POST', '/api/refresh'); await refresh(); toast('Up to date'); });
+const STILL = 'Still checking. Give it a minute.';
+async function checkAgain() { const { done } = await call('POST', '/api/refresh') || {}; await refresh(); return done !== false; }
+on('cal-check', async () => { toast(await checkAgain() ? 'Up to date' : STILL); });
 
 // Same shift for every post of the video, so places that go out at different times keep their distance.
 async function moveTo(posts, day, time) {
@@ -1646,8 +1659,12 @@ async function moveTo(posts, day, time) {
   C.go(day); paint(); toast(`Moved to ${asShort(target)}`);
 }
 async function takeBack(posts) {
-  let looking = false; // sending broke off at the last moment: it can be out already, and that is looked up first
-  try { for (const p of posts) looking = (await call('POST', `/api/posts/${p.id}/cancel`)).cancelling || looking; } finally { await refresh(); }
+  let looking = false, trouble; // looking: sending broke off at the last moment. It can be out already, and that is looked up first
+  // The one being uploaded can't wait, and one place that says no does not keep the others from being taken back.
+  for (const p of [...posts].sort((a, b) => (b.status === 'sending') - (a.status === 'sending'))) {
+    try { looking = (await call('POST', `/api/posts/${p.id}/cancel`)).cancelling || looking; } catch (e) { trouble ||= e; }
+  }
+  await refresh(); if (trouble) throw trouble;
   toast(looking ? 'Stopping. First I check that it is not out already.' : 'Cancelled');
 }
 function paintPanel() {
@@ -1656,41 +1673,45 @@ function paintPanel() {
   sync($('pn-list'), list, g => C.day + g.id, makeGroup, patchGroup);
 }
 function makeGroup(g) {
-  const live = () => groups(C.day).find(x => x.id === g.id).posts.filter(post.movable);
+  const live = which => groups(C.day).find(x => x.id === g.id).posts.filter(which);
   const date = h('input', { type: 'date', min: dayKey(new Date()), 'aria-label': 'New day' }), time = h('input', { type: 'time', 'aria-label': 'New time' });
-  const form = h('form', { class: 'tight', hidden: true, novalidate: true, onsubmit: e => { e.preventDefault(); run(form.querySelector('.hot'), () => { if (!date.value || !time.value) throw new Error('Pick a day and a time.'); return moveTo(live(), date.value, time.value); }); } },
+  const form = h('form', { class: 'tight', hidden: true, novalidate: true, onsubmit: e => { e.preventDefault(); run(form.querySelector('.hot'), () => { if (!date.value || !time.value) throw new Error('Pick a day and a time.'); return moveTo(live(post.movable), date.value, time.value); }); } },
     h('div', { class: 'when' }, h('label', { class: 'field' }, h('span', {}, 'Day'), date), h('label', { class: 'field' }, h('span', {}, 'Time'), time)),
     h('div', { class: 'row' }, h('button', { class: 'btn hot' }, 'Move it'), h('button', { class: 'btn quiet', type: 'button', onclick: () => show(form, false) }, 'Never mind')));
   const el = h('div', { class: 'grp', 'data-err': true },
     h('div', { class: 'head' }, h('button', { class: 'thumb stamp', 'aria-label': 'Watch this video', onclick: () => videoOf(g.id) && editor.open(g.id) }, h('div', { class: 'media' }, h('img', { alt: '' }))),
       h('div', { class: 'tight grow' }, h('b'), h('span', { class: 'dim' }))),
     h('div', { class: 'row', 'data-acts': true },
-      h('button', { class: 'btn', onclick: () => { const at = new Date(Math.min(...live().map(whenOf))); date.value = dayKey(at); time.value = `${pad(at.getHours())}:${pad(at.getMinutes())}`; show(form, form.hidden); } }, icon('calendar'), 'Move'),
+      h('button', { class: 'btn', onclick: () => { const at = new Date(Math.min(...live(post.movable).map(whenOf))); date.value = dayKey(at); time.value = `${pad(at.getHours())}:${pad(at.getMinutes())}`; show(form, form.hidden); } }, icon('calendar'), 'Move'),
       h('button', { class: 'btn quiet', onclick: e => run(e.currentTarget, async () => {
-        const posts = live(); if (!await ask({ title: `Cancel ${posts.length === 1 ? 'this post' : `these ${posts.length} posts`}?`, text: afterCancel(posts), yes: posts.length === 1 ? 'Cancel the post' : 'Cancel them', no: 'Keep' })) return;
+        const posts = live(post.stoppable); if (!await ask({ title: `Cancel ${posts.length === 1 ? 'this post' : `these ${posts.length} posts`}?`, text: afterCancel(posts), yes: posts.length === 1 ? 'Cancel the post' : 'Cancel them', no: 'Keep' })) return;
         await takeBack(posts);
       }) }, 'Cancel all')), form, h('div', { class: 'tight', 'data-rows': true }));
   return el;
 }
 function patchGroup(el, g) {
-  const v = videoOf(g.id), img = el.querySelector('img'), out = g.posts.length && g.posts.every(p => p.status === 'posted'), can = g.posts.filter(post.movable);
+  const rows = g.posts.filter(p => p.status !== 'cancelled' || !g.posts.some(x => x.platform === p.platform && x.created > p.created)); // not what was approved anew since
+  const v = videoOf(g.id), img = el.querySelector('img'), live = kept(rows), out = live.length && live.every(p => p.status === 'posted'), can = g.posts.some(post.movable), stop = g.posts.filter(post.stoppable);
   const has = !v || v.status === 'ready'; if (has) attr(img, 'src', thumbUrl(v || { id: g.id })); show(img, has);
   txt(el.querySelector('b'), g.posts[0].hook || v?.hook || 'No words on this one'); txt(el.querySelector('.dim'), v ? songOf(v.song_id)?.title || '' : 'Video deleted');
   const stamp = el.querySelector('.mark'), thumb = el.querySelector('.thumb');
   if (out && !stamp) thumb.append(postmark(g.at)); else if (!out) stamp?.remove();
-  show(el.querySelector('[data-acts]'), can.length); txt(el.querySelector('[data-acts] .quiet'), can.length > 1 ? 'Cancel all' : 'Cancel');
-  if (!can.length) show(el.querySelector('form'), false);
-  sync(el.querySelector('[data-rows]'), g.posts, p => p.id, () => h('div', { class: 'pr', 'data-err': true }, h('div', { class: 'l' }), h('p', { class: 'small', hidden: true }), h('div', { class: 'acts' })), (row, p) => {
+  show(el.querySelector('[data-acts]'), stop.length); show(el.querySelector('[data-acts] .btn'), can); txt(el.querySelector('[data-acts] .quiet'), stop.length > 1 ? 'Cancel all' : 'Cancel');
+  if (!can) show(el.querySelector('form'), false);
+  sync(el.querySelector('[data-rows]'), rows, p => p.id, () => h('div', { class: 'pr', 'data-err': true }, h('div', { class: 'l' }), h('p', { class: 'small', hidden: true }), h('div', { class: 'acts' })), (row, p) => {
     const sig = [p.status, p.when, p.url, p.detail, p.cancelling].join(); if (row.sig === sig) return; row.sig = sig;
-    const [line, why, acts] = row.children, act = (name, path, body, cls = '') => h('button', { class: 'btn ' + cls, onclick: e => run(e.currentTarget, async () => { await call('POST', `/api/posts/${p.id}/${path}`, body); await refresh(); }) }, name);
+    const [line, why, acts] = row.children, act = (name, path, body, cls = '') => h('button', { class: 'btn ' + cls, onclick: e => run(e.currentTarget, async () => {
+      const { when } = await call('POST', `/api/posts/${p.id}/${path}`, body) || {}; await refresh();
+      if (when && dayKey(new Date(when)) !== dayKey(whenOf(p))) { C.go(dayKey(new Date(when))); paint(); toast('Sending it now. Watch it here.'); } // its old day has gone by
+    }) }, name);
     row.className = 'pr ' + p.status; clearError(line);
     // Not before it is out: until then YouTube shows its page to nobody else, and there is no room next to the cross.
-    const web = !post.movable(p) && /^https:\/\//.test(p.url || '') && h('a', { class: 'btn icon', href: p.url, target: '_blank', rel: 'noreferrer noopener', title: 'See it', 'aria-label': `See it on ${SHORT[p.platform]}` }, icon('out'));
+    const web = p.status !== 'cancelled' && !post.stoppable(p) && /^https:\/\//.test(p.url || '') && h('a', { class: 'btn icon', href: p.url, target: '_blank', rel: 'noreferrer noopener', title: 'See it', 'aria-label': `See it on ${SHORT[p.platform]}` }, icon('out'));
     line.replaceChildren(logo(p.platform), h('span', {}, h('b', {}, SHORT[p.platform]), h('span', { class: 'dim small', style: 'display:block' }, asTime(whenOf(p)))), h('span', { class: 'st', 'data-st': p.status }, icon(STATE_ICON[p.status]), p.cancelling ? 'Stopping' : WORDS[p.status]), web || '');
-    const help = p.status === 'unsure' ? `Did this post go out? I lost the connection while sending it. Look on ${SHORT[p.platform]}, then tell me.` : ['failed', 'processing', 'approved', 'scheduled'].includes(p.status) ? p.detail : '';
+    const help = p.status === 'unsure' ? `Did this post go out? Look on ${SHORT[p.platform]}, then tell me.` : ['failed', 'processing', 'approved', 'scheduled'].includes(p.status) ? p.detail : '';
     txt(why, help); show(why, help);
-    acts.replaceChildren(...{ unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false })], failed: [act('Try again', 'retry', undefined, 'hot'), act('Leave it', 'cancel')] }[p.status] || []);
-    if (post.movable(p) && g.posts.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) await takeBack([p]); }) }, icon('x')));
+    acts.replaceChildren(...{ unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false }), act('Not there, leave it', 'resolve', { posted: false, leave: true }, 'quiet')], failed: [act('Try again', 'retry', undefined, 'hot'), act('Leave it', 'cancel')] }[p.status] || []);
+    if (post.stoppable(p) && rows.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) await takeBack([p]); }) }, icon('x')));
   });
 }
 function postmark(d) {
@@ -1724,9 +1745,11 @@ function makeConn(p) {
     return el;
   }
   el.append(h('div', { class: 'row', 'data-acts': true },
-    h('button', { class: 'btn', onclick: e => connect(p, e.currentTarget) }), h('button', { class: 'btn', 'data-again': true, onclick: e => run(e.currentTarget, async () => { await call('POST', '/api/refresh'); await refresh(); if (!connected(p)) throw new Error(`${SHORT[p]} is not connected yet. Finish in the other tab first.`); }) }, icon('refresh'), 'Check again'),
+    h('button', { class: 'btn', onclick: e => connect(p, e.currentTarget) }), h('button', { class: 'btn', 'data-again': true, onclick: e => run(e.currentTarget, async () => { const done = await checkAgain(); if (connected(p)) return; if (!done) return toast(STILL); throw new Error(`${SHORT[p]} is not connected yet. Finish in the other tab first.`); }) }, icon('refresh'), 'Check again'),
     h('button', { class: 'btn quiet', 'data-off': true, onclick: e => run(e.currentTarget, async () => {
-      if (!await ask({ title: `Disconnect ${NAMES[p]}?`, text: 'Mr. Postman stops posting there until you connect it again.', yes: 'Disconnect', no: 'Keep it' })) return;
+      const stay = connected(p) || routeOf(p) === 'zernio' ? 0 : S.posts.filter(x => x.platform === p && x.route === 'direct' && x.status === 'scheduled').length, it = stay === 1 ? 'it' : 'them'; // without a login nobody can take these back
+      const text = stay ? `${plural(stay, 'post')} ${stay === 1 ? 'is already at' : 'are already at'} ${SHORT[p]} and still ${stay === 1 ? 'goes' : 'go'} out. To stop ${it}, press Connect again first, then cancel ${it} in the Calendar.` : 'Mr. Postman stops posting there until you connect it again.';
+      if (!await ask({ title: `Disconnect ${NAMES[p]}?`, text, yes: 'Disconnect', no: 'Keep it' })) return;
       await call('DELETE', `/api/connections/${p}`); await refresh(); toast(`${SHORT[p]} disconnected`);
     }) }, 'Disconnect')));
   if (p === 'youtube' || p === 'facebook') el.append(h('label', { class: 'sw' }, h('span', {}, 'Send through Zernio instead', h('small', {}, 'Easier to set up. Paid after 2 accounts.')), h('input', { type: 'checkbox', onchange: e => { const box = e.target; run(box, async () => { try { await call('PUT', '/api/settings', { routes: { ...S.settings?.routes, [p]: box.checked ? 'zernio' : 'direct' } }); } finally { lastText = ''; await refresh(); } }); } })));

@@ -12,7 +12,9 @@ import os
 import random
 import re
 import socket
+import sys
 import threading
+import types
 from datetime import UTC, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qsl, urlsplit
@@ -1095,7 +1097,7 @@ def test_signed_out(world, platform):
 
 def test_youtube_login_runs_out_halfway(world):
     w = world("youtube")
-    assert w.publisher.check() == {"ok": True, "name": "Nova", "detail": "Connected"}
+    assert w.publisher.check() == {"ok": True, "name": "Nova", "detail": "Connected", "account": "UC1"}
     w.fake.token = "ya29.second"  # the first one stops working
     assert w.send().state == "processing"
     assert_one(w, None)
@@ -1131,6 +1133,7 @@ def test_zernio_says_no(world, status, code, details, words):
     with pytest.raises(PublishError) as e:
         w.send()
     assert words in e.value.message and not e.value.maybe_sent and not e.value.retryable
+    assert bool(e.value.url) == (status == 402 or code == "account_parked")  # what the person can put right over there
     assert w.saved["posting"] is False
     assert w.send().state == "processing"  # fixed, and tried again from the same place
     assert_one(w, None)
@@ -1427,7 +1430,8 @@ def test_facebook_setup(fakes):
     secrets.delete("facebook")
     assert publish.get("facebook", {}).check()["ok"] is False
     assert facebook.list_pages(APP_ID, APP_SECRET, f" {USER_TOKEN}\n") == [{"id": "555000111", "name": "Nova Beats"}]
-    assert facebook.choose_page("555000111") == {"ok": True, "name": "Nova Beats", "detail": "Connected"}
+    assert facebook.choose_page("555000111") == {"ok": True, "name": "Nova Beats", "detail": "Connected",
+                                                 "account": "555000111"}
     # Only what posting needs stays behind.
     assert secrets.get_json("facebook") == {"page_id": "555000111", "name": "Nova Beats", "token": PAGE_TOKEN}
     with pytest.raises(PublishError):
@@ -1462,7 +1466,7 @@ def test_youtube_sign_in(fakes):
     answer = {"code": "4/code", "state": asked["state"], "scope": youtube.SCOPE}
     with pytest.raises(PublishError):
         youtube.finish({**answer, "state": "guess"})
-    assert youtube.finish(answer) == {"ok": True, "name": "Nova", "detail": "Connected"}
+    assert youtube.finish(answer) == {"ok": True, "name": "Nova", "detail": "Connected", "account": "UC1"}
     with pytest.raises(PublishError, match="too old"):
         youtube.finish(answer)  # an answer works once
     publish.get("youtube", {}).disconnect()
@@ -1765,19 +1769,56 @@ def test_nobody_can_look_after_it_stopped(app, platform, moment):
     assert app.post(post)["status"] == "scheduled" and len(app.live(platform)) == 1
 
 
+@pytest.mark.parametrize("planned", [True, False])
 @everywhere
-def test_offline_for_long_after_it_stopped(app, platform):
-    post = app.approve(platform)
+def test_offline_for_long_after_it_stopped(app, platform, planned):
+    post = app.approve(platform, days=2 if planned else 0)
     app.break_last_step(platform, "heard")
     app.reopen()
     app.offline()
     for _ in range(5):
         app.send()
         app.clock.ahead += timedelta(minutes=31)
+    if planned and platform != "facebook":
+        # Nobody can see it there before its time, so until then the person is not asked.
+        assert app.post(post)["status"] == "approved" and "1 post not uploaded yet. Couldn't reach" in app.alerts()
+        app.clock.ahead += timedelta(days=2)
+        app.send()
     # Facebook had already said yes, so that one only needs another look.
     assert app.post(post)["status"] == ("processing" if platform == "facebook" else "unsure")
     app.online()
     assert len(app.live(platform)) == 1
+
+
+@pytest.mark.parametrize("minutes", [10, 300])
+@pytest.mark.parametrize("platform", ["instagram", "youtube", "facebook"])
+def test_trouble_at_the_last_step_of_planned_posts(app, platform, minutes):
+    """Each of them turned into its own "Is it there?" at once. For a post of next week nobody can answer that, and both
+    "It posted" and "Not there, leave it" would have thrown it away."""
+    posts = [app.approve(platform, app.video(f"m{n}", n), days=n + 7) for n in range(3)]
+    end = app.clock.now() + timedelta(minutes=minutes)
+
+    def call(method, url, **kw):
+        last = {"youtube": kw.get("content") is not None, "facebook": "'finish'" in str(kw.get("json"))}.get(
+            platform, (method, url[-6:]) == ("POST", "/posts"))
+        if last and app.clock.now() < end:
+            for _ in kw.get("content") or ():
+                pass
+            return base.Reply(503, base.httpx.Headers(), {})
+        return app.real(method, url, **kw)
+
+    app.patch.setattr(base, "call", call)
+    app.send(3)
+    while app.clock.now() < end:
+        assert {app.post(p)["status"] for p in posts} == {"approved"} and "may or may not be" not in app.alerts()
+        app.clock.ahead += timedelta(minutes=31)
+        said = app.alerts()
+        app.send(3)
+    if minutes > 60:
+        assert re.search(r"3 posts not uploaded yet\. The connection to \w+ dropped at the moment of posting\. I will", said)
+    app.clock.ahead += timedelta(hours=1)
+    app.send(3)
+    assert {app.post(p)["status"] for p in posts} == {"scheduled"} and len(app.live(platform)) == 3
 
 
 @pytest.mark.parametrize("platform", ["instagram", "youtube", "facebook"])
@@ -1885,7 +1926,7 @@ def test_the_right_login_is_back(app, platform):
         fake.videos, kept = {}, fake.videos
     else:
         fake.posts, fake.accounts = {}, [fake.account("instagram", "acc_9")]
-    app.clock.ahead += timedelta(days=2, minutes=5)
+    app.clock.ahead += timedelta(days=2, minutes=20)
     app.look()
     assert app.post(post)["status"] == "unsure"
     if platform == "facebook":
@@ -2640,3 +2681,766 @@ def test_half_an_emoji_in_an_answer(app):
     assert [app.post(p)["status"] for p in posts] == ["failed", "failed", "scheduled", "failed"]
     assert all("cut ?" in app.post(p)["detail"] for i, p in enumerate(posts) if i != 2)
     assert "cut ?" in json.dumps(app.engine.state(), ensure_ascii=False).encode().decode()
+
+
+# Zernio does not know it either
+
+
+NO_ANSWER = {"category": "platform_error",
+             "message": "Instagram did not confirm that this post was published. Check the account before retrying."}
+
+
+def test_zernio_never_heard_whether_it_is_out(app):
+    """It calls that "failed". Trying again would put the same Reel out twice, so a person has to look first."""
+    fake, post = app.fakes["instagram"], app.approve("instagram", days=0)
+    app.send()
+    fake.live()[0].update(status="failed", error=NO_ANSWER)
+    with pytest.raises(engine.Refused, match="did not say whether it took this"):
+        app.engine.cancel_post(post)  # it can't be called cancelled either
+    app.look()
+    assert app.post(post)["status"] == "unsure"
+    assert app.post(post)["detail"] == "Instagram did not say whether it took this. Look on Instagram: is it there?"
+    with pytest.raises(engine.Refused, match="First look"):
+        app.engine.retry_post(post)
+    assert "POST /v2/posts/ID/retries" not in fake.calls and "DELETE /v2/posts/ID" not in fake.calls
+    app.engine.resolve_post(post, {"posted": False})  # the person looked: not there
+    app.send()
+    assert app.post(post)["status"] == "posted" and fake.calls.count("POST /v2/posts/ID/retries") == 1
+
+
+def test_the_second_try_may_be_out_too(app):
+    """Try again got through, the line dropped before the outcome was known, and then Zernio was not sure."""
+    fake, post = app.fakes["instagram"], broken(app)
+
+    def call(method, url, **kw):
+        answer = app.real(method, url, **kw)
+        if url.endswith("/retries"):
+            next(iter(fake.posts.values())).update(status="failed", error=NO_ANSWER)
+            app.offline()
+        return answer
+
+    app.patch.setattr(base, "call", call)
+    app.engine.retry_post(post)
+    app.send()
+    assert app.post(post)["status"] == "approved"
+    app.online()
+    app.clock.ahead += timedelta(minutes=1)
+    app.send()
+    assert app.post(post)["status"] == "unsure" and fake.calls.count("POST /v2/posts/ID/retries") == 1
+
+
+def test_cancelled_while_nobody_knows_whether_it_is_out(app):
+    fake, post = app.fakes["instagram"], app.approve("instagram")
+    app.break_last_step("instagram", "after")
+    fake.live()[0].update(status="failed", error=NO_ANSWER)
+    app.reopen()
+    app.engine.cancel_post(post)
+    app.send()
+    assert app.post(post)["status"] == "unsure" and not app.post(post)["cancel"]
+
+
+# signed out for days
+
+
+def held(app, days):
+    """Planned at Zernio, and then Instagram signs it out: it holds the posts, and sends them all after a new sign-in."""
+    posts = [app.approve("instagram", app.video(f"h{n}", n), days=n) for n in days]
+    app.send(len(posts))
+    app.fakes["instagram"].accounts[0]["needsReconnection"] = True
+    for there in app.fakes["instagram"].posts.values():
+        there["leg"] = {"hold": {"reason": "account_inactive"}}
+    app.engine.check_connections()
+    return posts
+
+
+def test_posts_that_were_held_for_days_do_not_all_go_out_at_once(app):
+    fake, (first, second, later) = app.fakes["instagram"], held(app, (1, 2, 8))
+    app.clock.ahead += timedelta(days=1, hours=2)
+    app.look()
+    assert app.post(first)["status"] == "scheduled", "a little late is fine"
+    app.clock.ahead += timedelta(days=1, hours=4)
+    fake.plan = {"DELETE /v2/posts/ID": [fake.error(503, "down")] * 4}
+    app.look()
+    assert app.post(first)["status"] == "scheduled", "not taken back, so not called that"
+    app.look()
+    assert [app.post(p)["status"] for p in (first, second, later)] == ["failed", "failed", "scheduled"]
+    assert len(fake.posts) == 1 and "2 Instagram posts did not go out. It could not go out at its time" in app.alerts()
+    with pytest.raises(engine.Refused, match="Click Connect again next to Instagram. Open Connections to fix that first"):
+        app.engine.retry_post(first)
+    fake.accounts[0]["needsReconnection"] = False
+    app.engine.retry_post(first)
+    app.send()
+    assert app.post(first)["status"] == "processing" and len(fake.posts) == 2
+    assert parse_iso(app.post(first)["at"]).date() == app.clock.now().date()
+
+
+# hours without internet
+
+
+def test_no_internet_for_hours_costs_a_planned_post_nothing(app):
+    """Everything planned stays planned, and goes up when the internet is back."""
+    posts = [app.approve(p) for p in base.PLATFORMS]
+    app.offline()
+    for _ in range(9):
+        app.send(5)
+        app.clock.ahead += timedelta(minutes=31)
+    assert {app.post(p)["status"] for p in posts} == {"approved"} and "did not go out" not in app.alerts()
+    assert app.post(posts[0])["tries"] > 5
+    app.online()
+    app.send(4)
+    assert {app.post(p)["status"] for p in posts} == {"scheduled"}
+    assert all(len(app.live(p)) == 1 for p in base.PLATFORMS)
+
+
+@pytest.mark.parametrize("ahead", [{"hours": 1}, {"days": 0}])
+def test_no_internet_ends_some_time(app, ahead):
+    """A planned post three hours after its time, one for right now after the fifth try."""
+    post = app.approve("instagram", **ahead)
+    app.offline()
+    for _ in range(9):
+        app.send()
+        app.clock.ahead += timedelta(minutes=31)
+    assert app.post(post)["status"] == "failed" and "Couldn't reach Zernio" in app.post(post)["detail"]
+
+
+@pytest.mark.parametrize("days", [0, 2])
+def test_it_does_not_say_tomorrow_and_today(app, days):
+    """TikTok's own words end with "Try again tomorrow", and the program tries again by itself."""
+    post = app.approve("tiktok", days=days)
+    if days:
+        app.fakes["tiktok"].plan = {"POST /v2/posts": (429, {"error": {"code": "platform_limit", "message": "full"}},
+                                                       {"retry-after": "3600"})}
+    app.fakes["tiktok"].tiktok["canPostMore"] = bool(days)
+    app.send()
+    assert app.post(post)["status"] == "approved"
+    assert re.fullmatch(r"TikTok is not taking more posts( from this account)? right now\. I will try again (at|on) .+",
+                        app.post(post)["detail"])
+
+
+# uploading waiting videos again
+
+
+def test_one_video_that_can_not_be_renewed_does_not_hold_up_the_rest(app):
+    fake = app.fakes["instagram"]
+    posts = [app.approve("instagram", app.video(f"w{n}", n), days=20 + n) for n in range(3)]
+    app.send(3)
+    app.clock.ahead += timedelta(days=3)
+    fake.plan = {"PATCH /v2/posts/ID": fake.error(400, "invalid_resource_state")}
+    before = [app.post(p)["uploaded"] for p in posts]
+    app.engine._renew_media()
+    assert [app.post(p)["uploaded"] != old for p, old in zip(posts, before, strict=True)] == [False, True, True]
+    fake.calls.clear()
+    app.engine._renew_media()
+    assert not fake.calls, "not the whole video again every three minutes"
+    app.clock.ahead += timedelta(hours=7)
+    app.engine._renew_media()
+    assert app.post(posts[0])["uploaded"] != before[0]
+
+
+def test_somebody_signs_in_while_videos_are_uploaded_again(app):
+    """That takes minutes, and "not connected yet" would be wrong all that time."""
+    fake = app.fakes["tiktok"]
+    tiktok, fake.accounts = fake.accounts[1], [a for a in fake.accounts if a["platform"] != "tiktok"]
+    app.engine.check_connections()
+    for n in range(3):
+        app.approve("instagram", app.video(f"w{n}", n), days=20 + n)
+    app.send(3)
+    app.clock.ahead += timedelta(days=3)
+    app.engine.connect_zernio("tiktok")
+    app.on_upload(lambda: fake.accounts.append(tiktok))
+    fake.calls.clear()
+    app.engine._renew_media()
+    assert app.engine.state()["connections"]["tiktok"]["ok"] and fake.calls.count("PATCH /v2/posts/ID") == 3
+    app.clock.ahead += timedelta(days=3)
+    app.on_upload(app.engine._refresh_wanted.set)  # Check again
+    fake.calls.clear()
+    app.engine._renew_media()
+    assert fake.calls.count("PATCH /v2/posts/ID") == 1, "the rest can wait until that is answered"
+
+
+# logins and accounts
+
+
+def test_disconnect_waits_for_a_post_that_is_almost_out(app):
+    """Without the login nobody would ever hear how it ended."""
+    post = app.approve("youtube", days=0)
+    app.send()
+    assert app.post(post)["status"] == "processing"
+    with pytest.raises(engine.Refused, match="1 post for YouTube still has to go out"):
+        app.engine.disconnect("youtube")
+    app.clock.ahead += timedelta(minutes=16)  # it hangs over there
+    app.engine.disconnect("youtube")
+    app.look()
+    assert app.post(post)["status"] == "unsure" and "YouTube is not connected any more" in app.post(post)["detail"]
+
+
+@pytest.mark.parametrize("platform", ["youtube", "facebook"])
+def test_a_planned_post_whose_login_was_thrown_away(app, platform):
+    """It goes out by itself over there. After its time somebody has to say so, or it stays planned for ever."""
+    post = app.approve(platform)
+    app.send()
+    app.sign_out(platform)
+    app.engine.check_connections()
+    app.engine.disconnect(platform)
+    app.look()
+    assert app.post(post)["status"] == "scheduled" and "waiting for you" not in app.alerts()
+    app.clock.ahead += timedelta(days=2, minutes=20)
+    app.look()
+    assert app.post(post)["status"] == "unsure"
+    app.engine.resolve_post(post, {"posted": True})
+
+
+def test_not_asked_in_the_very_second(app):
+    """Posting takes a few minutes, so right at its time nobody could find it there yet."""
+    post = app.approve("youtube")
+    app.send()
+    app.patch.setattr(youtube, "_my_channels", lambda: {"UC2"})
+    app.fakes["youtube"].videos = {}
+    app.clock.ahead += timedelta(days=2, minutes=5)
+    app.look()
+    assert app.post(post)["status"] == "scheduled"
+    app.clock.ahead += timedelta(minutes=11)
+    app.look()
+    assert app.post(post)["status"] == "unsure"
+
+
+def test_an_old_answer_does_not_land_on_a_new_one(app):
+    """The switch to Zernio is pressed while the look at the old login is still under way."""
+    asked, answered, real = threading.Event(), threading.Event(), youtube.YouTube.check
+
+    def slow(self):
+        info = real(self)
+        asked.set()
+        answered.wait(10)
+        return info
+
+    app.patch.setattr(youtube.YouTube, "check", slow)
+    look = threading.Thread(target=app.engine.check_connections, args=(("youtube",),))
+    switch = threading.Thread(target=app.engine.change_settings, args=({"routes": {"youtube": "zernio"}},))
+    look.start()
+    assert asked.wait(10)
+    switch.start()
+    switch.join(1)
+    answered.set()
+    look.join(10), switch.join(10)
+    assert app.engine._connections["youtube"] | {"detail": ""} == {
+        "route": "zernio", "ok": True, "lost": False, "detail": "", "name": "@nova", "account": "acc_2"}
+
+
+@pytest.fixture
+def other_login(app):
+    """Another Page or channel is connected, or the first one again."""
+    page = secrets.get_json("facebook")
+
+    def connect(platform, other=True):
+        if platform == "facebook":
+            secrets.set_json("facebook", {"page_id": "555000999", "name": "Other", "token": PAGE_TOKEN} if other else page)
+        else:
+            app.patch.setattr(youtube, "_my_channels", lambda: {"UC2" if other else "UC1"})
+
+    return connect
+
+
+@pytest.mark.parametrize("platform", ["youtube", "facebook"])
+def test_a_post_only_goes_to_the_login_it_was_approved_for(app, other_login, platform):
+    post = app.approve(platform)
+    other_login(platform)
+    app.send()
+    assert app.post(post)["status"] == "failed" and "approved for another" in app.post(post)["detail"]
+    assert "Leave it" in app.post(post)["detail"] and not app.live(platform)
+    other_login(platform, False)
+    app.engine.retry_post(post)
+    app.send()
+    assert app.post(post)["status"] == "scheduled" and len(app.live(platform)) == 1
+
+
+def test_another_channel_after_the_last_piece(app, other_login):
+    """The first channel may have it, and the second one can't tell."""
+    post = app.approve("youtube")
+    app.break_last_step("youtube", "after")
+    app.reopen()
+    other_login("youtube")
+    app.send()
+    assert app.post(post)["status"] == "unsure" and "Look at the old channel" in app.post(post)["detail"]
+    assert len(app.live("youtube")) == 1
+
+
+@everywhere
+def test_try_again_while_signed_out(app, platform):
+    """Signing in comes first. Without it nobody can look, and the question "is it there?" would be no help."""
+    post = app.approve(platform)
+    app.send()
+    if platform == "youtube":
+        app.live(platform)[0]["upload"] = "failed"
+    elif platform == "facebook":
+        app.live(platform)[0]["broken"] = True
+    else:
+        app.live(platform)[0].update(status="failed", error={"category": "platform_error", "message": "Something"})
+    app.look()
+    assert app.post(post)["status"] == "failed"
+    app.sign_out(platform)
+    with pytest.raises(engine.Refused, match="Connections"):
+        app.engine.retry_post(post)
+    assert app.post(post)["status"] == "failed"
+
+
+# a post on a day that has gone by
+
+
+def test_after_try_again_the_calendar_shows_today(app):
+    """Zernio keeps the old time of a post it sends again."""
+    post = broken(app, hours=1)
+    app.clock.ahead += timedelta(hours=20)
+    app.engine.retry_post(post)
+    app.send()
+    app.store.update("posts", post, status="processing")  # over there it takes a few minutes
+    app.look()
+    assert app.post(post)["status"] == "posted"
+    assert app.clock.now() - parse_iso(app.post(post)["at"]) < timedelta(minutes=5)
+
+
+# the Mac's own question about the keys
+
+
+@pytest.fixture
+def keychain(app):
+    """All keys are in the Mac's Keychain, and somebody pressed Deny when it asked."""
+    kept, box = secrets._read(), types.SimpleNamespace(deny=True, asked=0)
+
+    def get_password(*_):
+        box.asked += 1
+        if box.deny:
+            raise RuntimeError("denied")
+        return json.dumps(kept)
+
+    app.patch.setitem(sys.modules, "keyring", types.SimpleNamespace(get_password=get_password))
+    app.patch.setattr(secrets, "_on_mac", lambda: True)
+    app.patch.setattr(secrets, "_held", None)
+    app.patch.setattr(youtube, "_access", ("", "", 0.0))
+    secrets._write({})
+    return box
+
+
+@pytest.mark.parametrize("ahead", [{"days": 2}, {"days": 0}])
+def test_one_deny_loses_nothing(app, keychain, ahead):
+    app.engine._read_key("zernio")
+    posts = [app.approve(p, **ahead) for p in base.PLATFORMS]
+    for _ in range(7):
+        app.send(5)
+        app.engine.check_connections()
+        app.clock.ahead += timedelta(minutes=31)
+    assert {app.post(p)["status"] for p in posts} == {"approved"} and keychain.asked == 1
+    here = app.engine.state()
+    assert all(c["ok"] for c in here["connections"].values()) and all(here["keys"][k] for k in ("zernio", "facebook"))
+    assert app.alerts().count(secrets.REFUSED) == 1 and "no longer connected" not in app.alerts()
+    with pytest.raises(engine.Refused, match="did not let me read your keys"):
+        app.engine.connect_zernio("tiktok")
+    keychain.deny = False
+    app.engine._refresh_wanted.set()  # Check again
+    app.engine._tend()
+    assert keychain.asked == 2 and secrets.REFUSED not in app.alerts()
+    app.send(4)
+    assert {app.post(p)["status"] for p in posts} <= {"scheduled", "processing", "posted"}
+    assert all(len(app.live(p)) == 1 for p in base.PLATFORMS)
+
+
+# the program itself breaks
+
+
+def test_a_fault_of_our_own_before_anything_left(app):
+    """The notes say that nothing is out, so there is nothing to ask."""
+    app.patch.setattr(zernio.Zernio, "_upload", lambda *a: 1 / 0)
+    post = app.approve("instagram")
+    app.send()
+    assert app.post(post)["status"] == "failed"
+    assert app.post(post)["detail"] == "Something broke while sending this to Instagram. Press Try again."
+
+    def cancelled(*a):
+        app.engine.cancel_post(post)
+        return 1 / 0
+
+    app.patch.setattr(zernio.Zernio, "_upload", cancelled)
+    app.engine.retry_post(post)
+    app.send()
+    assert (app.post(post)["status"], app.post(post)["detail"]) == ("cancelled", STOPPED)
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_a_fault_of_our_own_right_after_it_left(app, cancel):
+    """A cancel is not forgotten over that."""
+    post, keep = app.approve("instagram"), zernio.Zernio._keep
+
+    def fault(*a):
+        if cancel:
+            app.engine.cancel_post(post)
+        return 1 / 0
+
+    app.patch.setattr(zernio.Zernio, "_keep", fault)
+    app.send()
+    app.patch.setattr(zernio.Zernio, "_keep", keep)
+    if not cancel:
+        assert app.post(post)["status"] == "unsure" and "Look on Instagram" in app.post(post)["detail"]
+        return
+    assert app.engine.state()["posts"][0]["cancelling"] and "could not take this back yet" in app.post(post)["detail"]
+    app.clock.ahead += timedelta(minutes=1)
+    app.send()
+    assert app.post(post)["status"] == "cancelled" and not app.live("instagram")
+
+
+def test_quit_tells_what_is_left(app):
+    post = app.approve("youtube")
+    app.break_last_step("youtube", "after")
+    app.reopen()
+    app.engine.cancel_post(post)
+    with pytest.raises(engine.Refused, match=r"^1 post still has to be taken back\. Keep Mr\. Postman open"):
+        app.engine.quit(False)
+    app.approve("instagram"), app.approve("facebook")
+    with pytest.raises(engine.Refused, match=r"^2 posts still have to be uploaded\. 1 post still has to be taken back\. "):
+        app.engine.quit(False)
+
+
+def test_quit_does_not_wait_for_a_sign_in(app):
+    """"Keep Mr. Postman open until that is done", at every close, while only Connect again helps."""
+    posts = [app.approve("instagram", app.video(f"m{n}", n), days=n + 1) for n in range(3)]
+    app.fakes["instagram"].accounts[0]["needsReconnection"] = True
+    app.send(3)
+    assert app.engine.state()["jobs"]["sending"] == 0 and app.engine.quit(False) == {"ok": True}
+    app.store.update("posts", posts[0], status="sending")  # one that is on its way right now does end
+    with pytest.raises(engine.Refused, match=r"^1 post still has to be uploaded\. Keep"):
+        app.engine.quit(False)
+    app.store.update("posts", posts[0], status="approved")
+    app.approve("youtube")
+    assert app.engine.state()["jobs"]["sending"] == 1
+    with pytest.raises(engine.Refused, match=r"^1 post still has to be uploaded\. Keep"):
+        app.engine.quit(False)
+
+
+# Zernio's list is a little behind
+
+
+@pytest.mark.parametrize("tries", [1, 2])
+def test_a_look_that_comes_too_early(app, tries):
+    """Closed right after the last request, and opened again at once: the post is there, but not in the list yet. Taken
+    for "nothing is there", it was made a second time when the Mac came back two days later."""
+    fake, post, left = app.fakes["instagram"], app.approve("instagram"), [tries]
+
+    def last_step(method, url, **kw):
+        if (method, url[-6:]) != ("POST", "/posts"):
+            return app.real(method, url, **kw)
+        left[0] -= 1
+        if left[0]:  # a minute without an answer, and it never got there
+            app.clock.ahead += timedelta(seconds=50)
+            raise base.Lost(True)
+        app.real(method, url, **kw)
+        raise Crash
+
+    app.patch.setattr(base, "call", last_step)
+    with pytest.raises(Crash):
+        app.send()
+    app.reopen()
+
+    def behind(method, url, **kw):
+        if "/accounts" in url:
+            raise base.Lost(False)
+        answer = app.real(method, url, **kw)
+        if (method, url[-6:]) == ("GET", "/posts") and app.clock.now() < fake.live()[0]["made"] + timedelta(seconds=30):
+            answer.data["data"] = []
+        return answer
+
+    app.patch.setattr(base, "call", behind)
+    app.send()
+    app.online()
+    app.clock.ahead += timedelta(hours=25)
+    fake.replays.clear()  # Zernio knows a key for a day
+    app.send()
+    assert app.post(post)["status"] == "scheduled" and len(app.live("instagram")) == 1
+
+
+def test_a_lost_answer_and_then_a_no(app):
+    """The no is about the second try. The first one is there, only not in the list yet, so Cancel has to reach it."""
+    fake, post = app.fakes["instagram"], app.approve("instagram")
+    fake.plan = {"GET /v2/posts": (200, {"data": []}),
+                 "POST /v2/posts": [None, (429, {}, {"retry-after": "3600"})]}
+
+    def call(method, url, **kw):
+        answer = app.real(method, url, **kw)
+        if (method, url[-6:]) == ("POST", "/posts") and answer.ok:
+            raise base.Lost(True)
+        return answer
+
+    app.patch.setattr(base, "call", call)
+    app.send()
+    assert not fake.plan and len(app.live("instagram")) == 1
+    app.engine.cancel_post(post)
+    app.send()
+    assert app.post(post)["status"] == "cancelled" and not app.live("instagram")
+
+
+# "Not there, leave it"
+
+
+NOT_THERE = {"posted": False, "leave": True}
+
+
+@pytest.mark.parametrize("platform", ["youtube", "facebook"])
+def test_not_there_and_not_wanted(app, platform):
+    """Its login was thrown away, so nobody here can look, and "Send again" only came back with the same question."""
+    post = app.approve(platform)
+    app.send()
+    app.sign_out(platform)
+    app.engine.check_connections()
+    app.engine.disconnect(platform)
+    app.clock.ahead += timedelta(days=2, minutes=20)
+    app.look()
+    app.engine.resolve_post(post, {"posted": False})
+    app.send()
+    assert app.post(post)["status"] == "unsure" and "no longer connected" not in app.alerts(), "nobody misses it"
+    app.clock.ahead += timedelta(minutes=16)
+    assert app.engine.resolve_post(post, NOT_THERE)["cancelling"]
+    app.send()
+    assert app.post(post)["status"] == "cancelled" and app.alerts() == ""
+    assert app.engine.delete_video("v1") == {"ok": True}
+
+
+def test_cancelled_and_nobody_knows_whether_it_is_out(app):
+    """The person looks: it is not there. Sending it was the only way on."""
+    fake, post = app.fakes["instagram"], app.approve("instagram", days=0)
+    app.send()
+    fake.live()[0].update(status="failed", error=NO_ANSWER)
+    app.look()
+    assert app.post(post)["status"] == "unsure"
+    app.engine.resolve_post(post, NOT_THERE)
+    app.send()
+    assert app.post(post)["status"] == "cancelled" and not app.live("instagram")
+    assert "POST /v2/posts/ID/retries" not in fake.calls and fake.calls.count("POST /v2/posts") == 1
+
+
+@pytest.mark.parametrize("answer", ["signed in", "its time is over"])
+@everywhere
+def test_not_there_yet_is_not_never(app, platform, answer):
+    """Nobody can see a planned post before its time. So it is looked for and taken back like after any other cancel."""
+    post = app.approve(platform)
+    app.break_last_step(platform, "after")
+    app.reopen()
+    app.sign_out(platform)
+    app.send()
+    assert app.post(post)["status"] == "unsure" and len(app.live(platform)) == 1
+    app.engine.resolve_post(post, NOT_THERE)
+    app.send()
+    assert app.post(post)["status"] == "approved" and "is not cancelled on" in app.alerts()
+    if answer == "its time is over":
+        app.clock.ahead += timedelta(days=2, minutes=20)
+        app.send()
+        if platform in ("youtube", "facebook"):  # now it can be seen, so what was said before that is asked once more
+            assert app.post(post)["status"] == "unsure" and "may or may not be on" in app.alerts()
+            app.engine.resolve_post(post, NOT_THERE)
+            app.send()
+            assert app.post(post)["status"] == "cancelled" and app.engine.delete_video("v1") == {"ok": True}
+            return
+        app.live(platform)[0]["leg"] = {"hold": {"reason": "account_inactive"}}  # and sends it after the next sign-in
+        assert app.post(post)["status"] == "approved"
+    app.sign_out(platform, False)
+    app.clock.ahead += timedelta(minutes=31)
+    app.send()
+    assert app.post(post)["status"] == "cancelled" and "is not cancelled on" not in app.alerts()
+    assert not app.live(platform)
+
+
+def test_not_there_yet_on_another_channel(app):
+    """"Cancelled before it went out", said the app, and the video was public on the old channel."""
+    post = app.approve("youtube")
+    app.break_last_step("youtube", "after")
+    app.reopen()
+    app.patch.setattr(youtube, "_my_channels", lambda: {"UC2"})
+    app.send()
+    assert app.post(post)["status"] == "unsure"
+    app.engine.resolve_post(post, NOT_THERE)
+    app.send()
+    app.clock.ahead += timedelta(days=2, minutes=20)
+    app.send()
+    assert app.live("youtube") and app.post(post)["status"] == "unsure" and not app.post(post)["cancel"]
+    app.engine.resolve_post(post, {"posted": True})
+    assert app.post(post)["status"] == "posted" and app.alerts() == ""
+
+
+# a whole month to upload, and something is wrong
+
+
+CARD = (402, {"error": {"code": "payment_required", "details": {"paymentReason": "card_verification_required"}}})
+
+
+@pytest.mark.parametrize("trouble", ["signed out", "card", "parked"])
+def test_a_month_waits_until_it_is_put_right(app, trouble):
+    """All of them turned red within a minute, each with its own Try again."""
+    fake = app.fakes["instagram"]
+    posts = [app.approve("instagram", app.video(f"m{n}", n), days=n + 1) for n in range(4)]
+    app.send()
+    if trouble == "card":
+        fake.plan = {"POST /v2/posts": [CARD] * 6}
+    elif trouble == "parked":
+        fake.accounts[0]["status"] = "parked"
+    else:
+        fake.accounts[0]["needsReconnection"] = True
+    app.send(3)
+    assert [app.post(p)["status"] for p in posts] == ["scheduled", "approved", "approved", "approved"]
+    said = app.alerts()
+    assert "did not go out" not in said and "Keep Mr. Postman open" not in said
+    if trouble != "signed out":
+        assert ("3 posts not uploaded yet. " + ("Zernio wants to check your card" if trouble == "card" else
+                "Your Instagram account is parked in Zernio. Turn it back on at zernio.com. I will try again")) in said
+        app.clock.ahead += timedelta(hours=1)
+        app.send(3)
+    else:
+        assert "Instagram is no longer connected" in said and "not uploaded yet" not in said
+        fake.accounts[0]["needsReconnection"] = False
+        app.engine.check_connections()  # and they go on right away
+    fake.plan, fake.accounts[0]["status"] = {}, "connected"
+    app.clock.ahead += timedelta(hours=0 if trouble == "signed out" else 1)
+    app.send(3)
+    assert {app.post(p)["status"] for p in posts} == {"scheduled"} and len(app.live("instagram")) == 4
+
+
+def test_signed_out_until_it_is_too_late(app):
+    post = app.approve("instagram", hours=1)
+    app.fakes["instagram"].accounts[0]["needsReconnection"] = True
+    for _ in range(9):
+        app.send()
+        app.clock.ahead += timedelta(minutes=31)
+    assert app.post(post)["status"] == "failed" and "Click Connect again" in app.post(post)["detail"]
+    assert not app.live("instagram")
+
+
+def test_a_broken_login_with_posts_still_to_upload(app):
+    """"Cancel or wait for that first" was no help: waiting changes nothing."""
+    app.approve("youtube")
+    app.sign_out("youtube")
+    app.send()
+    with pytest.raises(engine.Refused, match="still has to go out. Press Connect again to keep it, or cancel it first"):
+        app.engine.disconnect("youtube")
+
+
+def test_it_says_why_nothing_goes_up(app):
+    """"Keep Mr. Postman open until uploading finishes" helps nobody when Zernio is down for a day."""
+    app.approve("instagram")
+    app.offline()
+    for _ in range(5):
+        assert "Keep Mr. Postman open until uploading finishes: 1 post to go." in app.alerts()
+        app.send()
+        app.clock.ahead += timedelta(minutes=31)
+    assert "1 post not uploaded yet. Couldn't reach Zernio." in app.alerts() and "Keep Mr." not in app.alerts()
+
+
+def test_one_that_is_stuck_does_not_speak_for_the_others(app):
+    """"6 posts not uploaded yet. Facebook wants a break", while five of them were going up to Instagram."""
+    fake = app.fakes["facebook"]
+    app.approve("facebook", days=1)
+    fake.plan = {"POST /v27.0/ID/video_reels": [fake.error(4)] * 40}
+    for _ in range(5):
+        app.send()
+        app.clock.ahead += timedelta(minutes=90)
+    for n in range(5):
+        app.approve("instagram", app.video(f"m{n}", n), days=n + 5)
+    assert "1 post not uploaded yet. Facebook" in app.alerts()
+    assert "Keep Mr. Postman open until uploading finishes: 5 posts to go." in app.alerts()
+
+
+# waiting videos that can't be uploaded again
+
+
+def test_no_uploads_for_an_account_that_is_signed_out(app):
+    """Zernio refuses the new copy afterwards, so it was uploaded again and again for nothing."""
+    fake = app.fakes["instagram"]
+    held(app, (12, 13))
+    app.clock.ahead += timedelta(days=3)
+    fake.calls.clear()
+    app.engine._renew_media()
+    assert not fake.calls and "Open Mr. Postman once a week" not in app.alerts()
+    fake.accounts[0]["needsReconnection"] = False
+    app.engine.check_connections()
+    app.engine._renew_media()
+    assert fake.calls.count("PATCH /v2/posts/ID") == 2 and "Open Mr. Postman once a week" in app.alerts()
+
+
+def test_a_waiting_video_whose_file_is_gone(app):
+    """It can't be uploaded again, and opening the app once a week does not help."""
+    for platform in ("tiktok", "instagram"):
+        app.approve(platform, days=9)
+    app.approve("instagram", app.video("v2"), days=9)
+    app.send(3)
+    file = app.engine.paths.videos_dir() / "v1.mp4"
+    data = file.read_bytes()
+    file.unlink()
+    assert ("The file for “v1” is gone from your Videos folder. Put it back, or its Instagram and TikTok posts may not go "
+            "out.") in app.alerts() and "Open Mr. Postman once a week" in app.alerts()
+    (app.engine.paths.videos_dir() / "v2.mp4").unlink()
+    assert "2 videos are gone from your Videos folder. Put them back, or their" in app.alerts()
+    assert "Open Mr. Postman once a week" not in app.alerts()
+    file.write_bytes(data)
+    assert "The file for “v2”" in app.alerts() and "its Instagram post may not go out" in app.alerts()
+
+
+def test_the_way_out_when_the_file_is_gone(app):
+    """"Press New clips on it" is no way out while the same video is planned somewhere else."""
+    post, planned = broken(app), app.approve("youtube")
+    app.send()
+    (app.engine.paths.videos_dir() / "v1.mp4").unlink()
+    with pytest.raises(engine.Refused, match="Put it back, then press Try again. Or press Leave it."):
+        app.engine.retry_post(post)
+    assert app.post(planned)["status"] == "scheduled"
+    app.approve("facebook", app.video("v2"))
+    (app.engine.paths.videos_dir() / "v2.mp4").unlink()
+    app.send()
+    assert "Put it back, then press Try again. Or press Leave it." in app.alerts()
+
+
+# a move whose answer got lost, and a login that is gone
+
+
+def test_moved_then_signed_out(app):
+    """Zernio has the new day, the calendar still the old one. It is not late, so it is not taken back."""
+    fake, post = app.fakes["instagram"], app.approve("instagram", hours=5)
+    app.send()
+
+    def call(method, url, **kw):
+        answer = app.real(method, url, **kw)
+        if method == "PATCH":
+            raise base.Lost(True)
+        return answer
+
+    app.patch.setattr(base, "call", call)
+    with pytest.raises(engine.Refused, match="did not let me move this"):
+        app.engine.move_post(post, {"when": (app.clock.now() + timedelta(days=6)).isoformat()})
+    app.online()
+    fake.accounts[0]["needsReconnection"] = True
+    fake.live()[0]["leg"] = {"hold": {"reason": "account_inactive"}}
+    app.clock.ahead += timedelta(hours=20)
+    app.look()
+    assert app.post(post)["status"] == "scheduled" and len(fake.live()) == 1
+    assert parse_iso(app.post(post)["at"]) > app.clock.now() + timedelta(days=5)
+
+
+@pytest.mark.parametrize("act", ["cancel", "move"])
+@pytest.mark.parametrize("platform", ["youtube", "facebook"])
+def test_a_button_that_finds_the_login_gone(app, platform, act):
+    """It said to press Connect again, but Connections still showed the platform as connected, without that button."""
+    post = app.approve(platform)
+    app.send()
+    app.sign_out(platform)
+    with pytest.raises(engine.Refused, match="did not let me"):
+        if act == "cancel":
+            app.engine.cancel_post(post)
+        else:
+            app.engine.move_post(post, {"when": (app.clock.now() + timedelta(days=4)).isoformat()})
+    assert not app.engine.state()["connections"][platform]["ok"] and "no longer connected" in app.alerts()
+
+
+def test_the_mac_said_no_and_nothing_was_there(app, keychain):
+    """The Zernio key went into the file and works. YouTube and Facebook were never set up, so no key is missing."""
+    app.store.set_setting("_keys", {})
+    app.engine._connections.clear()
+    app.engine._read_key("zernio")
+    app.engine.save_key("zernio", {"value": ZERNIO_KEY})
+    app.engine.check_connections()
+    here = app.engine.state()
+    assert here["connections"]["instagram"]["ok"] and here["alerts"] == []
+    assert here["connections"]["youtube"]["detail"] == "YouTube is not connected yet."

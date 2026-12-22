@@ -16,6 +16,8 @@ from pathlib import Path
 
 import httpx
 
+from .. import secrets
+
 PLATFORMS = ("instagram", "tiktok", "youtube", "facebook")
 NAMES = {"instagram": "Instagram", "tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook"}
 
@@ -92,6 +94,7 @@ FLAGS = {
     "cancelled": False,  # someone took it back on the platform's side
     "gone": False,  # the platform no longer has it
     "broken": False,  # the upload itself went wrong over there, so sending it again needs a new one
+    "unconfirmed": False,  # it says failed, but may be out all the same: only the person can look
 }
 
 
@@ -102,7 +105,8 @@ class Publisher:
     def check(self) -> dict:
         """{"ok", "name", "detail", "passing"}. Never raises. passing: it failed, but only for now.
 
-        Zernio adds "account", the id behind the name. send() wants it back in o.options["account"].
+        When it works also "account", the id behind the name. send() wants it back in o.options["account"]: a post never
+        goes to another account than the one it was approved for.
         """
         raise NotImplementedError
 
@@ -243,6 +247,11 @@ def busy(who: str, maybe_sent: bool = False, retry_after: float | None = None) -
 def unsure(who: str) -> PublishError:
     return PublishError(f"The connection to {who} dropped at the moment of posting, so it may already be out.",
                         retryable=True, maybe_sent=True, code="unsure")
+
+
+def no_key(problem: PublishError) -> PublishError:
+    """For a key or login that is not there. Really gone, or did the Mac only not hand it over?"""
+    return PublishError(secrets.REFUSED, retryable=True, code="locked") if secrets.refused() else problem
 
 
 # --- files -------------------------------------------------------------------------------------

@@ -16,6 +16,7 @@ from .base import NAMES, Lost, Outgoing, Progress, Publisher, PublishError, Repl
 BASE = "https://api.zernio.com/v2"
 SECRET = "zernio"
 WHO = "Zernio"
+DASHBOARD = "https://zernio.com/dashboard"
 
 # Zernio's temporary storage is emptied after 7 days, so an older upload is not trusted.
 UPLOAD_LIFE = timedelta(days=5)
@@ -96,7 +97,8 @@ class Zernio(Publisher):
             other = None if wanted else next((a for a in self._accounts(self.platform) if not _account_problem(a)), None)
             if other:  # signed in with that one on purpose, or by accident?
                 text += f" To use {_account_name(other)} instead of {_account_name(account)}, press Disconnect."
-            raise PublishError(text, reconnect="Connect again" in problem, code="account")
+            raise PublishError(text, reconnect="Connect again" in problem, code="account",
+                               url=DASHBOARD if "zernio.com" in problem else None)
         return account
 
     def check(self) -> dict:
@@ -173,11 +175,11 @@ class Zernio(Publisher):
         asked = False
         if p.get("posting"):
             # The last run stopped right around the create call. Look before doing anything else.
-            found = self._find(p)
+            tried = base.parse(p["posting"])
+            found = self._find(p, None if o.cancelled else tried)
             if found:
                 return self._keep(p, found)
-            began = base.parse(p["posting"])
-            if o.cancelled and began and base.now() - began < STILL_COMING:
+            if o.cancelled and tried and base.now() - tried < STILL_COMING:
                 raise base.unsure(WHO)
             asked = True
             p.put(posting=False)  # looked, and nothing is there
@@ -291,30 +293,31 @@ class Zernio(Publisher):
         """The one step that posts. Every way out either knows what happened or says it does not."""
         if not p.get("key") or p.get("body") != body:
             p.put(key=str(uuid.uuid4()), body=body)
-        maybe = asked or p.get("posting", False)  # an earlier try got no answer
-        if not p.get("posting"):
-            p.put(posting=base.stamp(base.now()))
-        # No saving between tries: a save is where the app may stop us, and by then one may have got through.
+        maybe, lost = asked, None  # did an earlier try get no answer, and when was the last one of this run?
         why, began = base.offline(WHO), base.now()
         for n in range(5):
             if n:
                 base.sleep(min(2**n, 15))
                 if base.now() - began > base.SLEPT:
                     raise base.offline(WHO, maybe_sent=True)
+            # Every try is noted: the next run has to know how long ago the last one was. The note is there from the
+            # first try on, so the app does not stop here for a cancel when one may have got through.
+            p.put(posting=base.stamp(base.now()))
             try:
                 r = _call("POST", "/posts", json=body, headers={"Idempotency-Key": p["key"]})
             except Lost as e:
-                maybe = maybe or e.sent
+                if e.sent:
+                    maybe, lost = True, base.now()
                 continue
             if r.ok and r.data.get("id"):  # 201 = waiting for its time, 202 = going out now
                 return self._keep(p, r.data)
             error = _error(r)
             code, details = error.get("code"), error.get("details") or {}
             if r.ok or r.status >= 500:
-                maybe = True
+                maybe, lost = True, base.now()
                 continue
             if code == "idempotency_conflict":  # our first try is still being worked on
-                maybe = True
+                maybe, lost = True, base.now()
                 base.sleep(min(_pause(r), 30))
                 continue
             if r.status == 429 and details.get("scope") and _pause(r) <= LONGEST_WAIT:
@@ -322,7 +325,7 @@ class Zernio(Publisher):
                 base.sleep(_pause(r))  # refused at the door: nothing was done
                 continue
             if maybe or code in ("duplicate_content", "idempotency_key_reused") or r.status == 429:
-                found = self._find(p)
+                found = self._find(p, lost)
                 if found:
                     return self._keep(p, found)
             if code == "idempotency_key_reused" or (
@@ -339,15 +342,16 @@ class Zernio(Publisher):
                     code="duplicate")
             raise _refusal(r, self.name)
         if maybe:
-            found = self._find(p)
+            found = self._find(p, lost)
             if found:
                 return self._keep(p, found)
             raise base.unsure(WHO)
         p.put(posting=False)
         raise why
 
-    def _find(self, p: Progress) -> dict | None:
-        """The post carrying our id, if Zernio has it. Asked only when one may have been made."""
+    def _find(self, p: Progress, tried: datetime | None = None) -> dict | None:
+        """The post carrying our id, if Zernio has it. Asked only when one may have been made. tried: when that was, if
+        it was just now. Then "not there" may only mean "not there yet", so it waits a little and looks once more."""
         try:
             # Hidden = posted, then removed from Zernio's own list. That counts as sent too.
             posts = _api("GET", "/posts", params={"externalId": p["external_id"], "limit": 10,
@@ -355,14 +359,22 @@ class Zernio(Publisher):
         except PublishError as e:
             e.maybe_sent = True
             raise
-        return next((x for x in posts if x.get("externalId") == p["external_id"] and x.get("status") != "cancelled"),
-                    None)
+        found = next((x for x in posts if x.get("externalId") == p["external_id"] and x.get("status") != "cancelled"),
+                     None)
+        early = STILL_COMING - (base.now() - tried) if tried else timedelta()
+        if found or early <= timedelta():
+            return found
+        base.sleep(min(early, STILL_COMING).total_seconds())
+        return self._find(p)
 
     def _clear_dead(self, post_id: str | None) -> bool:
         """Is the "duplicate" only our own failed try? Then remove it, so it stops blocking the new one."""
         r = _api("GET", f"/posts/{post_id}", errors=(403, 404)) if post_id else None
         # Posts made by this app carry an id of ours; anything else in there is none of our business.
-        if not r or not r.ok or not r.data.get("externalId") or self._read(r.data).state != "failed":
+        if not r or not r.ok or not r.data.get("externalId"):
+            return False
+        old = self._read(r.data)
+        if old.state != "failed" or old.extra["unconfirmed"]:
             return False
         return _api("DELETE", f"/posts/{post_id}", errors=(400, 403, 404, 409)).ok
 
@@ -381,16 +393,20 @@ class Zernio(Publisher):
             e.maybe_sent = True
             raise
         result = self._read(r.data, p.get("upload")) if r.ok else None
+        if result and p.get("looked"):
+            result.extra["unconfirmed"] = False  # the person looked, and it is not there
         if result is None or result.extra.get("cancelled"):
             # Taken back before it went out, or the person looked and says it is not there.
             p.restart(external_id=str(uuid.uuid4()), upload=p.get("upload"))
             return None
-        if result.state != "failed" or o.cancelled:
+        if result.state != "failed" or result.extra["unconfirmed"] or o.cancelled:
             return result
         post_id = p["remote_id"]
         if _age(p.get("upload") or {}) > timedelta(days=1):
             self._swap_media(p, post_id, o.video_path)
         o.stop_here()  # our notes say it is there, but it failed, so nothing is out
+        if p.get("looked"):
+            p.put(looked=False)  # that was about the last try, not about this one
         # Zernio's own retry is the safe one: it skips anything that did get out.
         try:
             r = _call("POST", f"/posts/{post_id}/retries", json={})
@@ -450,6 +466,8 @@ class Zernio(Publisher):
         if now.state == "processing":
             raise PublishError(f"{self.name} is posting it right now, so it can't be stopped. "
                                f"Delete it in the {self.name} app if you don't want it.", code="already_out")
+        if now.extra["unconfirmed"]:
+            raise PublishError(now.detail, code="unconfirmed")
         r = _api("DELETE", f"/posts/{remote_id}", errors=(400, 403, 404, 409))
         if not r.ok and r.status != 404:
             raise PublishError(f"It just went out, so it can't be stopped. Delete it in the {self.name} app.",
@@ -484,7 +502,10 @@ class Zernio(Publisher):
         elif part == "failed" or whole == "failed":
             error = leg.get("error") or {}
             out.state = "failed"
-            out.detail = self._why(error, leg.get("platformError") or {})
+            # Zernio says "Instagram did not confirm ..." when it does not know itself whether the post is out.
+            out.extra["unconfirmed"] = "did not confirm" in str(error.get("message") or "").lower()
+            out.detail = (f"{self.name} did not say whether it took this. Look on {self.name}: is it there?"
+                          if out.extra["unconfirmed"] else self._why(error, leg.get("platformError") or {}))
             out.extra["needs_reconnect"] = error.get("category") == "auth_expired"
         elif part == "cancelled" or whole == "cancelled":
             out.state, out.detail, out.extra["cancelled"] = "failed", "This post was cancelled in Zernio.", True
@@ -585,8 +606,8 @@ def _age(upload: dict) -> timedelta:
 def _tidy(key: str | None) -> str:
     key = (key or "").strip()
     if not key:
-        raise PublishError("Zernio is not set up yet. Paste your Zernio key in Connections.",
-                           reconnect=True, code="no_key")
+        raise base.no_key(PublishError("Zernio is not set up yet. Paste your Zernio key in Connections.",
+                                       reconnect=True, code="no_key"))
     if not key.startswith("sk_") or not key.isascii() or len(key.split()) != 1:
         raise PublishError("That is not a Zernio key. It starts with sk_ and has no spaces.", code="bad_key")
     return key
@@ -670,7 +691,8 @@ def _refusal(r: Reply, name: str = "") -> PublishError:
         "workspace_deletion_scheduled": "Your Zernio account is being deleted. Sign in at zernio.com to stop that.",
     }
     if code in known:
-        return PublishError(known[code], reconnect="Click" in known[code], code=code)
+        return PublishError(known[code], reconnect="Click" in known[code], code=code,
+                            url=DASHBOARD if "zernio.com" in known[code] else None)
     if code == "platform_api_error":
         return PublishError(f"{name} did not take it: {message or 'no reason given'}", code=code)
     return PublishError(f"Zernio did not take it: {message or 'no reason given'}", code=code or "refused")
@@ -681,7 +703,7 @@ def _billing(code: str, details: dict) -> PublishError:
     parts = urlsplit(url)
     host = parts.hostname or ""
     if parts.scheme != "https" or not (host == "zernio.com" or host.endswith(".zernio.com")):
-        url = "https://zernio.com/dashboard"
+        url = DASHBOARD
     reason = details.get("paymentReason") or code
     if reason == "free_tier_exceeded":
         have = f" and you have {details['currentAccountCount']}" if details.get("currentAccountCount") else ""

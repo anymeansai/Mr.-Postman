@@ -30,7 +30,7 @@ from PIL import Image, ImageCms
 
 from postman import engine as engine_module
 from postman import server, textart  # noqa: F401  textart is real here, so it has to meet the real ff before the stand-in
-from postman.engine import Engine, Refused, busiest_day, clean_name, plan_times, scrub
+from postman.engine import Engine, Refused, busiest_day, clean_name, plan_times, scrub, song_name
 from postman.store import Store, iso, parse_iso
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -359,7 +359,8 @@ def parts(tmp_path, monkeypatch):
         "planner": module("planner", plan_batch=p.plan_batch),
         "render": module("render", render=p.render),
         "ff": module("ff", run=lambda args: Path(args[-1]).write_bytes(b"RIFF wav copy")),
-        "secrets": module("secrets", get=p.secrets.get, set=p.secrets.__setitem__, delete=lambda n: p.secrets.pop(n, None)),
+        "secrets": module("secrets", get=p.secrets.get, set=p.secrets.__setitem__, delete=lambda n: p.secrets.pop(n, None),
+                          refused=lambda: False),
         "publish": module(
             "publish", get=p.world.get, PublishError=PublishError, Outgoing=lambda **k: types.SimpleNamespace(**k)
         ),
@@ -636,7 +637,7 @@ def test_song_goes_in_and_can_be_played(app):
         "POST",
         "/api/songs",
         files={
-            "file": ("Someone - Night Bus.wav", b"RIFF" + bytes(range(256)) * 40),
+            "file": ("Someone - Night Bus (master v3).wav", b"RIFF" + bytes(range(256)) * 40),
             "cover": ("cover.png", picture.getvalue()),
         },
     )
@@ -700,6 +701,46 @@ def test_bad_uploads_get_plain_answers(app):
     assert not list(app.engine.uploads.iterdir()) and not app.state()["songs"]  # nothing left lying around
 
 
+def test_new_song_details_leave_a_failed_post_its_words(app):
+    """The other places hold on to the video, so it could not be approved with new words, and Try again would say no for
+    ever."""
+    song = app.add_song()
+    video, free = app.videos(2, song)
+    for v in (video, free):
+        app.world.trouble.append(PublishError("The file arrived damaged."))
+        failed = app.approve([v], ["facebook"])[0]["id"]
+        app.wait_post(failed, "failed")
+        if v == video:
+            post = failed
+            app.wait_post(app.approve([v], ["instagram"])[0]["id"], "posted")
+    app.ok("PATCH", f"/api/songs/{song['id']}", {"hashtags": ["new"]})
+    words = app.video(video)["captions"]
+    assert "#new" in words["tiktok"]["caption"] and "#new" not in words["facebook"]["caption"] + words["instagram"]["caption"]
+    app.ok("POST", f"/api/posts/{post}/retry")
+    app.wait_post(post, "posted")
+    assert "#new" in app.video(free)["captions"]["facebook"]["caption"]  # nothing holds on to this one
+    assert "approve it again" in app.no("POST", f"/api/posts/{failed}/retry")
+
+
+def test_new_words_after_new_cover_art(app):
+    """The picture the video was made with was thrown away when the new one came."""
+    song = app.add_song()
+
+    def cover(colour):
+        file = io.BytesIO()
+        Image.new("RGB", (40, 40), colour).save(file, "PNG")
+        app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", file.getvalue())})
+
+    cover("red")
+    (video,) = app.videos(1, song)
+    old = app.parts.rendered[-1]["cover_path"]
+    cover("blue")
+    assert not Path(old).exists()
+    app.ok("PATCH", f"/api/videos/{video}", {"hook": "new words"})
+    until(lambda: app.video(video)["status"] == "ready")
+    assert Path(app.parts.rendered[-1]["cover_path"]).exists() and app.parts.rendered[-1]["hook"]["text"] == "new words"
+
+
 def test_a_song_that_cannot_be_read(app):
     app.parts.broken_song = ZeroDivisionError("numpy exploded")
     song = app.add_song()
@@ -730,6 +771,30 @@ def test_aiff_gets_a_copy_chrome_can_play(app):
 )
 def test_file_names_are_only_names(given, kept):
     assert clean_name(given) == kept
+
+
+@pytest.mark.parametrize(
+    "file, name",
+    [
+        ("Nova - Night Drive (master v3)", "Nova - Night Drive"),
+        ("Night Drive - Master", "Night Drive"),
+        ("night_drive_mixdown_FINAL_v12", "night_drive"),
+        ("Night Drive [Mastered] 24bit", "Night Drive"),
+        ("Night Drive premaster-2 24 bit", "Night Drive premaster-2"),
+        ("Night Drive (VIP)", "Night Drive (VIP)"),
+        ("Masterplan v", "Masterplan v"),
+        ("Final", "Final"),
+        ("_master", "_master"),
+        ("Nova - Night Drive (VIP v2)", "Nova - Night Drive (VIP v2)"),  # half a bracket went into the posts
+        ("Night Drive (Original Mix v3)", "Night Drive (Original Mix v3)"),
+        ("Night Drive (VIP) [Final Master 24bit]", "Night Drive (VIP)"),
+        ("Night Drive final master", "Night Drive"),
+        ("Nova - Dungeon Master", "Nova - Dungeon Master"),
+        ("Nova - Grand Final_v2", "Nova - Grand Final"),
+    ],
+)
+def test_studio_words_stay_out_of_the_posts(file, name):
+    assert song_name(file) == name
 
 
 def test_uploads_land_in_the_right_folder(app):

@@ -116,6 +116,20 @@ def test_refused_keychain_keeps_every_key(mac, monkeypatch, caplog):
     assert KEY not in caplog.text
 
 
+def test_after_a_no_it_can_be_asked_again(mac, monkeypatch):
+    """The person pressed Deny by accident, and then Check again."""
+    secrets.set("zernio", KEY)
+    start_again(monkeypatch)
+    assert not secrets.refused()
+    mac.locked, mac.asked = True, 0
+    assert secrets.get("zernio") is None and secrets.refused()
+    secrets.ask_again()
+    mac.locked = False
+    assert secrets.get("zernio") == KEY and not secrets.refused() and mac.asked == 2
+    secrets.ask_again()  # there was no no, so there is nothing to ask
+    assert secrets.get("zernio") == KEY and mac.asked == 2
+
+
 def test_keychain_that_reads_but_does_not_write(mac, monkeypatch):
     secrets.set("zernio", KEY)
     secrets.set("pixabay", "pix")

@@ -214,7 +214,7 @@ def _run(first_port: int, browser: bool) -> int:
         left = engine.uploading()
         engine.stop()
     with contextlib.suppress(OSError):  # the Terminal window may be gone already
-        print("\nMr. Postman is closed." + (f" {left} still to upload: open it again to carry on." if left else ""),
+        print("\nMr. Postman is closed." + (f" {left} still to upload or take back: open it again to carry on." if left else ""),
               flush=True)
     return 0
 

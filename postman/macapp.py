@@ -60,7 +60,7 @@ def main():
         """A post can wait hours for its next try, so there must always be a way to close anyway."""
         with asking:
             if window.create_confirmation_dialog(
-                    "Still uploading", f"{waiting} post{'s have' if waiting > 1 else ' has'} not been handed over yet. "
+                    "Still busy", f"{waiting} post{'s are' if waiting > 1 else ' is'} still being uploaded or taken back. "
                     "Press Cancel to keep Mr. Postman open until that is done. Press OK to close it anyway. "
                     "Then it carries on the next time you open it."):
                 sure.set()

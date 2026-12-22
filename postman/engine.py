@@ -57,6 +57,8 @@ MEDIA_LIFE = 7 * DAY  # how long Zernio surely keeps a waiting video
 RENEW_AFTER = 2 * DAY
 KEYS = ("pixabay", "zernio", "youtube_client", "facebook")
 TOO_LATE = "Its time went by before it could be uploaded. Press Try again to post it now."
+HELD_TOO_LONG = "It could not go out at its time, so I took it back. Press Try again to post it now."
+PUT_BACK = "Put it back, then press Try again. Or press Leave it."  # New clips is not there while other places have the video
 
 
 class Refused(Exception):
@@ -143,6 +145,21 @@ def bin_file(path: str | Path | None) -> None:
         except OSError:
             pass
     path.unlink(missing_ok=True)
+
+
+# "Grand Final" and "Dungeon Master" stay: written like a name, with only a space in front, it may be part of the name.
+_LEFTOVER = re.compile(r"[\s_\-(\[]+(?!(?<=\w )(?-i:Final|Master)$)((final )?master(ed)?|final|mix ?down|premaster|v\d+|"
+                       r"\d{2} ?bit)[)\]]*$", re.I)
+
+
+def song_name(stem: str) -> str:
+    """A file name like "Night Drive (master v3)" without what only matters in the studio: this goes into the posts."""
+    name, before, whole = stem, None, stem
+    while name != before:
+        name, before = _LEFTOVER.sub("", name), name
+        if name.strip() and all(name.count(a) == name.count(b) for a, b in ("()", "[]")):
+            whole = name  # never half a bracket: "Night Drive (VIP v2)" stays as it is
+    return whole
 
 
 def join(names) -> str:
@@ -264,6 +281,10 @@ class Engine:
         self._maybe_moved: set[str] = set()  # posts with maybe a new time over there: the answer to the move got lost
         self._refresh_wanted = threading.Event()
         self._refresh_done = threading.Event()
+        self._no_renew: dict[str, datetime] = {}  # post -> until when not to upload its video again: that just failed
+        self._keys_refused: set[str] = set()  # platforms whose key the Mac did not hand over
+        # One check per platform at a time, so an old answer never lands on top of a new one.
+        self._checking = {platform: threading.RLock() for platform in PLATFORMS}
         self._connections: dict[str, dict] = self.store.setting("_connections", {})
         self.uploads = self.paths.cache_dir() / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
@@ -362,7 +383,7 @@ class Engine:
         if Path(name).suffix.lower() not in SONG_TYPES:
             raise Refused("That is not a song file I can read. Use WAV, MP3, AIFF, FLAC or M4A.")
         picture = self._read_cover(cover) if cover else None  # a bad picture stops here, before anything is kept
-        stem = Path(name).stem
+        stem = song_name(Path(name).stem)
         guess_artist, dash, guess_title = stem.partition(" - ")
         kept = place(audio, self.paths.songs_dir(), name)
         song = self.store.insert(
@@ -608,8 +629,8 @@ class Engine:
         """Say what is missing now, not after a minute of waiting."""
         mode = wanted["mode"]
         if mode in ("stock", "mix") and not self._read_key("pixabay"):
-            raise Refused("Stock clips need your free Pixabay key. Open Connections and paste it in, "
-                          "or choose your own clips.")
+            raise Refused(self._missing("Stock clips need your free Pixabay key. Open Connections and paste it in, "
+                                        "or choose your own clips."))
         if mode in ("folder", "pick"):
             here = {c["id"] for c in self.clips()}
             if not here:
@@ -725,8 +746,12 @@ class Engine:
                 else dict(words.caption(p, facts, video["hook"], seed)) for p in PLATFORMS}
 
     def _reword(self, video: dict, song: dict) -> None:
-        captions = self._captions(song, video)
-        for post in self._live_posts(video["id"]):  # approved words stay as they were approved
+        captions, posts = self._captions(song, video), self.store.rows(
+            "posts", "video_id = ? AND status != 'cancelled'", (video["id"],))
+        # Approved words stay as they were approved. While one post holds on to the video, those of a failed one too: it
+        # can only be sent with the words it was approved with, and the screen offers no way to approve it anew.
+        locked = any(p["status"] != "failed" for p in posts)
+        for post in posts if locked else ():
             captions[post["platform"]] = video["captions"][post["platform"]]
         self.store.update("videos", video["id"], captions=captions)
 
@@ -822,6 +847,7 @@ class Engine:
                     if not Path(song["audio"]).exists():
                         raise Refused("The song was deleted, so this video cannot be made again.", 409)
                     video["hook"], video["plan"]["hook"]["text"] = hook, hook
+                    video["plan"]["cover_path"] = song["cover"]  # the one from back then may have been replaced
                     self._again(video, plan=video["plan"], hook=hook, captions=self._captions(song, video))
         self._wake["make"].set()
         return self.video_view(self._video(video_id))
@@ -900,7 +926,7 @@ class Engine:
             raise Refused("Tick at least one video.")
         options = {"tiktok": self._tiktok_choices(request.get("tiktok"))} if "tiktok" in platforms else {}
         for platform in platforms:
-            self._must_be_connected(platform)
+            self._must_be_connected(platform, f"Open Connections to fix that, or untick {NAMES[platform]}.")
         when = request.get("when")
         if when == "schedule":
             slots = self._slots(request, len(videos), platforms)
@@ -930,15 +956,14 @@ class Engine:
         self._wake["send"].set()
         return {"posts": [self.post_view(self._post(p)) for p in made]}
 
-    def _ready_video(self, video_id) -> dict:
+    def _ready_video(self, video_id, no_file: str = "Press New clips on it, or untick it.") -> dict:
         video = self._video(str(video_id))
         if video["status"] == "failed":
             raise Refused(f"{_named(video)} could not be made. Press New clips on it, or untick it.", 409)
         if video["status"] != "ready":
             raise Refused(f"{_named(video)} is still being made. Wait until it is ready, or untick it.", 409)
         if not Path(video["path"]).exists():
-            raise Refused(f"The file for {_named(video)} is gone from your Videos folder. Press New clips on it, "
-                          "or untick it.", 409)
+            raise Refused(f"The file for {_named(video)} is gone from your Videos folder. {no_file}", 409)
         return video
 
     def _tiktok_choices(self, given) -> dict:
@@ -987,13 +1012,13 @@ class Engine:
             raise Refused(f"{NAMES[platform]} takes at most {most} videos a day from a program, and this would make "
                           f"{n}. Choose fewer videos, or untick {NAMES[platform]}.")
 
-    def _must_be_connected(self, platform: str) -> None:
+    def _must_be_connected(self, platform: str, way_out: str) -> None:
         if not self._connections.get(platform, {}).get("ok"):
             self.check_connections((platform,))
-        now = self._connections[platform]
-        if not now["ok"]:
-            raise Refused(f"{now['detail'] or NAMES[platform] + ' is not connected.'} Open Connections to fix that, "
-                          f"or untick {NAMES[platform]}.", 409)
+        now = self._connections.get(platform, {})
+        if not now.get("ok"):
+            why = now.get("detail") or f"{NAMES[platform]} is not connected."
+            raise Refused(why if platform in self._keys_refused else f"{why} {way_out}", 409)
 
     # ------------------------------------------------------------ sending
 
@@ -1002,7 +1027,8 @@ class Engine:
         if route:  # a post stays with the route it was approved on, even if the setting changed since
             settings["routes"] = {**settings["routes"], platform: route}
         # The account whose name is on the screen, not whichever one happens to work.
-        settings["zernio_accounts"] = {p: c["account"] for p, c in self._connections.items() if c.get("account")}
+        settings["zernio_accounts"] = {p: c["account"] for p, c in self._connections.items()
+                                       if c.get("account") and c["route"] == "zernio"}
         return part("publish").get(platform, settings)
 
     def _post(self, post_id: str) -> dict:
@@ -1047,8 +1073,7 @@ class Engine:
         before = dict(post["resume"] or {})
         if not _may_be_out(before):  # else the sender has to look first
             if not video or not video["path"] or not Path(video["path"]).exists():
-                self._set_post(post, "failed", detail="The video file is gone from your Videos folder. Press New clips on "
-                                                      "the video, then approve it again.")
+                self._set_post(post, "failed", detail=f"The video file is gone from your Videos folder. {PUT_BACK}")
                 return True
             if at and now - at > LATE:  # a pile of late posts all at once is not what was approved
                 self._set_post(post, "failed", detail=TOO_LATE)
@@ -1091,7 +1116,7 @@ class Engine:
         """After Try again, waiting for its turn does not make a post late. Hours with the Mac off do."""
         now = self.now()
         with self.store.tx():
-            for post in self.store.rows("posts", "status = 'approved' AND at IS NOT NULL"):
+            for post in self.store.rows("posts", "status = 'approved' AND cancel = 0 AND at IS NOT NULL"):
                 if post["options"].get("again") == post["at"] and now - parse_iso(post["at"]) <= LATE:
                     self.store.update("posts", post["id"], at=iso(now), options={**post["options"], "again": iso(now)})
 
@@ -1101,16 +1126,32 @@ class Engine:
             log.exception("sending hit a problem nobody expected")
         else:
             log.warning("%s, try %s: %s [%s]", name, post["tries"], scrub(str(problem)), getattr(problem, "code", ""))
-        now, at = self._post(post["id"]), parse_iso(post["at"])
+        now, at, code = self._post(post["id"]), parse_iso(post["at"]), getattr(problem, "code", "")
+        # The notes know how far it got, also when it was the program itself that broke.
+        maybe, retryable = (problem.maybe_sent, problem.retryable) if told else (_may_be_out(now["resume"]), False)
+        signed_out, to_fix = getattr(problem, "reconnect", False), bool(getattr(problem, "url", None))
         # Asked before, and the person said it is not there. Without that account there is nothing more to find out.
         answered = _elsewhere(problem) and (now["extra"] or {}).get("elsewhere")
-        maybe, signed_out = (not told or problem.maybe_sent) and not answered, getattr(problem, "reconnect", False)
+        left, too_early = now["cancel"] and (now["resume"] or {}).get("left"), False
+        if left:
+            # "Not there, leave it". Nobody can see a planned one before its time, so until then that is no answer, and if
+            # it was said before then, it is asked once more. Zernio may hold it even longer, until somebody signs in again.
+            over = self._its_time_is_over(now) and (_elsewhere(problem) or (signed_out and now["route"] == "direct"))
+            answered = over and self._its_time_is_over(now, parse_iso(left))
+            too_early = over and not answered
+        maybe = maybe and not answered
         again = None
-        if told and problem.retryable and post["tries"] <= len(RETRY_WAITS):
+        # A post with a time of its own has until then, however long the internet, the Mac's yes to the keys, a new
+        # sign-in or a payment takes. "Now" and Try again are for somebody who is waiting to hear how it went.
+        patient = code == "locked" or (not maybe and at and post["options"].get("again") != post["at"])
+        # Nobody can see it there before its time, so until then asking the person is no use: go on looking.
+        ahead = at and at > self.now()
+        if (retryable and (ahead or post["tries"] <= len(RETRY_WAITS))) or (
+                patient and (retryable or signed_out or to_fix)):
             asked = 0 if maybe else getattr(problem, "retry_after", None) or 0  # looking can't wait that long
-            again = self.now() + timedelta(seconds=max(RETRY_WAITS[post["tries"] - 1], asked))
-        only_the_look = again and getattr(problem, "code", "") not in ("", "unsure")  # no answer to that one
-        if maybe and told and now["cancel"] and not _elsewhere(problem):
+            again = self.now() + timedelta(seconds=max(_wait(post["tries"]), asked))
+        only_the_look = again and (ahead or code not in ("", "unsure"))  # no answer to that one
+        if maybe and now["cancel"] and not too_early and (left or not _elsewhere(problem)):
             self._take_back_later(post, problem)
         elif maybe and not only_the_look:
             self._set_post(post, "unsure", cancel=False, extra={**(now["extra"] or {}), "elsewhere": _elsewhere(problem)},
@@ -1119,17 +1160,17 @@ class Engine:
         elif now["cancel"]:
             self._set_post(post, "cancelled", cancel=False, detail="Cancelled before it went out.")
         elif again and (maybe or not (at and again - at > LATE)):  # too late by then: say what is wrong right away
-            self._set_post(post, "approved", next_try=iso(again),
-                           detail=f"{plain(problem, '')} I will try again {self._say(again)}.")
+            self._set_post(post, "approved", next_try=iso(again), extra={**(now["extra"] or {}), "attention": to_fix},
+                           detail=f"{_only_why(problem)} I will try again {self._say(again)}.")
         else:
             # A flat no may be about the uploaded copy itself, so "Try again" must upload a fresh one. But only when the
             # notes agree that nothing is out: they are what keeps a second try from posting twice.
-            stale = not problem.retryable and not signed_out and not _may_be_out(now["resume"])
+            stale = not retryable and not signed_out and not _may_be_out(now["resume"])
             why = (f"This was for another {name} account than the one connected now. Press Leave it, then approve the "
-                   "video again.") if answered else plain(problem, "")
+                   "video again.") if answered else plain(problem, f"Something broke while sending this to {name}. Press "
+                                                                   "Try again.")
             self._set_post(post, "failed", detail=why, **({"resume": {}} if stale else {}))
-        if signed_out:
-            self._lost(post["platform"], plain(problem, ""))
+        self._notice_login(post, problem)
 
     def _sent(self, post: dict, result) -> None:
         # A post that was found again keeps the day its video really went up: Zernio only keeps that for a week.
@@ -1141,12 +1182,14 @@ class Engine:
             self._undo(now)
         elif now["cancel"] and now["status"] == "failed":
             self._set_post(now, "cancelled", cancel=False, detail="Cancelled before it went out.")
+        elif now["cancel"] and now["status"] == "unsure":  # there is a question to answer first
+            self.store.update("posts", post["id"], cancel=False)
 
     def _take_back_later(self, post: dict, problem: Exception) -> None:
         """No answer is not a no: a cancelled post is looked for until there is one."""
-        again = self.now() + timedelta(seconds=RETRY_WAITS[min(post["tries"], len(RETRY_WAITS)) - 1])
+        again = self.now() + timedelta(seconds=_wait(post["tries"]))
         self._set_post(post, "approved", next_try=iso(again), detail=(
-            f"I could not take this back yet. {plain(problem, '')} I will try again {self._say(again)}."))
+            f"I could not take this back yet. {_only_why(problem)} I will try again {self._say(again)}."))
 
     def _undo(self, post: dict) -> None:
         """Cancel was pressed too late to stop the upload. Take the post back, if that is still possible."""
@@ -1157,6 +1200,7 @@ class Engine:
             try:
                 self._publisher(post["platform"], post["route"]).cancel(post["remote_id"], post["extra"] or {})
             except part("publish").PublishError as problem:
+                self._notice_login(post, problem)
                 if problem.retryable or problem.reconnect:
                     return self._take_back_later(post, problem)
                 why = f"I could not cancel this. {plain(problem, '')}"
@@ -1196,6 +1240,7 @@ class Engine:
                 try:
                     self._publisher(post["platform"], post["route"]).cancel(post["remote_id"], post["extra"] or {})
                 except part("publish").PublishError as problem:
+                    self._notice_login(post, problem)
                     raise Refused(f"{name} did not let me cancel this. {plain(problem, '')}", 409) from problem
                 self.store.swap("posts", post_id, {"status": ("scheduled", "processing")}, status="cancelled",
                                 detail="Cancelled.")
@@ -1203,6 +1248,9 @@ class Engine:
         return self.post_view(self._post(post_id))
 
     def retry_post(self, post_id: str) -> dict:
+        post = self._post(post_id)
+        if post["status"] == "failed" and _may_be_out(post["resume"]):
+            self.check_connections((post["platform"],))  # signed out, nobody could see what became of the last try
         with self._post_lock:
             post = self._post(post_id)
             if post["status"] == "approved":  # waiting for its next try: do that now
@@ -1212,13 +1260,13 @@ class Engine:
             elif post["status"] != "failed":
                 raise Refused("This post does not need another try.", 409)
             else:
-                video = self._ready_video(post["video_id"])
+                video = self._ready_video(post["video_id"], PUT_BACK)
                 words = video["captions"].get(post["platform"]) or {}
                 if post["options"].get("rev", video["rev"]) != video["rev"] or (post["title"], post["caption"]) != (
                         words.get("title") or "", words.get("caption") or ""):
                     raise Refused("The video or its words changed after you approved it. Press Leave it, then watch it "
                                   "and approve it again.", 409)
-                self._must_be_connected(post["platform"])
+                self._must_be_connected(post["platform"], "Open Connections to fix that first.")
                 self._send_again(post)
         self._wake["send"].set()
         return self.post_view(self._post(post_id))
@@ -1231,10 +1279,18 @@ class Engine:
             if answer.get("posted") is True:
                 self._set_post(post, "posted", detail="You said it is out.")
             elif answer.get("posted") is False:
-                self._send_again(post)
+                leave = answer.get("leave") is True
+                notes = post["resume"] = {**(post["resume"] or {}), "left": leave and iso(self.now())}
+                if leave or (post["extra"] or {}).get("unconfirmed"):
+                    notes["looked"] = True  # so that the sender does not come back with that question
+                if leave:  # a planned one can't be seen yet either, so like after any other cancel: look, and take it back
+                    self._set_post(post, "approved", cancel=True, tries=0, next_try=None, resume=notes,
+                                   detail=_taking_back(NAMES[post["platform"]]))
+                else:
+                    self._send_again(post)
                 self._wake["send"].set()
             else:
-                raise Refused("Choose It posted or Send again.")
+                raise Refused("Choose It posted, Send again, or Not there, leave it.")
         return self.post_view(self._post(post_id))
 
     def _send_again(self, post: dict) -> None:
@@ -1245,7 +1301,8 @@ class Engine:
             at = iso(self.now())  # not the old day: the calendar shows a post where it went out
             options = {**options, "again": at}  # see _keep_in_line
         try:
-            self._set_post(post, "approved", at=at, options=options, tries=0, next_try=None, cancel=False, detail=None)
+            self._set_post(post, "approved", at=at, options=options, resume=post["resume"], tries=0, next_try=None,
+                           cancel=False, detail=None)
         except sqlite3.IntegrityError:
             raise Refused(f"This video is already approved again for {NAMES[post['platform']]}.", 409) from None
 
@@ -1279,11 +1336,12 @@ class Engine:
         try:
             result = publisher.move(post["remote_id"], extra, when)
             if result is None:  # not possible over there: take it back, then send it with the new time
-                self._ready_video(post["video_id"])
+                self._ready_video(post["video_id"], "Put it back, then move the post again.")
                 publisher.cancel(post["remote_id"], extra)
                 return self._set_post(post, "approved", at=iso(when), resume={}, idem_key=_next_key(post),
                                       remote_id=None, extra={}, tries=0, next_try=None, detail=None)
         except part("publish").PublishError as problem:
+            self._notice_login(post, problem)
             if problem.retryable:
                 self._maybe_moved.add(post["id"])
             raise Refused(f"{NAMES[post['platform']]} did not let me move this. {plain(problem, '')}", 409) from problem
@@ -1298,6 +1356,8 @@ class Engine:
     def _tend(self) -> bool:
         clock, wanted = time.monotonic(), self._refresh_wanted.is_set()
         self._refresh_wanted.clear()
+        if wanted and part("secrets").refused():
+            self._ask_for_keys()
         if wanted or not self._next_connections:  # a "no" may only be a Keychain that was locked, so look again
             for name in [n for n, there in self.keys().items() if not there]:
                 self._read_key(name)
@@ -1316,12 +1376,24 @@ class Engine:
             self._refresh_done.set()
         return False
 
+    def _ask_for_keys(self) -> None:
+        """The Mac was told not to hand over the keys. Check again brings its question back."""
+        secrets = part("secrets")
+        secrets.ask_again()
+        for name in KEYS:
+            self._read_key(name)
+        if not secrets.refused():
+            for post in self.store.rows("posts", "status = 'approved'"):
+                if secrets.REFUSED in (post["detail"] or ""):  # it only waited for this
+                    self.store.swap("posts", post["id"], {"status": "approved"}, next_try=None)
+            self._wake["send"].set()
+
     def _look_for_logins(self, clock: float) -> None:
         """Somebody is signing in on another page right now. Notice it here by itself."""
         for platform, until in list(self._signing_in.items()):
             if clock < until:
                 self.check_connections((platform,))
-            if clock >= until or self._connections[platform]["ok"]:
+            if clock >= until or self._connections.get(platform, {}).get("ok"):
                 self._signing_in.pop(platform, None)
 
     def refresh(self) -> dict:
@@ -1346,6 +1418,10 @@ class Engine:
                 log.info("could not check a post: %s", scrub(problem))
                 if _elsewhere(problem):
                     self._out_of_sight(post, plain(problem, ""))
+                elif getattr(problem, "code", "") in ("not_connected", "no_client") and self._its_time_is_over(post):
+                    name = NAMES[post["platform"]]  # its login was thrown away, and nobody has to make a new one
+                    self._out_of_sight(post, f"{name} is not connected any more, so I can't see what became of this. "
+                                             f"Look on {name}: is it there?")
                 continue
             self._maybe_moved.discard(post["id"])
             status, extra = _status(result), {**(post["extra"] or {}), **(result.extra or {})}
@@ -1354,7 +1430,12 @@ class Engine:
             new = {"url": result.url or post["url"], "extra": extra,
                    "detail": scrub(result.detail or "") or extra.get("not_cancelled")}
             due, there = parse_iso(post["at"]), parse_iso(extra.get("scheduled_for"))
-            if status in ("scheduled", "posted") and due and there and abs(there - due) > MINUTE:
+            again = post["options"].get("again") == post["at"]  # then over there it still has its old time
+            meant = due if again or not there else there  # it may have been moved, see below
+            if status == "scheduled" and extra.get("attention") and meant and self.now() - meant > LATE:
+                self._take_back_held(post, extra)
+                continue
+            if status in ("scheduled", "posted") and due and there and abs(there - due) > MINUTE and not again:
                 new["at"] = iso(there)  # it was moved, and the answer never got here
             if status == "failed" and extra.get("gone") and post["route"] == "zernio" and not (due and due > self.now()):
                 status = "unsure"  # gone from Zernio says nothing about the app itself, and its time has come
@@ -1365,10 +1446,29 @@ class Engine:
             elif any(new[k] != post[k] for k in new):
                 self.store.swap("posts", post["id"], same, **new)
 
+    def _take_back_held(self, post: dict, extra: dict) -> None:
+        """Zernio holds the posts of a signed-out account and sends them all the moment somebody signs in again. Days
+        late and all at once is not what was approved, so whatever is too late is taken back."""
+        with self._post_lock:
+            now = self._post(post["id"])
+            if any(now[k] != post[k] for k in ("status", "remote_id", "at")):
+                return  # moved or cancelled while Zernio was being asked
+            try:
+                self._publisher(post["platform"], post["route"]).cancel(post["remote_id"], extra)
+            except part("publish").PublishError as problem:
+                log.info("could not take a held post back: %s", scrub(problem))
+                return  # it is looked at again in a few minutes
+            self._set_post(post, "failed", detail=HELD_TOO_LONG, resume={}, idem_key=_next_key(post), remote_id=None,
+                           extra={})
+
+    def _its_time_is_over(self, post: dict, when: datetime | None = None) -> bool:
+        """And it had a while to show up there. when: was it over at that moment?"""
+        return parse_iso(post["at"] or post["created"]) < (when or self.now()) - 15 * MINUTE
+
     def _out_of_sight(self, post: dict, why: str) -> None:
         """It went to an account that is no longer connected here, so only the person can see what becomes of it."""
         same, old = {"status": post["status"], "remote_id": post["remote_id"]}, post["extra"] or {}
-        if parse_iso(post["at"] or post["created"]) < self.now():
+        if self._its_time_is_over(post):
             if self.store.swap("posts", post["id"], same, status="unsure", detail=why, extra={**old, "elsewhere": True}):
                 self.store.event("unsure", post["id"], f"{NAMES[post['platform']]}. {why}")
         elif post["detail"] != why:
@@ -1387,8 +1487,10 @@ class Engine:
         for until, post in self._fading():
             if until - self.now() > MEDIA_LIFE - RENEW_AFTER:
                 return
+            if self._no_renew.get(post["id"], self.now()) > self.now():
+                continue
             video = self.store.get("videos", post["video_id"])
-            if self._stop.is_set() or not video["path"] or not Path(video["path"]).exists():
+            if self._stop.is_set() or not _has_file(video) or self._signed_out(post):  # Zernio would refuse it afterwards
                 continue
             publisher = self._publisher(post["platform"], post["route"])
             try:
@@ -1396,10 +1498,18 @@ class Engine:
                     result = publisher.refresh_media(post["remote_id"], post["extra"], video["path"])
             except part("publish").PublishError as problem:
                 log.info("could not upload a waiting video again: %s", scrub(problem))
+                # There are days left for it, and the others need their turn too.
+                self._no_renew[post["id"]] = self.now() + (30 * MINUTE if problem.retryable else 360 * MINUTE)
+                if problem.retryable:
+                    return
+            else:
+                self.store.swap("posts", post["id"], {"status": "scheduled", "remote_id": post["remote_id"]},
+                                uploaded=iso(self.now()), remote_id=result.remote_id or post["remote_id"],
+                                extra={**post["extra"], **(result.extra or {})})
+            # A month of videos takes a while. Somebody who signs in or presses Check again meanwhile does not wait for it.
+            self._look_for_logins(time.monotonic())
+            if self._refresh_wanted.is_set():
                 return
-            self.store.swap("posts", post["id"], {"status": "scheduled", "remote_id": post["remote_id"]},
-                            uploaded=iso(self.now()), remote_id=result.remote_id or post["remote_id"],
-                            extra={**post["extra"], **(result.extra or {})})
 
     # ------------------------------------------------------------ keys and connections
 
@@ -1412,8 +1522,14 @@ class Engine:
     def _read_key(self, name: str) -> str | None:
         """Looks for real, and corrects the note."""
         value = part("secrets").get(name)
-        self._note_key(name, bool(value))
+        if value or not part("secrets").refused():  # after a no, "not there" means nothing
+            self._note_key(name, bool(value))
         return value
+
+    @staticmethod
+    def _missing(why: str) -> str:
+        """For a key that is not there, unless it is only the Mac that did not hand it over."""
+        return part("secrets").REFUSED if part("secrets").refused() else why
 
     def _note_key(self, name: str, there: bool) -> None:
         with self.store.tx():
@@ -1468,7 +1584,7 @@ class Engine:
         if platform not in PLATFORMS:
             raise Refused("I do not know that platform.", 404)
         if not self._read_key("zernio"):
-            raise Refused("Paste your Zernio key first. The place for it is under Connections.")
+            raise Refused(self._missing("Paste your Zernio key first. The place for it is under Connections."))
         url = self._ask(self._publisher(platform, "zernio").connect_url, platform)
         if not url:  # Zernio could connect it without asking the person anything
             self.check_connections((platform,))
@@ -1480,10 +1596,14 @@ class Engine:
         if platform not in PLATFORMS:
             raise Refused("I do not know that platform.", 404)
         route, working = self.settings()["routes"][platform], bool(self._connections.get(platform, {}).get("ok"))
-        # Throwing a broken login away leaves the scheduled posts where they are. Not at Zernio: there the whole account
-        # goes, and its posts with it.
-        waiting = self.store.count("posts", "platform = ? AND (status IN ('approved', 'sending') OR (status = 'scheduled' "
-                                            "AND (? OR (route = 'zernio' AND ? = 'zernio'))))", (platform, working, route))
+        waiting = 0
+        for post in self.store.rows("posts", "platform = ? AND status IN ('approved', 'sending', 'scheduled', "
+                                             "'processing')", (platform,)):
+            if post["status"] == "processing" and self._its_time_is_over(post):
+                continue  # it hangs over there, and waiting does not change that
+            # Throwing a broken login away leaves the posts that are over there where they are. Not at Zernio: there the
+            # whole account goes, and its posts with it.
+            waiting += post["status"] in ("approved", "sending") or working or post["route"] == route == "zernio"
         stopping = self.store.count("posts", "platform = ? AND status = 'approved' AND cancel = 1", (platform,))
         if stopping and not working:
             raise Refused(f"I still have to take back {many(stopping, 'post')} for {NAMES[platform]}. Press Connect again, "
@@ -1491,7 +1611,7 @@ class Engine:
         if waiting:
             one = waiting == 1
             raise Refused(f"{many(waiting, 'post')} for {NAMES[platform]} still {'has' if one else 'have'} to go out. " + (
-                "Cancel or wait for that first." if working or route != "zernio" else
+                "Cancel or wait for that first." if working else
                 f"Press Connect again to keep {'it' if one else 'them'}, or cancel {'it' if one else 'them'} first."), 409)
         self._ask(self._publisher(platform).disconnect)
         self._forget_connection(platform)
@@ -1507,28 +1627,40 @@ class Engine:
             raise Refused(plain(problem, "That did not work. Try again."), 502 if problem.retryable else 400) from problem
 
     def check_connections(self, platforms: tuple = PLATFORMS) -> None:
-        routes = self.settings()["routes"]
         for platform in platforms:
-            try:
-                info = self._publisher(platform).check()
-            except Exception:
-                log.exception("could not check %s", platform)
-                info = {"ok": False, "name": "", "detail": "I could not check this. Try again in a few minutes."}
-            key = "zernio" if routes[platform] == "zernio" else {"youtube": "youtube_client"}.get(platform, platform)
-            if not info.get("passing") and bool(info["ok"]) is not self.keys()[key]:
-                self._read_key(key)  # working without a key, or not working with one: is the note still right?
-            before = self._connections.get(platform, {})
-            if not info["ok"] and before.get("ok") and before["route"] == routes[platform] and info.get("passing"):
-                continue  # no internet for a moment is not the same as signed out
-            lost = not info["ok"] and bool(before.get("ok") or before.get("lost"))
-            now = {"route": routes[platform], "ok": bool(info["ok"]), "lost": lost,
-                   "detail": scrub(info.get("detail") or ""),
-                   "name": info.get("name") or (before.get("name") if lost else "") or "",
-                   "account": info.get("account") or (before.get("account") if lost else None)}
-            if platform == "tiktok" and now["ok"]:
-                now["privacy_options"] = self._privacy_options() or before.get("privacy_options")
-            self._connections[platform] = now
+            with self._checking[platform]:
+                self._check_connection(platform)
         self.store.set_setting("_connections", self._connections)
+
+    def _check_connection(self, platform: str) -> None:
+        route = self.settings()["routes"][platform]
+        try:
+            info = self._publisher(platform, route).check()
+        except Exception:
+            log.exception("could not check %s", platform)
+            info = {"ok": False, "name": "", "detail": "I could not check this. Try again in a few minutes."}
+        key = "zernio" if route == "zernio" else {"youtube": "youtube_client"}.get(platform, platform)
+        if not info.get("passing") and bool(info["ok"]) is not self.keys()[key]:
+            self._read_key(key)  # working without a key, or not working with one: is the note still right?
+        refused = not info["ok"] and part("secrets").refused() and info.get("detail") == part("secrets").REFUSED
+        if refused and not self.keys()[key]:  # none was ever saved, so there is nothing to read
+            refused, info = False, {**info, "detail": f"{NAMES[platform]} is not connected yet."}
+        (self._keys_refused.add if refused else self._keys_refused.discard)(platform)
+        before = self._connections.get(platform, {})
+        if not info["ok"] and before.get("ok") and before["route"] == route and info.get("passing"):
+            return  # no internet for a moment is not the same as signed out
+        lost = not info["ok"] and bool(before.get("ok") or before.get("lost"))
+        now = {"route": route, "ok": bool(info["ok"]), "lost": lost,
+               "detail": scrub(info.get("detail") or ""),
+               "name": info.get("name") or (before.get("name") if lost else "") or "",
+               "account": info.get("account") or (before.get("account") if lost else None)}
+        if platform == "tiktok" and now["ok"]:
+            now["privacy_options"] = self._privacy_options() or before.get("privacy_options")
+        self._connections[platform] = now
+        if now["ok"] and not before.get("ok"):  # what waited for this goes on right away
+            for post in self.store.rows("posts", "status = 'approved' AND platform = ?", (platform,)):
+                self.store.swap("posts", post["id"], {"status": "approved"}, next_try=None)
+            self._wake["send"].set()
 
     def _privacy_options(self) -> list[str] | None:
         """TikTok wants the screen to offer what this account may choose, and nothing else."""
@@ -1537,13 +1669,26 @@ class Engine:
         except part("publish").PublishError:
             return None
 
+    def _signed_out(self, post: dict) -> bool:
+        """Only known for the way the platform is connected now."""
+        return post["route"] == self.settings()["routes"][post["platform"]] and not self._connections.get(
+            post["platform"], {}).get("ok")
+
+    def _notice_login(self, post: dict, problem: Exception) -> None:
+        """A login that turns out to be gone shows under Connections at once, with the button that helps."""
+        if getattr(problem, "reconnect", False) and post["route"] == self.settings()["routes"][post["platform"]]:
+            self._lost(post["platform"], plain(problem, ""))
+
     def _lost(self, platform: str, why: str) -> None:
-        before = self._connections.get(platform, {"route": self.settings()["routes"][platform], "name": ""})
+        before = self._connections.get(platform, {"route": self.settings()["routes"][platform], "name": "", "lost": True})
+        if not (before.get("ok") or before.get("lost")):
+            return  # the person disconnected it, so nobody misses it
         self._connections[platform] = {**before, "ok": False, "detail": why, "lost": True}
         self.store.set_setting("_connections", self._connections)
 
     def _forget_connection(self, platform: str) -> None:
-        self._connections.pop(platform, None)
+        with self._checking[platform]:  # a check that is under way still answers for the old one
+            self._connections.pop(platform, None)
 
     # ------------------------------------------------------------ opening things, and closing
 
@@ -1563,14 +1708,19 @@ class Engine:
         return {"ok": True}
 
     def uploading(self) -> int:
-        """Posts this Mac still has to hand over."""
-        return self.store.count("posts", "status IN ('sending', 'approved')")
+        """Posts this Mac still has to hand over, or to take back. Staying open does not help one that waits for a
+        sign-in."""
+        return sum(p["status"] == "sending" or p["cancel"] or not self._signed_out(p)
+                   for p in self.store.rows("posts", "status IN ('sending', 'approved')"))
 
     def quit(self, force: bool) -> dict:
         n = self.uploading()
+        back = self.store.count("posts", "status IN ('sending', 'approved') AND cancel = 1")
         if n and not force:
-            raise Refused(f"{many(n, 'post')} still {'has' if n == 1 else 'have'} to be uploaded. Keep Mr. Postman open "
-                          "until that is done, or close it anyway and it will carry on next time.", 409, uploading=n)
+            has = lambda count: f"{many(count, 'post')} still {'has' if count == 1 else 'have'}"
+            left = [f"{has(n - back)} to be uploaded."] * (n > back) + [f"{has(back)} to be taken back."] * (back > 0)
+            raise Refused(f"{' '.join(left)} Keep Mr. Postman open until that is done, or close it anyway and it will carry "
+                          "on next time.", 409, uploading=n)
         return {"ok": True}
 
     # ------------------------------------------------------------ what the screen sees
@@ -1621,7 +1771,7 @@ class Engine:
             "posts": [self.post_view(p, by_id.get(p["video_id"])) for p in posts],
             "jobs": {"rendering": next((v["id"] for v in here if v["status"] == "rendering"), None),
                      "queued": sum(v["status"] == "queued" for v in here),
-                     "sending": sum(p["status"] in ("sending", "approved") for p in posts),
+                     "sending": self.uploading(),
                      "message": self._message or ("Looking at your new clips" if reading else None)},
             "connections": {p: self._connection_view(p) for p in PLATFORMS},
             "keys": self.keys(), "settings": self.settings(), "alerts": self._alerts(posts, by_id),
@@ -1654,9 +1804,18 @@ class Engine:
             if known.get("lost"):
                 alert(f"lost-{platform}", "error", f"{NAMES[platform]} is no longer connected. {known['detail']}".strip(),
                       "Connect", "connections")
-        busy = sum(p["status"] in ("sending", "approved") and not p["cancel"] for p in posts)
-        if busy:
-            alert("uploading", "info", f"Keep Mr. Postman open until uploading finishes: {many(busy, 'post')} to go.")
+        if self._keys_refused:
+            alert("keys", "error", part("secrets").REFUSED, "Show", "calendar")
+        # Keeping it open does not help when something else is wrong. Signed out and "no keys" have their own line above.
+        busy = [p for p in posts if p["status"] in ("sending", "approved") and not p["cancel"] and not self._signed_out(p)]
+        stuck = [p for p in busy if p["status"] == "approved" and p["detail"] and (
+            p["tries"] > len(RETRY_WAITS) or (p["extra"] or {}).get("attention"))
+            and part("secrets").REFUSED not in p["detail"]]
+        going = len(busy) - len(stuck)
+        if stuck:
+            alert("stuck", "warn", f"{many(len(stuck), 'post')} not uploaded yet. {stuck[0]['detail']}", "Show", "calendar")
+        if going:
+            alert("uploading", "info", f"Keep Mr. Postman open until uploading finishes: {many(going, 'post')} to go.")
         held: dict[tuple, int] = {}
         for post in posts:
             extra = post["extra"] or {}
@@ -1672,9 +1831,18 @@ class Engine:
                       f"{NAMES[post['platform']]} yet. {post['detail']}", "Show", "calendar")
         if self._stock_note:
             alert("stock", "warn", self._stock_note)
-        fading = self._fading()
+        waiting = self._fading()
+        gone = [post for _, post in waiting if not _has_file(videos.get(post["video_id"]))]
+        if gone:
+            which = {post["video_id"]: videos.get(post["video_id"]) for post in gone}
+            n, places = len(which), join(NAMES[p] for p in PLATFORMS if any(post["platform"] == p for post in gone))
+            one = f"The file for {_named(next(iter(which.values())))} is gone from your Videos folder. Put it back, or its"
+            alert(f"files-{n}", "warn", (one if n == 1 else f"{n} videos are gone from your Videos folder. Put them back, or "
+                  "their") + f" {places} {'post' if len(gone) == 1 else 'posts'} may not go out.", "Show", "calendar")
+        # Those of a signed-out account wait for the person to sign in, not for this day.
+        fading = [until for until, post in waiting if post not in gone and not self._signed_out(post)]
         if fading:
-            by = fading[0][0].astimezone(self.tz)
+            by = fading[0].astimezone(self.tz)
             alert("open-weekly", "warn", f"Open Mr. Postman once a week, next time before {by:%A} {by.day} {by:%B}. "
                   f"Zernio may drop waiting videos after 7 days, and I upload them again when I am open.")
         if self._clip_problems:
@@ -1721,7 +1889,13 @@ def _named(video: dict | None) -> str:
     return f"“{video['hook']}”" if video and video.get("hook") else "This video"
 
 
+def _has_file(video: dict | None) -> bool:
+    return bool(video and video["path"] and Path(video["path"]).exists())
+
+
 def _status(result) -> str:
+    if result.state == "failed" and (result.extra or {}).get("unconfirmed"):
+        return "unsure"
     return result.state if result.state in ("scheduled", "processing", "posted", "failed") else "processing"
 
 
@@ -1745,6 +1919,17 @@ def _may_be_out(notes: dict | None) -> bool:
 def _elsewhere(problem: Exception) -> bool:
     """The post belongs to another account than the one connected now, so nobody can look or send from here."""
     return str(getattr(problem, "code", "")).startswith("other_")
+
+
+def _wait(tries: int) -> int:
+    return RETRY_WAITS[min(tries, len(RETRY_WAITS)) - 1]
+
+
+def _only_why(problem: Exception) -> str:
+    """Without "Try again tomorrow" at the end, for where the program says itself when it will try again. And without
+    "it may already be out": that one is still being looked for."""
+    return re.sub(r"\s*Try again[^.]*\.$|, (then try again|so it may already be out)(?=\.$)", "",
+                  plain(problem, "Something broke on my side."))
 
 
 def _taking_back(name: str) -> str:

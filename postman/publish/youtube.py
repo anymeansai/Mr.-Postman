@@ -57,8 +57,8 @@ def save_client(client_id: str, client_secret: str) -> None:
 def _client() -> dict:
     client = secrets.get_json(CLIENT)
     if not client.get("client_id"):
-        raise PublishError("YouTube is not set up yet. Paste your Google client ID and secret in Connections.",
-                           reconnect=True, code="no_client")
+        raise base.no_key(PublishError("YouTube is not set up yet. Paste your Google client ID and secret in "
+                                       "Connections.", reconnect=True, code="no_client"))
     return client
 
 
@@ -82,7 +82,7 @@ def begin(redirect_uri: str) -> str:
 
 
 def finish(query: dict) -> dict:
-    """Google sent the person back with this query. Returns {"ok", "name", "detail"} like check()."""
+    """Google sent the person back with this query. Returns what check() returns."""
     with _lock:
         verifier, redirect_uri, started = _pending.pop(str(query.get("state") or ""), ("", "", 0.0))
     if not verifier or time.monotonic() - started > 900:
@@ -132,8 +132,8 @@ def _remember(refresh: str, data: dict) -> str:
 def _access_token(fresh: bool = False) -> str:
     refresh = secrets.get_json(LOGIN).get("refresh_token")
     if not refresh:
-        raise PublishError("YouTube is not connected yet. Click Connect next to YouTube.", reconnect=True,
-                           code="not_connected")
+        raise base.no_key(PublishError("YouTube is not connected yet. Click Connect next to YouTube.", reconnect=True,
+                                       code="not_connected"))
     with _lock:
         if not fresh and _access[0] == refresh and time.monotonic() < _access[2]:
             return _access[1]
@@ -172,7 +172,8 @@ class YouTube(Publisher):
             return base.not_ok(e)
         if not channels:
             return {"ok": False, "name": "", "detail": NO_CHANNEL}
-        return {"ok": True, "name": (channels[0].get("snippet") or {}).get("title") or "", "detail": "Connected"}
+        return {"ok": True, "name": (channels[0].get("snippet") or {}).get("title") or "", "detail": "Connected",
+                "account": channels[0]["id"]}
 
     def disconnect(self) -> None:
         global _access
@@ -196,6 +197,7 @@ class YouTube(Publisher):
             if not result.extra["gone"] and not result.extra["broken"]:
                 return result
             p.restart()  # deleted on YouTube, or never became a video there: only a new upload helps
+        self._right_channel(o, p)
         done = self._ask_session(p) if p.get("session") else None
         if isinstance(done, dict):  # it was finished after all, whatever the clock says by now
             return self._keep(p, done)
@@ -218,6 +220,20 @@ class YouTube(Publisher):
             done = 0
         raise PublishError("YouTube kept dropping the upload. Try again in a few minutes.", retryable=True,
                            code="upload")
+
+    def _right_channel(self, o: Outgoing, p: Progress) -> None:
+        """The channel the post was approved for has to be the one connected now."""
+        wanted, ending = o.options.get("account"), bool(p.get("ending"))
+        try:
+            if not wanted or wanted in _my_channels():
+                return
+        except PublishError as e:
+            e.maybe_sent = ending
+            raise
+        raise PublishError(
+            "You changed the YouTube channel while this was being posted. Look at the old channel to see if it went out."
+            if ending else "This was approved for another YouTube channel. Press Leave it, then approve the video again.",
+            maybe_sent=ending, code="other_channel")
 
     def _open_session(self, video: dict, size: int) -> str:
         """Asks YouTube for an address to upload to. An address nobody uses never becomes a video."""

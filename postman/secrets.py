@@ -16,6 +16,7 @@ import threading
 
 SERVICE, ENTRY = "Mr Postman", "keys"
 FILE = "secrets.json"
+REFUSED = "Your Mac did not let me read your keys. Press Check again in the Calendar, then choose Always Allow."
 
 _lock = threading.RLock()
 _held: dict | None = None  # what the Keychain said, so macOS is asked once per start and not for every post
@@ -25,6 +26,20 @@ def get(name: str) -> str | None:
     with _lock:
         # The file is only used when the Keychain refused, so what is in it is newer. Empty there means removed.
         return {**(_ask_keychain() or {}), **_read()}.get(name) or None
+
+
+def refused() -> bool:
+    """Did the Mac say no the last time? Then a key that seems to be missing may be there after all. Does not wait: the
+    Mac's question can be on the screen right now."""
+    return (_held or {}).get("refused") is True
+
+
+def ask_again() -> None:
+    """After a no: the next look at a key asks the Mac once more."""
+    global _held
+    with _lock:
+        if refused():
+            _held = None
 
 
 def set(name: str, value: str) -> None:
@@ -71,14 +86,14 @@ def _ask_keychain(again: bool = False) -> dict | None:
     global _held
     if not _on_mac():
         return None
-    if _held is None or (again and _held.get("refused") is True):
+    if _held is None or (again and refused()):
         try:
             import keyring
 
             _held = json.loads(keyring.get_password(SERVICE, ENTRY) or "{}")
         except Exception:  # locked or denied
             _held = {"refused": True}
-    return None if _held.get("refused") is True else _held
+    return None if refused() else _held
 
 
 def _tell_keychain(everything: dict) -> bool:

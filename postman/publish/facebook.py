@@ -85,8 +85,8 @@ def choose_page(page_id: str) -> dict:
 def _page() -> dict:
     saved = secrets.get_json(LOGIN)
     if not saved.get("token"):
-        raise PublishError("Facebook is not connected yet. Click Connect next to Facebook.", reconnect=True,
-                           code="not_connected")
+        raise base.no_key(PublishError("Facebook is not connected yet. Click Connect next to Facebook.", reconnect=True,
+                                       code="not_connected"))
     return saved
 
 
@@ -117,7 +117,7 @@ class Facebook(Publisher):
             name = _api("GET", page["page_id"], page["token"], params={"fields": "name"}).data.get("name")
         except PublishError as e:
             return base.not_ok(e)
-        return {"ok": True, "name": name or page.get("name") or "", "detail": "Connected"}
+        return {"ok": True, "name": name or page.get("name") or "", "detail": "Connected", "account": page["page_id"]}
 
     def disconnect(self) -> None:
         secrets.delete(LOGIN)
@@ -134,6 +134,9 @@ class Facebook(Publisher):
                 raise PublishError("You changed the Facebook Page while this was being posted. Look at the old Page "
                                    "to see if it went out.", maybe_sent=True, code="other_page")
             p.restart()
+        if (o.options.get("account") or page["page_id"]) != page["page_id"]:
+            raise PublishError("This was approved for another Facebook Page. Press Leave it, then approve the video "
+                               "again.", code="other_page")
         if p.get("accepted") and not o.cancelled:
             result = self._wait(p, page)
             if not result.extra["gone"] and result.state != "failed":

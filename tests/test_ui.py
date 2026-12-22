@@ -259,7 +259,7 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
     assert(grids.length === 2 && Math.abs(grids[1] - grids[0] - 0.25) < 1e-6, 'the nudge did not reach the clicks: ' + grids);
 
     // nothing goes out until TikTok's question is answered and the video was watched
-    await page.evaluate(() => { P.only = ['v0']; P.when = 'now'; go('review/post'); });
+    await page.evaluate(() => { P.only = ['v0']; go('review/post'); }); await page.check('[name=when][value=now]');
     await page.click('#p-go'); await page.waitForSelector('.err >> visible=true');
     await page.selectOption('#tt-privacy', 'PUBLIC_TO_EVERYONE'); await page.click('#p-go'); await page.waitForTimeout(100);
     assert.equal((await (await fetch(base + 'log')).json()).filter(x => x.path === '/api/approve').length, 0);
@@ -545,7 +545,7 @@ def test_only_promises_what_is_true_when_a_post_is_cancelled(pretend):
   assert.equal(await ask(all), 'The video stays. You can schedule it again.'); assert.match(await ask(one), /^Instagram keeps this video/);
   const lock = async () => { await page.click('#panel .thumb'); const words = await page.innerText('#ed-lock'); await page.click('#ed-x'); return words; };
   assert.match(await lock(), /^On the calendar\. Cancel its posts there to change it\.$/);
-  for (const status of ['unsure', 'processing', 'sending']) { // these have nothing to cancel
+  for (const status of ['unsure', 'processing', 'sending']) { // these are out already, or on their way
     await it(s => { s.posts[0].status = status; s.posts[1].status = 'cancelled'; }); assert.match(await lock(), /^On the calendar, so it can't change right now\.$/, status);
     await it(s => { s.posts[1].status = 'scheduled'; }); assert.match(await lock(), /^On the calendar, so it can't change right now\.$/, status + ' next to one that can');
   }
@@ -624,3 +624,178 @@ def test_the_times_follow_the_mac_to_another_time_zone(pretend):
   await page.evaluate(() => { go('calendar'); }); await page.waitForFunction(() => !window.same && S, null, { timeout: 4000 }); await page.waitForTimeout(200); await shows('#panel', 'America/New_York');
   await page.evaluate(() => { window.same = true; return refresh(); }); await page.waitForTimeout(300); assert(await page.evaluate(() => window.same), 'reloads for ever');
 """, engine="chromium")  # only this one can be told that it is somewhere else now
+
+
+def test_a_post_that_is_being_uploaded_can_be_cancelled_too(pretend):
+    """The most urgent one of all. And one place that says no does not keep the others from being taken back."""
+    tell(pretend, r"""
+  await it(s => { const p = s.posts[0]; Object.assign(p, { when: noon(1), status: 'approved', platform: 'facebook' }); s.posts.push({ ...p, id: 'p2', platform: 'youtube' }, { ...p, id: 'p3', platform: 'tiktok', status: 'sending' }); });
+  await at('calendar'); const all = page.locator('#panel [data-acts] .quiet'), move = page.locator('#panel [data-acts] button >> nth=0'), words = async () => page.innerText('#ask-t');
+  assert.equal(await all.innerText(), 'Cancel all'); assert(await move.isVisible());
+  await page.click('#panel [aria-label="Cancel only TikTok"]'); assert.match(await words(), /keep this video/); await page.click('#ask-no');
+  await answer('/api/posts/p2/cancel', 409, { error: 'YouTube did not let me cancel this.' });
+  await answer('/api/posts/p3/cancel', 200, { id: 'p3', status: 'sending', cancelling: true });
+  await all.click(); assert.equal(await page.innerText('#ask-h'), 'Cancel these 3 posts?'); await page.click('#ask-yes');
+  await page.waitForSelector('#panel .err >> text=YouTube did not let me cancel this.');
+  assert.deepEqual((await (await fetch(base + 'log')).json()).map(x => x.path), ['/api/posts/p3/cancel', '/api/posts/p2/cancel', '/api/posts/p1/cancel']);
+  await it(s => { s.posts = [s.posts[2]]; }); assert.equal(await all.innerText(), 'Cancel'); assert(!await move.isVisible(), 'an upload can not be moved');
+  await it(s => { s.posts[0].cancelling = true; }); assert(!await page.locator('#panel [data-acts]').isVisible());
+""")
+
+
+def test_check_again_tells_when_it_is_not_done(pretend):
+    """Uploading waiting videos again can take minutes, and until then nothing was checked."""
+    tell(pretend, r"""
+  const says = async words => { await page.waitForFunction(w => document.getElementById('toast').innerText === w, words); await page.evaluate(() => toast('')); };
+  await answer('/api/refresh', 200, { ok: true, done: false });
+  await at('calendar'); await page.click('#cal-check'); await says('Still checking. Give it a minute.');
+  await page.evaluate(() => { waitingFor = 'instagram'; go('connections'); }); const again = '#conn-instagram [data-again]';
+  await page.click(again); await says('Still checking. Give it a minute.'); assert.equal(await page.locator('#conn-instagram .err').count(), 0);
+  await answer('/api/refresh', 200, { ok: true, done: true });
+  await page.click(again); await page.waitForSelector('text=Instagram is not connected yet. Finish in the other tab first.');
+  await at('calendar'); await page.click('#cal-check'); await says('Up to date');
+""")
+
+
+def test_try_again_on_an_old_day_goes_to_today(pretend):
+    tell(pretend, r"""
+  await it(s => { Object.assign(s.posts[0], { status: 'failed', when: noon(-3), detail: 'No internet.' }); }); await at('calendar');
+  await page.click('#cal-help button'); await page.click('#panel button:text-is("Try again")'); await page.waitForTimeout(100);
+  assert.equal((await asked('/api/posts/p1/retry')).length, 1); assert.equal(await page.evaluate(() => C.day), key(-3), 'nothing changed');
+  await answer('/api/posts/p1/retry', 200, { id: 'p1', status: 'approved', when: noon(0) });
+  await it(s => { Object.assign(s.posts[0], { status: 'approved', when: noon(0) }); }, false);
+  await page.click('#panel button:text-is("Try again")');
+  await page.waitForSelector('text=Sending it now. Watch it here.'); assert.equal(await page.evaluate(() => C.day), key(0));
+  assert.match(await page.innerText('#panel'), /Waiting/);
+""")
+
+
+def test_what_is_left_of_a_month_is_not_offered_for_right_now(pretend):
+    tell(pretend, r"""
+  await it(s => { s.videos.push({ ...s.videos[0], id: 'w0', batch_id: 'b2', created: '2025-01-01T00:00:00Z' }); s.posts.push({ ...s.posts[0], id: 'p2', video_id: 'v1' }); });
+  const offers = async words => assert.equal(await page.innerText('#p-go'), words);
+  await at('review'); await page.selectOption('#r-batch', 'b2'); await next(); await offers('Post it now'); // made on its own
+  await page.click('text=Back to the videos'); await page.selectOption('#r-batch', 'b1'); await next(); await offers('Schedule it');
+  await page.check('[name=when][value=now]'); await offers('Post it now'); await page.evaluate(() => refresh()); await offers('Post it now');
+""")
+
+
+def test_what_was_missing_is_not_asked_for_any_more(pretend):
+    tell(pretend, r"""
+  await it(s => { s.connections.tiktok.ok = false; }); await at('review/post');
+  await page.click('#p-go'); await page.waitForSelector('text=Connect at least one place first.');
+  await it(s => { s.jobs.message = 'News'; }); await seen('#p-sum .err'); // still true
+  await it(s => { s.connections.tiktok.ok = true; }); assert.equal(await page.locator('#p-sum .err').count(), 0);
+""")
+
+
+def test_an_empty_time_does_not_come_back(pretend):
+    tell(pretend, r"""
+  await at('review/post'); await page.fill('#p-time', '19:15'); await page.fill('#p-time', ''); assert.equal(await page.inputValue('#p-time'), '');
+  await page.reload(); await page.waitForFunction(() => S); assert.equal(await page.inputValue('#p-time'), '18:00');
+""")
+
+
+def test_a_folder_that_is_still_being_read_is_not_empty(pretend):
+    tell(pretend, r"""
+  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 0, seconds: 0, problems: [], reading: true }; });
+  await at('make'); await page.click('#m-songs button'); assert.equal(await page.innerText('#t-folder'), 'Reading your clips');
+  await page.click('#go-one'); await page.waitForSelector('text=I am still reading your clips. Try again in a moment.');
+  await it(s => { s.clips.reading = false; }); assert.equal(await page.innerText('#t-folder'), 'Empty right now');
+  await page.click('#go-one'); await page.waitForSelector('text=Your clips folder is empty.'); assert.deepEqual(await asked('/api/batches'), []);
+""")
+
+
+def test_the_whole_song_name_can_be_read(pretend):
+    """It goes into every post, so what is wrong with it must not hide behind three dots."""
+    tell(pretend, r"""
+  const name = 'Night Drive Through The Old City Of Rotterdam_untitled_bounce_from_tuesday_evening_2';
+  await it(s => { s.songs[0].title = name; }); await at('make'); await page.click('#m-songs button');
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 }); const b = page.locator('#m-bar b'); assert.equal(await b.innerText(), name);
+    assert(await b.evaluate(e => e.scrollWidth <= e.clientWidth && getComputedStyle(e).whiteSpace !== 'nowrap'), 'cut off at ' + width);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'too wide at ' + width);
+  }
+""")
+
+
+def test_closing_tells_what_is_left(pretend):
+    tell(pretend, r"""
+  const left = async () => { await page.click('#foot-quit'); const words = await page.innerText('#ask-t'); await page.click('#ask-no'); return words; };
+  assert.equal(await left(), 'Posts marked Scheduled still go out while it is closed.');
+  await it(s => { Object.assign(s.posts[0], { status: 'approved', cancelling: true }); });
+  assert.equal(await left(), '1 post still has to be taken back. That carries on the next time you open it.');
+  await it(s => { for (const id of ['p2', 'p3']) s.posts.push({ ...s.posts[0], id, status: 'sending', cancelling: false }); });
+  assert.equal(await left(), '2 posts still have to be handed over. 1 post still has to be taken back. That carries on the next time you open it.');
+""")
+
+
+def test_the_question_gives_no_reason_that_may_be_untrue(pretend):
+    """A lost connection is only one of the ways not to know."""
+    tell(pretend, r"""
+  await it(s => { s.posts[0].status = 'unsure'; }); await at('calendar');
+  assert.match(await page.innerText('#panel .pr'), /Did this post go out\? Look on TikTok, then tell me\./);
+""")
+
+
+def test_there_is_a_way_out_when_it_is_not_there_and_not_wanted(pretend):
+    tell(pretend, r"""
+  await it(s => { Object.assign(s.posts[0], { status: 'unsure', platform: 'instagram' }); }); await at('calendar');
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 860 });
+    assert.deepEqual(await page.$$eval('#panel .pr .acts button', all => all.map(b => b.innerText)), ['It posted', 'Send again', 'Not there, leave it']);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'too wide at ' + width);
+  }
+  await page.click('#panel button:text-is("Not there, leave it")'); await page.waitForTimeout(100);
+  assert.deepEqual(await asked('/api/posts/p1/resolve'), [{ posted: false, leave: true }]);
+""")
+
+
+def test_every_other_day_counts_the_videos_that_get_one(pretend):
+    """It said "Schedule 28 videos", and 14 of them went nowhere without a word."""
+    tell(pretend, r"""
+  await it(s => { s.posts = []; s.connections.instagram.ok = true; s.videos = Array.from({ length: 7 }, (_, i) => ({ ...s.videos[0], id: 'm' + i })); });
+  await at('review'); await next(); const often = n => page.locator('#p-plats select').nth(n);
+  const says = async (n, rest) => {
+    assert.equal(await page.innerText('#p-title'), `${n} videos`); assert.equal(await page.innerText('#p-go'), `Schedule ${n} videos`);
+    assert.equal(await page.innerText('#p-seen-t'), `I watched these ${n} videos`); const facts = await page.innerText('#p-facts');
+    rest ? assert(facts.includes(rest), facts) : assert.doesNotMatch(facts, /in Review/);
+  };
+  await says(7); await often(0).selectOption('every2'); await says(7); // the other place still takes them all
+  await often(1).selectOption('every2'); await says(4, 'The other 3 stay in Review');
+  assert.deepEqual(await page.$$eval('#p-fan img', all => all.map(i => i.src.match(/m\d/)[0])), ['m0', 'm2', 'm4', 'm6']);
+  await often(1).selectOption('every3'); await says(5, 'The other 2 stay in Review'); // 0, 2, 3, 4 and 6
+  await page.uncheck('#p-plats input >> nth=0'); await says(3, 'The other 4 stay in Review');
+  await page.selectOption('#p-plats select >> nth=1', 'daily'); await says(7);
+""")
+
+
+def test_what_goes_on_without_a_login_is_told_before_it_is_thrown_away(pretend):
+    tell(pretend, r"""
+  await it(s => {
+    s.settings.routes.youtube = 'direct'; Object.assign(s.connections.youtube, { route: 'direct', ok: false, name: 'Nova', detail: 'YouTube signed you out.' });
+    s.posts = [1, 2].map(n => ({ ...s.posts[0], id: 'y' + n, video_id: 'v' + n, platform: 'youtube', route: 'direct', when: noon(n) }));
+  });
+  await at('connections'); const says = async p => { await page.click(`#conn-${p} button:text-is("Disconnect")`); const words = await page.innerText('#ask-t'); await page.click('#ask-no'); return words; };
+  assert.equal(await says('youtube'), '2 posts are already at YouTube and still go out. To stop them, press Connect again first, then cancel them in the Calendar.');
+  await it(s => { s.posts.pop(); });
+  assert.equal(await says('youtube'), '1 post is already at YouTube and still goes out. To stop it, press Connect again first, then cancel it in the Calendar.');
+  assert.equal(await says('tiktok'), 'Mr. Postman stops posting there until you connect it again.');
+""")
+
+
+def test_what_was_cancelled_does_not_look_alive(pretend):
+    tell(pretend, r"""
+  const at2 = h => { const d = new Date(noon(1)); d.setHours(h); return d.toISOString(); }, url = 'https://platform.example/1';
+  await it(s => { const p = s.posts[0]; s.posts = [
+    { ...p, id: 'a', status: 'cancelled', when: at2(9), created: at2(1), url }, { ...p, id: 'b', when: at2(18), created: at2(2) },
+    { ...p, id: 'c', platform: 'instagram', status: 'cancelled', when: at2(8), created: at2(1), url }]; });
+  await at('calendar'); const text = sel => page.innerText(sel);
+  assert.match(await text('.day.sel .chip b'), /^6:00/, 'the time of the post that is still there');
+  assert.equal(await page.locator('#panel .pr').count(), 2, 'not the one that was approved anew');
+  assert.equal(await page.locator('#panel a[href^="https://platform"]').count(), 0, 'a link to what is not there');
+  assert.equal(await page.locator('#panel .mark').count(), 0);
+  await it(s => { Object.assign(s.posts[1], { status: 'posted', url }); });
+  assert.equal(await page.locator('#panel .mark').count(), 1, 'everything that was meant to go out is out');
+  assert.equal(await page.locator('#panel a[href^="https://platform"]').count(), 1);
+""")
