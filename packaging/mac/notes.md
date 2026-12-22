@@ -3,4 +3,7 @@
 1. Open it and drag **Mr Postman** onto **Applications**.
 2. Open it from Applications.
 
-First time only: if your Mac blocks it, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+First time only, your Mac says it was "Not Opened":
+
+1. Click **Done**, not *Move to Trash*.
+2. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
