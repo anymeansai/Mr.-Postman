@@ -312,7 +312,31 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
            lambda id: send_file(engine.video_file(id, "thumb"), "This video has no picture yet."))
     simple("PATCH", "/api/videos/{id}", engine.change_video)
     simple("POST", "/api/videos/{id}/remix", lambda id, body: engine.remix(id))
+    simple("POST", "/api/videos/{id}/share", engine.share)
     simple("DELETE", "/api/videos/{id}", engine.delete_video)
+    simple("GET", "/api/videos/{id}/edit", engine.see_edit)
+    simple("POST", "/api/videos/{id}/edit", engine.edit_video)
+    simple("POST", "/api/videos/{id}/edit/save", lambda id, body: engine.save_edit(id))
+    simple("DELETE", "/api/videos/{id}/edit", engine.forget_edit)
+
+    @route("GET", "/api/videos/{id}/edit/file")
+    async def preview(request: Request):
+        file = await run_in_threadpool(engine.edit_file, request.path_params["id"], request.query_params.get("n"))
+        return send_file(file, "This preview is not ready yet.")
+
+    simple("GET", "/api/videos/{id}/cover", lambda id: send_file(engine.cover_picture(id), "This video has no cover yet."))
+    simple("PUT", "/api/videos/{id}/cover", engine.change_cover)
+    simple("GET", "/api/videos/{id}/frame/{n}", lambda id, n: send_file(engine.frame_picture(id, n), "Try that again."))
+
+    @route("POST", "/api/videos/{id}/cover")
+    async def own_cover(request: Request):
+        def act(up: Upload):
+            picture = up.first("file") or up.first("cover")
+            if not picture:
+                raise Refused("Choose a picture first.")
+            return engine.own_cover(request.path_params["id"], picture[0])
+        return await uploaded(request, act)
+
     simple("POST", "/api/approve", engine.approve)
     simple("POST", "/api/posts/{id}/cancel", lambda id, body: engine.cancel_post(id))
     simple("POST", "/api/posts/{id}/retry", lambda id, body: engine.retry_post(id))

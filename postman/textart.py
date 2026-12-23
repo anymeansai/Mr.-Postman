@@ -4,8 +4,11 @@ All sizes are written for a 1080 x 1920 frame and scaled to the frame that is as
 Everything is drawn at double size and shrunk, which is what makes the edges smooth.
 """
 
+import io
+import os
 import re
 import unicodedata
+import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -231,7 +234,7 @@ def _shadow(mask: Image.Image, blur: float, drop: float, strength: float) -> Ima
 def hook_png(hook: dict, w: int = 1080, h: int = 1920, box: tuple | None = None) -> Image.Image:
     """The hook as a see-through picture the size of the frame. `box` narrows where it may go (1080 x 1920 units)."""
     style_name = hook.get("style") if hook.get("style") in STYLES else "outline"
-    style, top = STYLES[style_name], hook.get("pos", "top") == "top"
+    style, pos = STYLES[style_name], hook.get("pos") or "top"
     text, face = _clean(hook.get("text", ""), style)
     if not text:
         return Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -249,7 +252,7 @@ def hook_png(hook: dict, w: int = 1080, h: int = 1920, box: tuple | None = None)
     block_w, block_h = max(widths) + 2 * pad_x, len(lines) * step + 2 * style.pad_y * size * SS
     # In the middle of the frame when it fits there, otherwise just far enough left to clear the buttons.
     middle = min(540 * SS, box[2] * SS - block_w / 2)
-    y0 = box[1] * SS if top else ((box[1] + box[3]) * SS - block_h) / 2
+    y0 = {"top": box[1] * SS, "bottom": box[3] * SS - block_h}.get(pos, ((box[1] + box[3]) * SS - block_h) / 2)
     cap = -font.getbbox("H", anchor="ls")[1]
     spill = size * 1.2 * SS  # room for the shadow
     strip = int(y0 - spill) // 8 * 8  # only this part of the frame is drawn; steps of 8 keep it sharp when shrunk
@@ -312,11 +315,11 @@ CARDS = {
 }
 
 
-def open_cover(path, side: int) -> Image.Image:
+def open_cover(path, side: int, what: str = "cover art", whole: bool = False) -> Image.Image:
     """The cover as plain sRGB, no bigger than needed. Handles CMYK, print and phone colour profiles, and transparency."""
     name = Path(path).name
     if not Path(path).is_file():
-        raise FFError(f"The cover art “{name}” is not there any more. Add the cover again.")
+        raise FFError(f"The {what} “{name}” is not there any more. Add the {what.split()[0]} again.")
     try:
         img = Image.open(path)
         img.draft("RGB", (side * 2, side * 2))  # lets a giant jpg load small and fast
@@ -333,14 +336,13 @@ def open_cover(path, side: int) -> Image.Image:
         img.thumbnail((side * 2, side * 2), Image.LANCZOS)
         if profile:
             try:
-                import io
                 srgb = ImageCms.createProfile("sRGB")
                 img = ImageCms.profileToProfile(img, ImageCms.ImageCmsProfile(io.BytesIO(profile)), srgb, outputMode="RGB")
             except (ImageCms.PyCMSError, OSError, ValueError):
                 pass  # a broken profile: the plain colours are close enough
         img = img.convert("RGB")
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as e:
-        raise FFError(f"The cover art “{name}” can't be opened. Save it as a JPG or PNG and add it again.", repr(e))
+        raise FFError(f"The {what} “{name}” can't be opened. Save it as a JPG or PNG and add it again.", repr(e))
     if alpha is not None and alpha.getextrema()[0] < 255:  # put see-through art on whichever background it shows up on
         alpha = alpha.resize(img.size, Image.LANCZOS)
         seen = img.convert("L").resize((64, 64)), alpha.resize((64, 64))
@@ -350,7 +352,7 @@ def open_cover(path, side: int) -> Image.Image:
         back = Image.new("RGB", room, (245, 245, 245) if light < 90 else (14, 14, 16))
         back.paste(img, ((back.width - img.width) // 2, (back.height - img.height) // 2), alpha)
         img = back
-    if max(img.size) > 2 * min(img.size):  # a very long banner would be a thin strip: keep its middle
+    if max(img.size) > 2 * min(img.size) and not whole:  # a very long banner would be a thin strip: keep its middle
         short = min(img.size)
         img = ImageOps.fit(img, (min(img.width, 2 * short), min(img.height, 2 * short)))
     return img
@@ -384,3 +386,42 @@ def cover_png(cover_path, layout: str, w: int = 1080, h: int = 1920) -> Image.Im
     art = _shadow(shape, card.size * 0.055 * SS, card.size * 0.03 * SS, 0.6)
     art.alpha_composite(piece, at)
     return art.resize((w, h), Image.LANCZOS)
+
+
+# ---------------------------------------------------------------- the cover of the post
+
+def save_jpg(img: Image.Image, out_jpg, limit: int = 1_950_000) -> str:
+    """Saves a picture so that it is never half there, and small enough for YouTube, which takes covers up to 2 MB."""
+    for quality in (92, 86, 78, 66, 50):
+        packed = io.BytesIO()
+        img.save(packed, "JPEG", quality=quality)  # not `optimize`: Pillow stops with an error when that gets big
+        if packed.tell() <= limit:
+            break
+    out = Path(out_jpg).absolute()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part.jpg")
+    try:
+        part.write_bytes(packed.getvalue())
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+    return str(out)
+
+
+def post_cover(source_picture, out_jpg, w: int = 1080, h: int = 1920) -> str:
+    """Somebody's own picture, or the artwork, as the upright picture that people see on the profile."""
+    img = open_cover(source_picture, max(w, h), "picture", whole=True)
+    kept = min(img.width * h, img.height * w) / max(img.width * h, img.height * w)
+    if kept >= 0.7:  # upright, like a photo from a phone: fills the frame, and hardly anything is cut off
+        return save_jpg(ImageOps.fit(img, (w, h), Image.LANCZOS), out_jpg)
+    # Anything else sits whole in the middle, on a blurred and darkened copy of itself.
+    back = ImageOps.fit(img, (w // 8, h // 8), Image.BILINEAR).filter(ImageFilter.GaussianBlur(w / 8 * 0.045))
+    back = back.resize((w, h), Image.BICUBIC).point([round(v * 0.55) for v in range(256)] * 3)
+    whole = ImageOps.contain(img, (w, h), Image.LANCZOS)
+    at = ((w - whole.width) // 2, (h - whole.height) // 2)
+    shape = Image.new("L", (w, h), 0)
+    shape.paste(255, (*at, at[0] + whole.width, at[1] + whole.height))
+    back = back.convert("RGBA")
+    back.alpha_composite(_shadow(shape, w * 0.03, 0, 0.6))
+    back.paste(whole, at)
+    return save_jpg(back.convert("RGB"), out_jpg)

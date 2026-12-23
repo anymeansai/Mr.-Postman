@@ -12,15 +12,20 @@ PATTERNS = {                      # 16th-note steps: kicks, snares, quiet snares
     "twostep": ([0, 10], [4, 12], [7, 9]),
     "halftime": ([0, 6], [8], [15]),
     "amen": ([0, 2, 10, 11], [4, 12], [7, 9, 15]),
+    "wild": ([0, 2, 10, 11], [4, 12], [3, 7, 9, 13, 15]),
 }
+# Three minutes that change all the time, also inside a drop: (what plays, bars).
+LONG = [("intro", 24), ("build", 8), ("drop", 12), ("wild", 8), ("half", 4), ("drop", 6), ("wild", 2), ("pad", 16),
+        ("build", 8), ("drop", 8), ("wild", 8), ("half", 4), ("drop", 8), ("wild", 4), ("intro", 8)]
 
 
-def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=False, seed=1, pickup=0):
-    """A song of intro, drop, breakdown, drop. Returns (audio, beat 1, [drop times], seconds per bar)."""
+def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=False, seed=1, pickup=0, parts=None):
+    """A song of intro, drop, breakdown, drop, or of the `parts` given. Returns (audio, beat 1, [drop times], seconds per bar)."""
+    parts = parts or list(zip(("intro", "drop", "break", "drop"), plan))
     rng = np.random.default_rng(seed)
     beat = 60 / bpm
     bar, one = 4 * beat, lead + pickup * beat
-    x = np.zeros(int((one + sum(plan) * bar + .6) * SR))
+    x = np.zeros(int((one + sum(n for _, n in parts) * bar + .6) * SR))
     t = np.arange(int(.25 * SR)) / SR
     noise = np.diff(rng.standard_normal(len(t) + 1))     # bright, like a snare or a hat
     kick = np.sin(2 * np.pi * (48 * t + 3 * (1 - np.exp(-t / .018)))) * np.exp(-t / .08) + .25 * noise * np.exp(-t / .003)
@@ -30,31 +35,36 @@ def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=F
     def hit(sound, at, gain):
         i = int(round(at * SR))
         x[i:i + len(sound)] += gain * sound[:len(x) - i]
-    kinds = np.repeat(["intro", "drop", "break", "drop"], plan)
+    kinds = [kind for kind, n in parts for _ in range(n)]
     for b, kind in enumerate(kinds):
         at = one + b * bar
         i, z = int(at * SR), int((at + bar) * SR)
         s = np.arange(z - i) / SR
         root = [55., 49., 65.4, 58.3][b // 2 % 4]
-        full = kind == "drop"
-        x[i:z] += (.02 if full else .06) * sum(np.sin(2 * np.pi * root * m * s) for m in (4, 4.8, 6))
+        full = kind in ("drop", "wild", "half")
+        x[i:z] += (.02 if full else .2 if kind == "pad" else .06) * sum(np.sin(2 * np.pi * root * m * s) for m in (4, 4.8, 6))
         if full:
             x[i:z] += .45 * np.tanh(2 * np.sin(2 * np.pi * root * s)) * np.minimum(1, s / .01)
         if full or (kind == "intro" and drum_intro):
             loud = 1 if full else .5
-            for steps, sound, gain in zip(PATTERNS[pattern], (kick, snare, snare), (1, .8, .2)):
+            for steps, sound, gain in zip(PATTERNS[{"wild": "wild", "half": "halftime"}.get(kind, pattern)], (kick, snare, snare), (1, .8, .2)):
                 for q in steps:
                     hit(sound, at + q * beat / 4, gain * loud * rng.uniform(.9, 1))
-            for q in range(0, 16, 2):
+            for q in range(0, 16, {"wild": 1, "half": 16}.get(kind, 2)):
                 hit(hat, at + q * beat / 4, .25 * loud)
-        else:
+        elif kind == "build":                            # a snare roll that gets faster and louder, over rising noise
+            k = kinds[:b][::-1].index(next(x for x in kinds[:b][::-1] if x != "build"))
+            for q in range(0, 16, (4, 4, 2, 1)[k // 2]):
+                hit(snare, at + q * beat / 4, .15 + .05 * k)
+            x[i:z] += .01 * (k + 1) * rng.standard_normal(z - i)
+        elif kind != "pad":
             for q in range(0, 16, 2):
                 hit(hat, at + q * beat / 4, .1)
     for k in range(pickup * 2):
         hit(hat, one - (k + 1) * beat / 2, .2)
     x[int(lead * SR):] += .002 * rng.standard_normal(len(x) - int(lead * SR))
     x = np.tanh(1.5 * x)
-    drops = [one + b * bar for b in range(len(kinds)) if kinds[b] == "drop" and (b == 0 or kinds[b - 1] != "drop")]
+    drops = [one + b * bar for b in range(len(kinds)) if kinds[b] == "drop" and (b == 0 or kinds[b - 1] not in ("drop", "wild", "half"))]
     return (.9 * x / np.abs(x).max()).astype(np.float32), one, drops, bar
 
 
@@ -78,6 +88,9 @@ def check_shape(a):
     bar = 4 * a["beat"]
     assert len(a["energy"]) == a["bars"] and all(0 <= e <= 1 for e in a["energy"])
     assert len(a["waveform"]) <= 1500 and all(0 <= p <= 1 for p in a["waveform"])
+    assert "pulse" not in a or abs(len(a["pulse"]) - a["duration"] * 20) <= 1 and all(0 <= p <= 1 for p in a["pulse"])
+    v = beats.busy(a)
+    assert len(v) == ("pulse" in a) * 2 * a["bars"] and all(0 <= p <= 1 for p in v)
     assert a["first_downbeat"] >= 0
     assert a["sound_start"] - .031 <= a["first_downbeat"] < a["sound_start"] + bar + .001
     assert a["bars"] == 0 or a["first_downbeat"] + a["bars"] * bar <= a["duration"] + .034
@@ -179,6 +192,64 @@ def test_spectrum_frames_match_the_textbook():
     hann = .5 - .5 * np.cos(2 * np.pi * np.arange(1024) / 1024)
     for n in (0, 1, 37, len(m) - 1):
         assert np.allclose(m[n], np.abs(np.fft.rfft(pad[n * 256:n * 256 + 1024] * hann)), atol=1e-3)
+
+
+# ---------------------------------------------------------------- how much is going on
+
+@pytest.fixture(scope="module")
+def long():
+    return track(parts=LONG)[0]
+
+
+def by_part(a):
+    """How busy each part of the long song is: [(what plays, [per two bars])]."""
+    v, out, b = beats.busy(a), [], 0
+    for kind, n in LONG:
+        out.append((kind, [round(float(np.mean(v[2 * i:2 * i + 4])), 3) for i in range(b, b + n, 2)]))
+        b += n
+    return out
+
+
+@pytest.mark.parametrize("sound", ["as it is", "mastered loud", "with hiss", "quiet"])
+def test_busy_tells_drums_builds_and_calm_apart(long, sound):
+    x = {"as it is": long, "mastered loud": np.tanh(3 * long), "quiet": .05 * long,
+         "with hiss": long + .03 * np.random.default_rng(3).standard_normal(len(long)).astype(np.float32)}[sound]
+    a = beats._analyse_audio(x)
+    check_shape(a)
+    assert a["bars"] == 128
+    seen = {}
+    for kind, v in by_part(a):
+        seen.setdefault(kind, []).extend(v)
+    assert max(seen["pad"]) < .25                        # a pad has no hits, however loud it is
+    assert max(seen["pad"] + seen["intro"]) < min(seen["half"]) < max(seen["half"]) < min(seen["drop"])
+    assert max(seen["drop"]) < min(seen["wild"]) and np.mean(seen["wild"]) > .8
+    for kind, v in by_part(a):
+        if kind == "build" and sound != "mastered loud":
+            assert max(seen["pad"]) < v[-1] < min(seen["drop"]) and v[-1] > 1.3 * v[0]
+
+
+def test_hats_count_too():
+    """The same kick and snare with sixteenths on top is more than without."""
+    n = int(16 * beats.FPS)
+    drums, hats = np.zeros(n), np.zeros(n)
+    drums[::int(.34 * beats.FPS)] = hats[n // 2::int(.086 * beats.FPS)] = 1.
+    v = beats._going_on(({"kick": drums, "snare": drums, "hat": hats}, np.ones(n), np.ones(n)), 16.)
+    assert np.mean(v[180:300]) > 1.3 * np.mean(v[20:140]) > .2
+
+
+def test_busy_follows_the_grid_and_old_songs_can_get_it(long, tmp_path):
+    path = save(tmp_path / "song.wav", long)
+    a = beats.analyse(path)
+    b = beats.nudge(a, 2)                                # half a bar: every value moves one place
+    assert np.allclose(beats.busy(b)[:-2], beats.busy(a)[1:len(beats.busy(b)) - 1], atol=.01)
+    old = {k: v for k, v in beats.set_drop(beats.nudge(a, -.25), 60.).items() if k != "pulse"}
+    assert beats.busy(old) == []
+    before = dict(old)
+    new = beats.listen_again(path, old)
+    assert old == before and {k: v for k, v in new.items() if k != "pulse"} == old        # what the person set stays
+    assert new["pulse"] == a["pulse"]
+    silent = beats.listen_again(save(tmp_path / "silence.wav", np.zeros(SR * 10)), {"bars": 7})
+    assert silent["pulse"] == [0.] * 200
 
 
 # ---------------------------------------------------------------- the person's corrections

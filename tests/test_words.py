@@ -18,17 +18,72 @@ def test_every_word_of_a_post_is_known():
     """The complaint was "it sounds so AI": so not one word may be there that is not the song's or typed."""
     known = set("some artist night signal neurofunk somelabel turn this up https open spotify com track abc".split())
     for platform in ("instagram", "tiktok", "youtube", "facebook"):
-        for line in ("", "turn this up"):
-            made = words.caption(platform, SONG, line)
+        for line, same in (("", True), ("turn this up", True), ("turn this up", False)):
+            made = words.caption(platform, SONG, line, same=same)
             assert set(re.findall(r"[a-z]+", (made["title"] + " " + made["caption"]).lower())) <= known
 
 
-def test_the_caption_is_the_same_everywhere_and_facebook_gets_the_link():
-    texts = {p: words.caption(p, SONG, "turn this up")["caption"] for p in ("instagram", "tiktok", "youtube", "facebook")}
-    assert texts["instagram"] == texts["tiktok"] == texts["youtube"] == "Some Artist - Night Signal\n\n#neurofunk #SomeLabel"
+PLACES = ("instagram", "tiktok", "youtube", "facebook")
+PLAIN = "Some Artist - Night Signal\n\n#neurofunk #SomeLabel"
+
+
+def test_one_caption_for_all_places():
+    assert [words.caption(p, SONG, "turn this up")["caption"] for p in PLACES] == [PLAIN] * 4
+
+
+def test_facebook_gets_the_link_when_each_place_has_its_own():
+    texts = {p: words.caption(p, SONG, "turn this up", same=False)["caption"] for p in PLACES}
+    assert texts["instagram"] == texts["tiktok"] == texts["youtube"] == PLAIN
     assert texts["facebook"] == "Some Artist - Night Signal\n\nhttps://open.spotify.com/track/abc\n\n#neurofunk #SomeLabel"
-    assert "http" not in words.caption("facebook", {**SONG, "link": ""})["caption"]
-    assert "://" not in words.caption("facebook", {**SONG, "link": "soon"})["caption"]
+    assert "http" not in words.caption("facebook", {**SONG, "link": ""}, same=False)["caption"]
+    assert "://" not in words.caption("facebook", {**SONG, "link": "soon"}, same=False)["caption"]
+
+
+def test_their_own_caption_for_every_song():
+    typed = "Night Signal by Some Artist, out friday. All night long\n\n#neurofunk #SomeLabel #own @nightsignal"
+    kept = words.template(typed, SONG)
+    assert kept == "{song} by {artist}, out friday. All night long\n\n{hashtags} #own @nightsignal"
+    assert words.fill(kept, SONG) == typed
+    other = {"artist": "Nova", "title": "Go", "hashtags": ["bass"], "caption": kept}
+    for same in (True, False):  # what they typed is what goes out, also on Facebook
+        assert words.caption("facebook", other, same=same)["caption"] == (
+            "Go by Nova, out friday. All night long\n\n#bass #own @nightsignal")
+    assert words.template(words.caption("tiktok", SONG)["caption"], SONG) == "{artist} - {song}\n\n{hashtags}"
+    # A short name is more often just a word, but not next to the artist.
+    go = {"artist": "Nova", "title": "Go"}
+    assert words.template("Go get it. Nova - Go", go) == "Go get it. {artist} - {song}"
+    assert words.template("#Nova is not Novation, (Nova)", go) == "#Nova is not Novation, ({artist})"
+    assert words.template("wait for it | Nova - Go", go, "wait for it") == "{line} | {artist} - {song}"
+
+
+def test_what_a_song_does_not_have_leaves_no_hole():
+    assert words.fill("{line} | {artist} - {song}", SONG) == "Some Artist - Night Signal"
+    assert words.fill("{line} | {artist} - {song}", {"title": "Night Signal"}, "hey") == "hey - Night Signal"
+    assert words.fill("{artist} - {song}", {"artist": "Nova"}) == "Nova"
+    odd = {"artist": "{song}", "title": r"\1 {artist} (.*"}  # names are names, not commands
+    assert words.fill("{artist} - {song}", odd) == r"{song} - \1 {artist} (.*"
+    assert words.fill(words.template(r"{song} - \1 {artist} (.*", odd), odd) == r"{song} - \1 {artist} (.*"
+    assert words.fill(None, SONG) == words.template("", SONG) == ""
+    assert words.caption("tiktok", {**SONG, "caption": "  "})["caption"] == PLAIN
+
+
+def test_a_caption_that_got_too_long_is_cut():
+    made = words.caption("tiktok", {**SONG, "title": "Long " * 30, "caption": "{song}" * 40})["caption"]
+    assert 2000 < len(made) <= words.CAPTION
+
+
+def test_tags():
+    made = words.tags(SONG)
+    assert made == ["Some Artist", "Night Signal", "Some Artist Night Signal", "drum and bass", "dnb", "drum and bass music",
+                    "neurofunk", "SomeLabel"]
+    assert words.tags(SONG, ["liquid", "DNB"])[:3] == ["liquid", "DNB", "Some Artist"] and "dnb" not in words.tags(SONG, ["DNB"])
+    assert words.clean_tags("one, two  words,,#three\nONE, <four>") == ["one", "two words", "three", "four"]
+    assert words.clean_tags(None) == words.clean_tags(["", " # "]) == []
+    # YouTube counts the commas, and quotes around everything with a space in it.
+    assert words.tags_size(["ab", "c d", "e"]) == 2 + 5 + 1 + 2 and words.tags_size([]) == 0
+    full = words.tags(SONG, [f"{i:02d} {'x' * 60}" for i in range(20)] + ["y" * 101])
+    assert 430 < words.tags_size(full) <= words.TAGS and not any(words.too_long(t) for t in full)
+    assert words.too_long("y" * 101) and not words.too_long("y" * 100)
 
 
 def test_hashtags():

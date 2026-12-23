@@ -1,11 +1,13 @@
 """The whole program, the way the person uses it: a song goes in, posts come out at the right time.
 
 Everything is real (its own process, its web address, the beat finder, the renderer, the files on disk) except Zernio,
-YouTube, Facebook and Pixabay, which are strict copies on this computer. The program is also killed four times, as if
-the power went: once while it makes a video, and once on each service right after it made the post but before it said so.
+YouTube, Facebook and Pixabay, which are strict copies on this computer. The program is also killed five times, as if
+the power went: once while it makes a video, once with a change that is not saved yet, and once on each service right
+after it made the post but before it said so.
 """
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -32,7 +34,7 @@ from test_pixabay import KEY as PIXABAY_KEY
 from test_pixabay import hit
 
 import test_publish as fakes
-from postman import ff
+from postman import beats, ff, planner, textart
 
 ROOT = Path(__file__).resolve().parents[1]
 HERE = "America/New_York"  # the Mac's own clock; the services must be told UTC
@@ -236,7 +238,8 @@ def connect_everything(w):
 
 
 def check_on_the_beat(file, song, one, drop):
-    """Plays the finished file: every change of picture has to sit on a beat of the song as it is heard there."""
+    """Plays the finished file: every change of picture has to sit on a beat of the song as it is heard there, or half way
+    between two: that is where the second kick of drum and bass is."""
     heard = ff.decode_audio(file, 22050)
     song = ff.decode_audio(song, 22050)
     start = int(np.argmax(correlate(song, heard, "valid"))) / 22050
@@ -251,12 +254,52 @@ def check_on_the_beat(file, song, one, drop):
     changes = np.flatnonzero(np.abs(np.diff(seen, axis=0)).max(1) > 4) + 1
     hit_at = round((drop - start) * 30)
     cuts = [c for c in changes if not 0 < c - hit_at <= 3]  # the white flash on the drop takes three frames to fade
-    off = [abs((start + c / 30 - one + BEAT / 2) % BEAT - BEAT / 2) for c in cuts]
+    off = [abs((start + c / 30 - one + BEAT / 4) % (BEAT / 2) - BEAT / 4) for c in cuts]
     assert len(cuts) >= 8 and max(off) < 1 / 60 + 0.003, "\n".join(  # which frames, how far off, and what was seen around them
         [f"{file.name}: starts at {start:.3f}, drop at frame {hit_at}, changes {changes.tolist()}"]
         + [f"frame {c} is {x * 1000:.0f} ms off: {seen[c - 2:c + 3].round().tolist()}" for c, x in zip(cuts, off) if x > 1 / 60])
-    assert hit_at in cuts, "the drop has its own cut"
+    assert hit_at in cuts or not 0 < hit_at < len(seen), "the drop has its own cut"  # unless the video begins with it
     assert abs(len(heard) / 22050 - len(seen) / 30) < 0.05  # sound and picture stop together
+
+
+def edit_it(program, video):
+    """The person changes the words and the speed, the power goes, and only then they are happy with it."""
+    path, old = f"/api/videos/{video['id']}", program.http.get(f"/api/videos/{video['id']}/file").content
+    before = program.ask("GET", f"{path}/edit")
+    assert (before["n"], before["state"], before["hook"]["text"]) == (0, "same", "my first line")
+    program.ask("POST", f"{path}/edit", {"hook": {"text": "my better line", "pos": "bottom"}})
+    asked = program.ask("POST", f"{path}/edit", {"pace": "hard"})
+    assert asked["n"] > 0 and len(asked["segments"]) > len(before["segments"])
+    program.kill()
+    program.launch_again()
+    program.open_page()
+    view = until(lambda: (v := program.ask("GET", f"{path}/edit"))["state"] == "ready" and v, 60, "a preview")
+    assert (view["segments"], view["hook"]) == (asked["segments"], asked["hook"]) and view["changed"] and view["can_undo"]
+    preview = program.home.parent / "preview.mp4"
+    preview.write_bytes(program.http.get(f"{path}/edit/file", params={"n": view["n"]}).content)
+    seen = ff.probe(preview, measure=True)
+    assert (seen.width, seen.height, round(seen.duration * 30)) == (540, 960, view["frames"])
+    assert program.http.get(f"{path}/file").content == old
+    no = program.http.post("/api/approve", json={"video_ids": [video["id"]], "platforms": ["instagram"], "when": "now",
+                                                 "previewed": True, "consent": True})
+    assert no.status_code == 409 and "“my first line” has changes that are not saved yet" in no.json()["error"], no.text
+
+    saved = program.ask("POST", f"{path}/edit/save")
+    assert saved["rev"] == 2 and saved["hook"] == "my better line" and not saved["unsaved"]
+    program.finished([video["id"]])
+    after = program.ask("GET", f"{path}/edit")
+    assert (after["n"], after["segments"]) == (0, asked["segments"])
+    # The cover is that very frame of the video, and what the slider in the editor shows.
+    frame = after["segments"][3]["at"]  # the first one of a new picture: one too early would have another colour
+    video = program.ask("PUT", f"{path}/cover", {"kind": "frame", "frame": frame})
+    whole = tuple(np.asarray(Image.open(io.BytesIO(program.http.get(f"{path}/{name}").content)).convert("RGB").resize((360, 640)),
+                             float) for name in ("cover", "thumb", f"frame/{frame}"))
+    raw = subprocess.run([ff.exe(), "-loglevel", "error", "-i", program.home / "Videos/Nova - Night Bus 01.mp4", "-vf",
+                          f"select=eq(n\\,{frame}),scale=360:640", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         capture_output=True, check=True).stdout
+    real = np.frombuffer(raw, np.uint8).reshape(640, 360, 3).astype(float)
+    assert all(np.abs(real - picture).mean() < 6 for picture in whole), [np.abs(real - p).mean() for p in whole]
+    return video
 
 
 def test_from_a_song_to_posts(world, tmp_path):
@@ -288,25 +331,32 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert song["confirmed"] and song["analysis"]["first_downbeat"] == pytest.approx(found["first_downbeat"])
     program.ask("PATCH", f"/api/songs/{song['id']}", {"hashtags": ["#NightBus"], "link": "https://example.com/night-bus"})
 
-    # Two videos. The power goes while the first is being made; the program carries on by itself.
-    ids = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 2, "mode": "folder",
+    # Two videos. The power goes while the first is being made; the program carries on by itself. Plain cuts only, because
+    # a fade has no one frame where the picture changes.
+    ids = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 2, "mode": "folder", "transitions": ["cut"],
                                                  "hooks": ["my first line"]})["video_ids"]
     until(lambda: program.videos(ids)[0]["progress"] > .1, 30, "making the first video")
     program.kill()
     program.launch_again()
     program.open_page()
     first, second = program.finished(ids)
+    assert first["hook"] == second["hook"] == "my first line" and first["bars"] != second["bars"]
+    first = edit_it(program, first)
     files = {v["id"]: program.http.get(f"/api/videos/{v['id']}/file").content for v in (first, second)}
     folder = program.home / "Videos"
     assert sorted(f.name for f in folder.iterdir()) == ["Nova - Night Bus 01.mp4", "Nova - Night Bus 02.mp4"]
     for file in folder.iterdir():
         check_on_the_beat(file, wav, one, drop)
-    assert first["hook"] == second["hook"] == "my first line" and first["bars"] != second["bars"]
-    assert first["captions"]["instagram"]["caption"] == "Nova - Night Bus\n\n#NightBus"
+
+    # One text for all places, until the person wants them apart: then Facebook gets the link too.
+    assert {w["caption"] for w in first["captions"].values()} == {"Nova - Night Bus\n\n#NightBus"}
     typed = {"title": "", "caption": "my own words #dnb"}
-    program.ask("PATCH", f"/api/videos/{first['id']}", {"captions": {"tiktok": typed}})
-    first = program.videos(ids)[0]
+    program.ask("PATCH", f"/api/videos/{first['id']}", {"captions": {"tiktok": typed}, "same": False})
+    program.ask("PATCH", f"/api/videos/{second['id']}", {"captions": {"all": {"caption": "Night Bus is out"}, "youtube": {
+        "tags": [*second["captions"]["youtube"]["tags"], "liquid dnb"]}}, "same": True, "keep": True})
+    first, second = program.videos(ids)
     assert first["captions"]["tiktok"] == typed and "https://example.com/night-bus" in first["captions"]["facebook"]["caption"]
+    assert {w["caption"] for w in second["captions"].values()} == {"Night Bus is out"}
 
     # Approved for all four places. TikTok only gets every second one.
     day = date.today() + timedelta(days=2)
@@ -322,11 +372,17 @@ def test_from_a_song_to_posts(world, tmp_path):
         due = datetime.combine(day + timedelta(days=number), clock_time(18, 5), ZoneInfo(HERE)).astimezone(UTC)
         assert {datetime.fromisoformat(p["when"]) for p in posts if p["video_id"] == video["id"]} == {due}
         check_arrived(w, video, files[video["id"]], due, tiktok=number == 0)
+    remembered = program.state()["settings"]["last_post"]
+    assert (remembered["time"], remembered["cadence"]["tiktok"], remembered["tiktok"]["privacy"]) == ("18:05", "every2", "SELF_ONLY")
+    assert remembered["tiktok"]["account"] == program.state()["connections"]["tiktok"]["account"]
 
     # One more, from stock clips, posted right now. Each service makes the post and the program dies there and then.
     stock = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 1, "mode": "stock",
                                                  "stock_term": "neon street"})["video_ids"]
     (third,) = program.finished(stock)
+    assert {w["caption"] for w in third["captions"].values()} == {"Night Bus is out"}  # kept from the last one, like its tag
+    assert third["captions"]["youtube"]["tags"][:3] == ["liquid dnb", "Nova", "Night Bus"]
+    third = program.ask("PUT", f"/api/videos/{third['id']}/cover", {"kind": "art"})
     (file,) = {*folder.iterdir()} - {folder / f"Nova - Night Bus {n:02d}.mp4" for n in (1, 2)}
     check_on_the_beat(file, wav, one, drop)
     credit = json.loads((program.home / "Clips/Pixabay/credit.json").read_text())
@@ -351,6 +407,10 @@ def test_from_a_song_to_posts(world, tmp_path):
     program.ask("POST", "/api/refresh")
     now = [p for p in program.state()["posts"] if p["video_id"] == third["id"]]
     assert {p["status"] for p in now} == {"posted"} and all(p["url"].startswith("https://") for p in now)
+    # YouTube takes the cover last, when it is done with the video.
+    sha = hashlib.sha256(program.http.get(f"/api/videos/{third['id']}/cover").content).hexdigest()
+    sent = [v for fake in (w.youtube, w.facebook) for v in fake.live() if v.get("cover") == sha]
+    assert len(sent) == 2 and [w.zernio.cover(p) for p in w.zernio.live() if "publishNow" in p["body"]] == [sha, sha]
 
     # Everything went out exactly once: 7 planned and 4 now. Nothing broke a rule of a service, and no key was written down.
     assert (len(w.zernio.live()), len(w.youtube.live()), len(w.facebook.live())) == (5, 3, 3)
@@ -371,6 +431,8 @@ def check_arrived(w, video, file, due, tiktok):
     for platform, body in to.items():
         assert body["content"] == words[platform]["caption"]
         assert (body.get("scheduledFor"), body.get("publishNow")) == (stamp, None if due else True)
+    if video["cover"]["kind"] == "frame":
+        assert {w.zernio.cover(p) for p in zernio} == {int((video["cover"]["frame"] + .5) * 1000 / 30)}
     if tiktok:
         chosen = to["tiktok"]["platforms"][0]["platformOptions"]
         assert (chosen["privacyLevel"], chosen["allowComment"], chosen["allowDuet"]) == ("SELF_ONLY", True, False)
@@ -379,6 +441,7 @@ def check_arrived(w, video, file, due, tiktok):
     body = youtube["body"]
     assert body["snippet"]["title"] == words["youtube"]["title"]
     assert body["snippet"]["description"] == words["youtube"]["caption"]
+    assert body["snippet"]["tags"] == words["youtube"]["tags"]
     assert body["status"]["privacyStatus"] == ("private" if due else "public") and body["status"].get("publishAt") == stamp
 
     (facebook,) = [v for v in w.facebook.live() if v["got"] == file]

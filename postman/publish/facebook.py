@@ -3,6 +3,8 @@
 Three calls: start (gives a video id), upload, finish. Only "finish" posts, and its "success" only
 means "received", so the video's own status is what counts. The id is saved before anything is sent
 to it, and a new id is only asked for once the old one is known to be dead.
+
+The cover picture is a call of its own, after "finish" got through.
 """
 
 import re
@@ -123,6 +125,10 @@ class Facebook(Publisher):
         secrets.delete(LOGIN)
 
     def send(self, o: Outgoing) -> Result:
+        result = self._send(o)
+        return result if o.cancelled else self._cover(result)
+
+    def _send(self, o: Outgoing) -> Result:
         p = Progress(o)
         try:
             page = _page()
@@ -321,6 +327,21 @@ class Facebook(Publisher):
         return r.data.get("status") or {} if r.ok else {"video_status": "gone"}
 
     def status(self, remote_id: str, extra: dict | None = None) -> Result:
+        return self._cover(self._now(remote_id, extra))
+
+    def _cover(self, result: Result) -> Result:
+        """Sends the cover picture, if there is one to send and Facebook is done with the video. Meta names two permissions
+        for this that the posts themselves do not need, so a login may well be refused here and be fine otherwise."""
+        def send(picture: bytes) -> None:
+            r = base.ask("POST", f"{GRAPH}/{result.remote_id}/thumbnails", WHO, tries=2,
+                         headers={"Authorization": f"OAuth {_page()['token']}"}, data={"is_preferred": "true"},
+                         files={"source": ("cover.jpg", picture, "image/jpeg")})
+            if not r.ok or r.data.get("success") is False:
+                raise _refusal(r)
+
+        return base.add_cover(self.platform, result, result.state == "posted" or bool(result.extra.get("processed")), send)
+
+    def _now(self, remote_id: str, extra: dict | None = None) -> Result:
         page, extra = _page(), extra or {}
         if extra.get("page", page["page_id"]) != page["page_id"]:  # its login can't see the other Page's videos
             raise PublishError("This post is on another Facebook Page than the one connected now. Connect that Page "
@@ -328,7 +349,7 @@ class Facebook(Publisher):
         return self._read(remote_id, self._look(remote_id, page), extra)
 
     def cancel(self, remote_id: str, extra: dict | None = None) -> None:
-        now = self.status(remote_id, extra)
+        now = self._now(remote_id, extra)
         if now.state == "posted":
             raise PublishError("It is already on Facebook. Delete it on your Page.", code="already_out")
         if now.extra["gone"]:
@@ -337,7 +358,7 @@ class Facebook(Publisher):
             raise PublishError("Facebook is posting it right now, so it can't be stopped. Delete it on your Page if "
                                "you don't want it.", code="already_out")
         r = _api("DELETE", remote_id, _page()["token"], errors=(100,))
-        if not r.ok and not self.status(remote_id, extra).extra["gone"]:
+        if not r.ok and not self._now(remote_id, extra).extra["gone"]:
             raise PublishError("Facebook did not take it back. Open your Page, go to Planner and delete it there.",
                                code="cancel_failed")
 
@@ -350,6 +371,7 @@ class Facebook(Publisher):
         at = _time(publishing.get("publish_time")) or asked
         out = Result("processing", video_id, f"https://www.facebook.com/reel/{video_id}", "", {
             **extra, **base.FLAGS, "scheduled_for": base.stamp(at) if asked and at else None,
+            "processed": _done(phases[1]),
             # Posting right now, as opposed to still preparing a video that waits for its time.
             "publishing": publishing.get("status") == "in_progress" and not asked,
         })
@@ -363,14 +385,14 @@ class Facebook(Publisher):
             out.detail = _why(phases, expired=overall == "expired")
         elif verdict == "scheduled":
             out.state, out.url = "scheduled" if at is None or at > base.now() else "processing", ""
-        return out
+        return base.tell_cover(out)
 
 
 # --- helpers -----------------------------------------------------------------------------------
 
 
 def _asked(p: Progress) -> dict:
-    return {"when": p.get("when"), "page": p.get("page")}
+    return {"when": p.get("when"), "page": p.get("page"), "cover": base.waiting_cover(p.o)}
 
 
 def _allowed(when: datetime | None, late: bool) -> tuple[datetime | None, str]:

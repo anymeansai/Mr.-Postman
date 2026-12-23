@@ -3,6 +3,9 @@
 The video only comes to exist when the last byte of an upload arrives. Everything before that can be
 thrown away and redone. The upload has an address that is saved first, so after a crash we ask that
 address how far it got, or, if it had just finished, which video it became.
+
+The cover picture goes after the video. For a Short YouTube wants it only when it is done with the video itself, which
+takes minutes, so send() does not wait for it: a later status() sends it.
 """
 
 import base64
@@ -36,6 +39,8 @@ MUSIC = "10"
 NO_CHANNEL = ("Google gave me an account without a YouTube channel. Press Connect again and pick your channel, not your "
               'email. If Google then says "Access blocked", you need a new key: press "Change the Google key". '
               "No channel at all? Make one on youtube.com first.")
+NO_COVERS = ("YouTube did not take the cover picture. It wants to know your phone number first: open youtube.com/verify. After "
+             "that you can set the cover in YouTube Studio.")
 API_OFF = ("YouTube Data API v3 is not switched on in your Google project. Open its page at Google, check that it shows your "
            "new project at the top, press Enable, wait 2 minutes and try again.")
 
@@ -192,10 +197,14 @@ class YouTube(Publisher):
         _access = ("", "", 0.0)
 
     def send(self, o: Outgoing) -> Result:
+        result = self._send(o)
+        return result if o.cancelled else self._cover(result)
+
+    def _send(self, o: Outgoing) -> Result:
         p = Progress(o)
         if p.get("remote_id"):
             try:
-                result = self.status(p["remote_id"], _asked(p))
+                result = self._now(p["remote_id"], _asked(p))
             except PublishError as e:
                 e.maybe_sent = True
                 raise
@@ -345,7 +354,7 @@ class YouTube(Publisher):
         result = self._read(video, _asked(p))
         if result.extra["attention"]:  # not the privacy we asked for: look once more before saying so
             try:
-                return self.status(video["id"], _asked(p))
+                return self._now(video["id"], _asked(p))
             except PublishError:
                 pass
         return result
@@ -353,6 +362,26 @@ class YouTube(Publisher):
     # --- afterwards ----------------------------------------------------------------------------
 
     def status(self, remote_id: str, extra: dict | None = None) -> Result:
+        return self._cover(self._now(remote_id, extra))
+
+    def _cover(self, result: Result) -> Result:
+        """Sends the cover picture, if there is one to send and YouTube is done with the video."""
+        def send(picture: bytes) -> None:
+            if result.state != "posted":  # then there is time to do it by the book
+                items = _api("GET", "/videos", params={"part": "processingDetails", "id": result.remote_id}).data.get("items")
+                if ((items or [{}])[0].get("processingDetails") or {}).get("processingStatus") == "processing":
+                    raise PublishError("YouTube is still working on the video.", retryable=True, code="early")
+            r = _signed(lambda headers: base.ask("POST", UPLOAD.removesuffix("/videos") + "/thumbnails/set", WHO, tries=2,
+                                                 headers=headers, content=picture,
+                                                 params={"videoId": result.remote_id, "uploadType": "media"}),
+                        **{"Content-Type": "image/jpeg"})
+            if not r.ok:
+                no = _refusal(r)
+                raise PublishError(NO_COVERS, code="cover") if no.code == "forbidden" else no
+
+        return base.add_cover(self.platform, result, bool(result.extra.get("processed")), send)
+
+    def _now(self, remote_id: str, extra: dict | None = None) -> Result:
         items = _api("GET", "/videos", params={"part": "status", "id": remote_id}).data.get("items") or []
         if not items:
             # Really gone, or a private video on a channel that is no longer the connected one?
@@ -365,7 +394,7 @@ class YouTube(Publisher):
         return self._read(items[0], extra or {})
 
     def cancel(self, remote_id: str, extra: dict | None = None) -> None:
-        now = self.status(remote_id, extra)
+        now = self._now(remote_id, extra)
         if now.extra["gone"]:
             return
         if now.extra["privacy"] != "private":
@@ -376,10 +405,11 @@ class YouTube(Publisher):
         when = base.check_when(when)
         if when is None:
             raise PublishError("Pick a time at least a few minutes from now.", code="too_soon")
-        now = self.status(remote_id, extra)
+        now = self._now(remote_id, extra)
         if now.state != "scheduled":
             raise PublishError("This post is no longer waiting, so its time can't change.", code="not_waiting")
-        # YouTube resets every field of `status` that is left out.
+        # YouTube resets every field of `status` that is left out. The words and tags are in `snippet`, which is not
+        # named here and so stays as it is, like the cover.
         body = {"id": remote_id, "status": {**_settings(bool((extra or {}).get("ai"))), "privacyStatus": "private",
                                             "publishAt": base.stamp(when)}}
         r = _api("PUT", "/videos", params={"part": "status"}, json=body)
@@ -391,7 +421,7 @@ class YouTube(Publisher):
         privacy, upload = s.get("privacyStatus"), s.get("uploadStatus")
         at, asked = base.parse(s.get("publishAt")), base.parse(extra.get("when"))
         out = Result("processing", video["id"], f"https://www.youtube.com/shorts/{video['id']}", "", {
-            **extra, **base.FLAGS, "privacy": privacy, "broken": upload == "failed",
+            **extra, **base.FLAGS, "privacy": privacy, "broken": upload == "failed", "processed": upload == "processed",
             "scheduled_for": base.stamp(at) if at else None,
         })
         if upload in ("failed", "rejected", "deleted"):
@@ -409,11 +439,11 @@ class YouTube(Publisher):
             out.detail = ("YouTube took the video but not its time, so it is waiting there as private. "
                           "Set the time in YouTube Studio." if asked and privacy == "private" else
                           f"YouTube set this video to {privacy or 'private'}. Open YouTube Studio and choose Public.")
-        return out
+        return base.tell_cover(out)
 
 
 def _asked(p: Progress) -> dict:
-    return {"when": p.get("when"), "ai": bool(p.get("ai")), "channel": p.get("channel")}
+    return {"when": p.get("when"), "ai": bool(p.get("ai")), "channel": p.get("channel"), "cover": base.waiting_cover(p.o)}
 
 
 def _my_channels() -> set[str]:
@@ -442,9 +472,10 @@ def _video(o: Outgoing, when: datetime | None) -> dict:
     title = base.title_line(o.title) or base.title_line(o.caption)
     if not title:
         raise PublishError("This video needs a title for YouTube. Type one, then approve it again.", code="no_title")
-    ai = bool(o.options.get("ai"))
+    ai, tags = bool(o.options.get("ai")), base.tag_list(o.options.get("tags"))
     return {
-        "snippet": {"title": title, "description": re.sub(r"[<>]", "", o.caption or "")[:5000], "categoryId": MUSIC},
+        "snippet": {"title": title, "description": re.sub(r"[<>]", "", o.caption or "")[:5000], "categoryId": MUSIC,
+                    **({"tags": tags} if tags else {})},
         # privacyStatus is always there: YouTube makes a video public when it is missing.
         "status": {**_settings(ai), **({"privacyStatus": "private", "publishAt": base.stamp(when)} if when
                                        else {"privacyStatus": "public"})},
@@ -497,6 +528,7 @@ def _refusal(r: Reply) -> PublishError:
     known = {
         "invalidTitle": "YouTube did not take the title. Change it and approve it again.",
         "invalidDescription": "YouTube did not take the caption. Change it and approve it again.",
+        "invalidTags": "YouTube did not take the tags. Change them and approve it again.",
         "invalidPublishAt": "YouTube did not take the time. Pick another one and approve it again.",
         "forbiddenPrivacySetting": "YouTube does not let this channel post publicly. Open YouTube Studio to see why.",
         "uploadTooLarge": "The video is too big for YouTube.",

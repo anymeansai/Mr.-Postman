@@ -7,6 +7,7 @@ so the screen should always let the person check them by ear.
 """
 import numpy as np
 import scipy.fft
+import scipy.ndimage
 import scipy.signal
 
 SR, HOP, NFFT = 44100, 256, 1024
@@ -15,6 +16,7 @@ LO, HI = 160.0, 180.0                # where drum & bass lives
 DEFAULT_BPM = 174.0                  # only used when there is nothing to measure
 MIN_SECONDS = 6.0                    # about 4 bars; less than this says nothing about bars
 LEVEL_STEP = 0.1                     # seconds per value of analysis["level"]
+PULSE_STEP = 0.05                    # seconds per value of analysis["pulse"]
 EARLY = 0.03                         # a downbeat may sit this much before the first audible sample
 ATTACK = 22                          # samples per attack value, 0.5 ms
 FREQS = np.arange(NFFT // 2 + 1) * SR / NFFT
@@ -57,6 +59,28 @@ def _listen(y):
 def _attacks(y):
     y = scipy.signal.sosfiltfilt(scipy.signal.butter(4, 1000, "hp", fs=SR, output="sos"), y)   # ignore bass
     return np.log10(np.add.reduceat(y ** 2, np.arange(0, len(y) - ATTACK, ATTACK)) + 1e-6)
+
+
+def _going_on(heard, seconds):
+    """How much is going on, every 0.05 s, busiest = 1: the hits that fall there, worth more with bass and volume
+    behind them. A pad has no hits, so it stays low however loud it is, and a snare roll without bass ends up between."""
+    cells = int(np.ceil(seconds / PULSE_STEP - 1e-9))
+    if heard is None:
+        return [0.] * cells
+    onset, sub, total = heard[:3]
+    # Little of the lowest band: a held bass note flickers there, more on one note than on another. Kicks click higher up too.
+    hits = .2 * onset["kick"] + onset["snare"] + .6 * onset["hat"]
+    # Chords, noise and hiss flicker all the time without being a hit. A hit lasts as long as an analysis window at
+    # least, and sticks out of its surroundings.
+    hits = scipy.ndimage.uniform_filter1d(hits, NFFT // HOP + 1, mode="nearest")
+    hits = np.maximum(0, hits - scipy.ndimage.percentile_filter(hits, 25, int(.3 * FPS), mode="nearest"))
+    hits = scipy.ndimage.uniform_filter1d(hits, int(.35 * FPS), mode="nearest")     # a beat long, so it does not blink
+    v = hits / (np.percentile(hits, 99) + 1e-9)
+    for power, quiet in ((sub, 24), (total, 30)):        # dB under the loud parts where it stops helping
+        power = scipy.ndimage.uniform_filter1d(power.astype(np.float64), int(.35 * FPS), mode="nearest")
+        v = v * (.7 + .3 * np.clip(1 + 10 * np.log10(power / (np.percentile(power, 95) + 1e-20) + 1e-12) / quiet, 0, 1))
+    at = (np.arange(cells) + .5) * PULSE_STEP * FPS
+    return [round(float(x), 3) for x in np.clip(np.interp(at, np.arange(len(v)), v), 0, 1)]
 
 
 # ---------------------------------------------------------------- tempo
@@ -378,7 +402,8 @@ def analyse(path, bpm=None, on_progress=None):
     tempo_ok, bar_ok and drop_ok mean "the clues agree". When one is False, ask the person to check;
     when it is True the answer is very likely right, but still let them hear it.
     Besides the documented keys the answer holds "level" (loudness every 0.1 s, so the bar energies can
-    follow when the grid moves) and "heard_drops" (where the drops sounded, before snapping to bars).
+    follow when the grid moves), "pulse" (how much is going on every 0.05 s, for `busy`) and "heard_drops"
+    (where the drops sounded, before snapping to bars).
     """
     from . import ff
     tick = on_progress or (lambda f: None)
@@ -402,14 +427,31 @@ def _check_bpm(bpm):
     return bpm
 
 
-def _analyse_audio(y, bpm=None, tick=lambda f: None):
+def listen_again(path, analysis):
+    """For songs analysed by an older version: the same answer with `pulse` added. The beat, the drops and everything
+    the person set stay as they are."""
+    from . import ff
+    y, seconds, peak = _measure(ff.decode_audio(path, SR))
+    return {**analysis, "pulse": _going_on(_listen(y) if _enough(seconds, peak) else None, seconds)}
+
+
+def _measure(y):
     y = np.nan_to_num(np.asarray(y, dtype=np.float32), posinf=0, neginf=0)
-    seconds = len(y) / SR
-    peak = float(np.abs(y).max()) if len(y) else 0.
+    return y, len(y) / SR, float(np.abs(y).max()) if len(y) else 0.
+
+
+def _enough(seconds, peak):
+    """Silence and snippets say nothing about beats."""
+    return peak >= 1e-3 and seconds >= MIN_SECONDS
+
+
+def _analyse_audio(y, bpm=None, tick=lambda f: None):
+    y, seconds, peak = _measure(y)
     out = {"bpm": bpm or DEFAULT_BPM, "duration": seconds, "level": _loudness(y), "waveform": _waveform(y, peak),
+           "pulse": _going_on(None, seconds),
            "first_downbeat": 0., "sound_start": 0., "heard_drops": [], "drops": [],
            "tempo_ok": False, "bar_ok": False, "drop_ok": False}
-    if peak < 1e-3 or seconds < MIN_SECONDS:             # silence or a snippet: a plain grid from the first sound
+    if not _enough(seconds, peak):                       # a plain grid from the first sound
         if peak >= 1e-3:
             out["sound_start"] = out["first_downbeat"] = float(np.argmax(np.abs(y) > .02 * peak)) / SR
         return _finish(out)
@@ -421,6 +463,7 @@ def _analyse_audio(y, bpm=None, tick=lambda f: None):
     # Outside 160-180 there is no telling a tempo from its half or double, so ask.
     tempo_ok = d["tempo_ok"] and (bpm is not None or LO <= d["bpm"] <= HI)
     out.update(bpm=d["bpm"], first_downbeat=first, sound_start=d["sound_start"], heard_drops=drops,
+               pulse=_going_on(heard, seconds),
                tempo_ok=tempo_ok, bar_ok=tempo_ok and bar_ok, drop_ok=tempo_ok and drop_ok)
     return _finish(out)
 
@@ -475,6 +518,17 @@ def _bar_energy(a, bar):
     edges = (a["first_downbeat"] + np.arange(a["bars"] + 1) * bar) / LEVEL_STEP
     power = np.maximum(0, np.diff(np.interp(edges, np.arange(len(total)), total)))
     return [round(float(x), 3) for x in np.sqrt(power / (power.max() + 1e-12))]
+
+
+def busy(analysis):
+    """How much is going on in each half bar of the grid as it is now, busiest = 1. [] for an analysis without `pulse`."""
+    pulse = analysis.get("pulse")
+    if not pulse or not analysis["bars"]:
+        return []
+    total = np.r_[0, np.cumsum(pulse)]
+    edges = (analysis["first_downbeat"] + np.arange(2 * analysis["bars"] + 1) * 2 * analysis["beat"]) / PULSE_STEP
+    v = np.maximum(0, np.diff(np.interp(edges, np.arange(len(total)), total)))
+    return [round(float(x), 3) for x in v / (v.max() + 1e-12)]
 
 
 # ---------------------------------------------------------------- the person knows better

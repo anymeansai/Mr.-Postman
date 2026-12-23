@@ -281,7 +281,8 @@ def thumbnail(path, out_jpg, at: float | None = None, width: int = 360) -> None:
     width = max(2, width // 2 * 2)
     height = max(2, round(width * p.height / max(p.width, 1) / 2) * 2)
     chain, folder = picture_filters(p, width, height, fill=False)
-    chain.append("scale=out_range=pc,format=yuvj420p")
+    # A jpg is always read as bt601. Without turning it into that, red comes out darker and orange comes out greener.
+    chain.append("scale=in_color_matrix=bt709:out_color_matrix=smpte170m:out_range=pc,format=yuvj420p")
     out = Path(out_jpg).absolute()
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.stem}.{os.getpid()}.jpg")

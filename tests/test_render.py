@@ -265,6 +265,255 @@ def test_render_can_be_stopped(media, tmp_path):
     assert time.time() - began < 15 and list((tmp_path / "s").iterdir()) == []
 
 
+# ---------------------------------------------------------------- from one picture to the next
+
+W, H = 180, 320                    # small, but upright like the real ones
+
+
+@pytest.fixture(scope="session")
+def ramp(tmp_path_factory):
+    """Frame n is 3n steps brighter than black, 60 frames, so every frame says which one it is."""
+    out = tmp_path_factory.mktemp("ramp") / "ramp.mp4"
+    ff.run([*QUIET, "-f", "lavfi", "-i", "color=black:s=180x320:r=30:d=2,format=yuv420p,geq=lum=20+3*N:cb=128:cr=128",
+            "-c:v", "libx264", "-qp", "2", out])
+    return out
+
+
+@pytest.fixture(scope="session")
+def busy(tmp_path_factory):
+    """A clip with a lot to see, everywhere different from frame to frame."""
+    out = tmp_path_factory.mktemp("busy") / "busy.mp4"
+    ff.run([*QUIET, "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=3", "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", out])
+    return out
+
+
+def new_plan(clips, cuts, **more):
+    """clips: a file and a start per picture. cuts: (frames, how it comes in, how many frames that takes)."""
+    segments = [{"clip_id": "c", "path": str(path), "src_start": start, "frames": frames, "zoom": 1.0, "beats": 1.0,
+                 "into": {"type": kind, "frames": n}} for (path, start), (frames, kind, n) in zip(clips, cuts)]
+    return {**make_plan({"song.wav": "none"}, []), "segments": segments, "frames": sum(c[0] for c in cuts), **more}
+
+
+def shown(plan, w=W, h=H, preview=False, grade="none", baked=False):
+    """Every frame before the words go on, not squeezed by an encoder."""
+    footage = render._Footage(render._shots(plan, render._soft_from(plan)), w, h, grade, baked, preview)
+    try:
+        return np.array(list(footage))
+    finally:
+        footage.close()
+
+
+def level(frames):
+    return (frames[:, :W * H].mean(1) - 20) / 3
+
+
+@pytest.mark.parametrize("kind,n", [("fade", 12), ("fade", 20), ("whip", 6)])
+def test_the_new_picture_takes_over_on_the_cut_frame(media, kind, n):
+    f = shown(new_plan([(media["red"], 0.3), (media["green"], 0.3)], [(20, "cut", 0), (20, kind, n)]))
+    assert len(f) == 40
+    light = (f[:, :W * H].mean(1) - 16) ** (2 if kind == "fade" else 1)        # a fade mixes light, a whip mixes places
+    share = (light - light[0]) / (light[-1] - light[0])
+    assert share[20] == pytest.approx(0.5, abs=0.09) and share[19] < 0.44 and share[21] > 0.56
+    assert np.abs(share[:20 - n // 2 + 1]).max() < 0.02 and np.abs(share[20 + n // 2:] - 1).max() < 0.02
+    assert (np.diff(share[20 - n // 2:20 + n // 2 + 1]) >= -0.01).all()
+
+
+def test_both_clips_keep_running_while_they_change(ramp):
+    def read(**kw):
+        shot = render._Shot(str(ramp), kw.pop("start") - 0.001, 6, 0, 6, 1.0, None, False, **kw)  # early, like _shots does
+        decoder = render._Decoder(shot, W, H, "none", baked=False)
+        return level(np.array([decoder.frame() for _ in range(shot.lead + 6 + shot.tail)])).round().tolist()
+
+    assert read(start=1.0, lead=3, tail=4) == [*range(27, 40)]
+    assert read(start=0.0, lead=3) == [0, 0, 0, *range(6)]                      # nothing before it: its first picture waits
+    assert read(start=1 / 30, lead=3) == [0, 0, *range(7)]
+    assert read(start=1.8, tail=6) == [*range(54, 60), *[59] * 6]              # over before the change is: it stands still
+    assert read(start=1.9, tail=3) == [57, 58, 59, 59, 59, 59, 59, 59, 59]
+    assert read(start=2 - 1 / 30, lead=2, tail=3) == [57, 58, 59, *[59] * 8][:11]
+
+
+def test_a_clip_that_loops_can_fade_too(media, ramp):
+    short = media["short"]                                                     # 6 frames long
+    f = shown(new_plan([(ramp, 0), (short, 0), (ramp, 0.5)], [(20, "cut", 0), (30, "fade", 12), (20, "fade", 12)]))
+    assert len(f) == 70
+    yellow = f[35][W * H:].mean()
+    assert np.abs(f[26:44, W * H:].mean(1) - yellow).max() < 1.5               # as it is, for as long as it is alone
+
+
+@pytest.mark.parametrize("frames", [1, 2, 3, 5, 6])
+def test_half_a_beat_is_long_enough_for_any_change(media, ramp, frames):
+    kinds = ["fade", "whip", "glitch", "fade", "shake", "whip", "flash", "zoom", "fade", "whip"]
+    plan = new_plan([(ramp, 0.1 * i) for i in range(11)], [(frames, "cut", 0), *((frames, k, 20) for k in kinds)])
+    shots = render._shots(plan, None)
+    assert all(shot.lead + after.lead < frames for shot, after in zip(shots, shots[1:]))  # two changes never meet
+    assert [shot.lead for shot in shots if shot.into in ("fade", "whip")] == [(frames - 1) // 2] * 6
+    assert len(shown(plan)) == 11 * frames
+
+
+def test_every_effect_ends_when_it_should(busy):
+    cuts = {kind: shown(new_plan([(busy, 0), (busy, 1.5)], [(12, "cut", 0), (24, kind, n)]))
+            for kind, n in {"cut": 0, "glitch": 4, "shake": 5, "flash": 3, "zoom": 0}.items()}
+    plain, luma = cuts.pop("cut"), slice(0, W * H)
+    for kind, last in {"glitch": 4, "shake": 5}.items():
+        changed = np.abs(cuts[kind][:, luma].astype(int) - plain[:, luma]).mean(1)
+        assert set(np.flatnonzero(changed)) == {12 + i for i in range(last)}, kind
+        assert changed[12] > 8 and changed[12] > changed[11 + last]            # a hit that dies away
+    white = [np.percentile(cuts["flash"][n][luma], 5) for n in range(11, 17)]
+    assert white[1] > 200 > white[2] > white[3] > white[4] + 10
+    for kind in ("zoom", "flash"):
+        assert (cuts[kind][:12] == plain[:12]).all() and (cuts[kind][33:] == plain[33:]).all()
+        assert (cuts[kind][16] != plain[16]).any()
+
+
+def test_a_shake_never_shows_the_edge_of_the_picture():
+    white = np.full(W * H * 3 // 2, 200, np.uint8)
+    for at in (10, 11):
+        shot = render._Shot("", 0, 9, 0, 9, 1.0, None, False, at=at, into="shake", move=6)
+        look = render._Look(shot, W, H, W, H, "none")
+        assert all(look(white, n).min() == 200 for n in range(9))
+        assert render._pose(shot, 0)[0] < 1.16                                 # small moves: hardly any picture is lost
+
+
+def test_the_first_picture_comes_from_nowhere(busy):
+    plain = shown(new_plan([(busy, 0)], [(9, "cut", 0)]))
+    for kind in ("flash", "fade", "glitch", "shake", "zoom", "whip"):          # Instagram shows frame 0 as the cover of the Reel
+        assert (shown(new_plan([(busy, 0)], [(9, kind, 6)])) == plain).all()
+
+
+def test_a_picture_can_stand_still(media, ramp):
+    plan = new_plan([(ramp, 0), (ramp, 0.5), (media["red"], 0)], [(15, "cut", 0), (10, "cut", 0), (10, "whip", 6)])
+    plan["segments"][1]["still"] = True
+    assert level(shown(plan))[:23].round().tolist() == [*range(15), *[15] * 8]
+
+
+def test_only_a_few_clips_are_read_at_once(ramp, monkeypatch):
+    alive, most, stop = set(), [], render._Decoder.stop
+
+    class Counted(render._Decoder):
+        def __init__(self, *a, **kw):
+            alive.add(self)
+            most.append(len(alive))
+            super().__init__(*a, **kw)
+
+        def stop(self):
+            alive.discard(self)
+            stop(self)
+    monkeypatch.setattr(render, "_Decoder", Counted)
+    plan = new_plan([(ramp, 0.1 * i) for i in range(9)], [(8, "fade", 8)] * 9)
+    for preview, limit in ((False, 3), (True, 6)):
+        most.clear()
+        assert len(shown(plan, preview=preview)) == 72
+        assert max(most) == limit and not alive
+
+
+# ---------------------------------------------------------------- old videos, previews and single pictures
+
+def test_old_plans_are_made_the_old_way(media, busy, tmp_path, monkeypatch):
+    made, command = [], render._Decoder._command
+
+    def watched(self, *a):
+        args, folder = command(self, *a)
+        made.append((self.shot.lead, self.shot.tail, args[args.index("-vf") + 1]))
+        return args, folder
+    monkeypatch.setattr(render._Decoder, "_command", watched)
+    plan = make_plan({**media, "busy": busy}, [("busy", 6, 0), ("busy", 9, 1)], drop_frame=6, grade="punch")
+    render.render(plan, tmp_path / "old.mp4")
+    assert [m[:2] for m in made] == [(0, 0)] * 2 and all(render.GRADES["punch"] in m[2] for m in made)
+    assert "perspective" not in made[0][2] and f"gte((on-1+0),0)*{render.PUNCH}" in made[1][2]
+
+
+def test_a_clip_starts_on_the_frame_the_plan_means(media, ramp):
+    start = 0.3667                                                             # the planner's way to write frame 11
+    new = new_plan([(ramp, start), (ramp, start)], [(5, "cut", 0), (5, "whip", 4)])
+    assert level(shown(new))[[0, 1, 2, 8, 9]].round().tolist() == [11, 12, 13, 14, 15]
+    old = make_plan({**media, "ramp": ramp}, [("ramp", 5, start)])             # one late since 1.0, and it has to stay like that
+    for baked in (True, False):
+        assert level(shown(old, baked=baked)).round().tolist() == [12, 13, 14, 15, 16]
+
+
+@pytest.mark.parametrize("grade", render.GRADES)
+def test_the_quick_way_looks_like_the_real_thing(media, busy, grade):
+    plan = make_plan({**media, "busy": busy}, [("busy", 4, 0), ("busy", 6, 1)], drop_frame=4, cover_path=str(media["cover"]),
+                     cover={"layout": "endcard", "from_frame": 8})
+    plan["segments"][0]["zoom"] = 1.15
+    old, new = (shown(plan, 1080, 1920, grade=grade, baked=baked).astype(int) for baked in (True, False))
+    assert len(old) == len(new) == 10
+    apart = np.abs(old - new).mean(1)
+    assert apart[:8].max() < 2.5 and apart[8:].max() < 4                       # of 255. From frame 8 on it is blurred
+
+
+def test_a_preview_shows_what_the_video_will_be(busy):
+    kinds = [("cut", 0), ("whip", 6), ("glitch", 4), ("shake", 5), ("fade", 10), ("flash", 3)]
+    plan = new_plan([(busy, 0.4 * i) for i in range(6)], [(12, *k) for k in kinds])
+    big, small = shown(plan, 360, 640), shown(plan, 180, 320, preview=True)
+    half = big[:, :360 * 640].reshape(-1, 320, 2, 180, 2).mean((2, 4)).reshape(len(big), -1)
+    apart = np.abs(half - small[:, :180 * 320]).mean(1)
+    assert len(big) == len(small) == 72 and apart.max() < 6
+    for n in range(12, 72):                                                    # and it is the same moment, not just the same clip
+        assert apart[n] < np.abs(half[n - 1] - small[n, :180 * 320]).mean()
+
+
+def test_a_change_only_reads_what_is_new(media, busy, tmp_path, monkeypatch):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(busy.read_bytes())
+    plan = new_plan([(clip, 0.1 * i) for i in range(5)], [(9, "cut", 0), (9, "whip", 6), (9, "zoom", 0), (9, "fade", 8), (9, "cut", 0)],
+                    song_path=str(media["song.wav"]))
+    read, popen = [], subprocess.Popen
+
+    def counted(args, *a, **kw):
+        read.extend(["clip"] * (str(clip) in args) + ["song"] * (str(media["song.wav"]) in args))
+        return popen(args, *a, **kw)
+    monkeypatch.setattr(subprocess, "Popen", counted)
+
+    def again():
+        read.clear()
+        path = render.render(plan, tmp_path / "x.mp4", preview=True)["path"]
+        reads = read.count("clip"), read.count("song")
+        return *reads, frames_of(path)
+
+    monkeypatch.setattr(render, "_probe", lambda *a: ff.Probe(3, 360, 640, 30, True, False, False))
+    render.warm(plan)
+    assert read.count("clip") == 5
+    clips, songs, first = again()
+    assert (clips, songs) == (0, 1)
+    plan["hook"] = {"text": "Nova", "style": "white_box", "pos": "bottom"}
+    plan["grade"], plan["segments"][2]["zoom"] = "warm", 1.1
+    plan["segments"][1]["into"] = {"type": "glitch", "frames": 4}
+    clips, songs, second = again()
+    assert (clips, songs) == (0, 0) and np.abs(first - second).mean() > 5
+    plan["segments"][4]["src_start"] = 2.0
+    assert again()[:2] == (1, 0)
+    ff.run([*QUIET, "-i", media["red"], "-t", "0.9", clip])                    # another clip under the same name
+    clips, _, third = again()
+    assert clips >= 5 and np.abs(third[20, 60] - third[20, 20]).max() < 25
+
+
+def test_the_shelf_never_gets_too_full():
+    kept = render._Kept(100)
+    for i in range(10):
+        kept.put(i, b"x" * 30)
+        kept.get(0)                                                            # used all the time, so it stays
+    assert list(kept.things) == [8, 9, 0] and kept.size == 90
+    kept.put(0, b"")
+    assert kept.get(0) == b"" and kept.get(1) is None and kept.size == 60
+
+
+def test_one_picture_is_the_one_in_the_video(media, busy, tmp_path):
+    plan = new_plan([(busy, 0.2), (busy, 1.5), (media["short"], 0.1), (busy, 0.0)], [(12, "cut", 0), (12, "whip", 6), (20, "fade", 8), (12, "flash", 3)],
+                    song_path=str(media["song.wav"]), cover_path=str(media["cover"]), cover={"layout": "corner", "from_frame": 0},
+                    hook={"text": "night bus", "style": "outline", "pos": "bottom"}, grade="cold")
+    video = frames_of(render.render(plan, tmp_path / "v.mp4", preview=True)["path"])
+    for n in (0, 5, 11, 12, 14, 20, 24, 30, 43, 44, 50, 99):                   # 30: long after the short clip went round
+        out = render.picture(plan, n, tmp_path / "p" / "one.jpg", 540, 960)
+        got = np.asarray(Image.open(out).resize((54, 96), Image.BOX)).astype(int)
+        apart = np.abs(video - got).mean((1, 2, 3))
+        assert apart[min(n, 55)] < 5 and apart[min(n, 55)] < apart.min() + 1, n
+    assert Image.open(render.picture(plan, 3, tmp_path / "big.jpg")).size == (1080, 1920)
+    assert {f.name for f in tmp_path.rglob("*.jpg")} >= {"one.jpg", "big.jpg"} and not list(tmp_path.rglob(".*part*"))
+    with pytest.raises(FFError, match="gone.mp4"):
+        render.picture(new_plan([(tmp_path / "gone.mp4", 0)], [(9, "cut", 0)]), 0, tmp_path / "no.jpg")
+
+
 # ---------------------------------------------------------------- reading files
 
 def test_probe_reads_phone_and_hdr_files(media):
@@ -334,6 +583,17 @@ def test_probe_text():
     assert p.has_audio and not p.has_video
 
 
+@pytest.mark.parametrize("colour", [(221, 28, 30), (255, 165, 0), (30, 160, 60), (40, 90, 200)])
+def test_pictures_out_of_a_video_have_its_colours(tmp_path, colour):
+    clip = tmp_path / "clip.mp4"
+    ff.run([*QUIET, "-f", "lavfi", "-i", "color=0x%02x%02x%02x:s=180x320:r=30:d=1" % colour, "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "8", clip])
+    ff.thumbnail(clip, tmp_path / "a.jpg", at=0.5)
+    render.picture(new_plan([(clip, 0)], [(20, "cut", 0)]), 9, tmp_path / "b.jpg", 180, 320)
+    for name in ("a.jpg", "b.jpg"):
+        assert np.abs(np.subtract(Image.open(tmp_path / name).getpixel((90, 160)), colour)).max() <= 5, name
+
+
 def test_thumbnail_and_sound_errors(media, tmp_path):
     out = tmp_path / "new folder" / "50% off.jpg"
     ff.thumbnail(media["phone"], out, at=99, width=90)  # past the end: falls back to the first frame
@@ -358,6 +618,29 @@ def test_hooks_are_never_clipped(style):
             solid = img.getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()  # leaves out the soft shadow
             x0, y0, x1, y1 = box or textart.SAFE
             assert x0 / 2 <= solid[0] and y0 / 2 <= solid[1] and solid[2] <= x1 / 2 and solid[3] <= y1 / 2
+
+
+def test_a_hook_can_sit_at_the_bottom():
+    def where(**hook):
+        box = textart.hook_png({"text": "night bus", "style": "white_box", **hook}, 540, 960).getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()
+        return box[1], box[3]
+    top, middle, bottom = (where(pos=pos) for pos in ("top", "center", "bottom"))
+    assert top[1] < middle[0] and middle[1] < bottom[0] and bottom[1] == pytest.approx(textart.SAFE[3] / 2, abs=2)
+    for style in textart.STYLES:
+        for text in ("", "  \n ", None):
+            assert textart.hook_png({"text": text, "style": style, "pos": "bottom"}, 54, 96).getbbox() is None
+
+
+def test_words_at_the_bottom_make_room_for_the_artwork(media):
+    def lowest(layout, n):
+        plan = make_plan(media, [("red", 40, 0)], hook={"text": "night bus", "style": "outline", "pos": "bottom"},
+                         cover_path=str(media["cover"]), cover={"layout": layout, "from_frame": 0 if layout == "corner" else 20})
+        overlay = render._Overlay(plan, 540, 960)
+        sprite = overlay.hook_with_cover if overlay.cover is not None and n >= overlay.start else overlay.hook
+        return sprite.parts[0][0].stop * 2
+    assert lowest("none", 0) > 1360 and lowest("corner", 0) <= 1110            # the small artwork starts at 1110
+    for layout in ("center", "endcard", "poster"):                             # the big ones fill the middle: up it goes
+        assert lowest(layout, 0) > 1360 and lowest(layout, 30) <= 700
 
 
 def test_hook_text_is_cleaned():
@@ -443,3 +726,44 @@ def test_a_dark_16_bit_cover_stays_dark(tmp_path):
 def test_folders_are_made(tmp_path):
     for folder in (paths.clips_dir(), paths.songs_dir(), paths.videos_dir(), paths.cache_dir(), paths.thumbs_dir(), paths.db_path().parent):
         assert folder.is_dir() and tmp_path in folder.parents
+
+
+# ---------------------------------------------------------------- the cover of the post
+
+def test_an_upright_picture_fills_the_cover(tmp_path):
+    for size in ((900, 1200), (1080, 1350), (1080, 1920), (1170, 2532)):
+        photo = Image.new("RGB", size, (20, 60, 200))
+        ImageDraw.Draw(photo).rectangle((size[0] // 4, 0, size[0] * 3 // 4, size[1]), fill=(250, 200, 20))
+        photo.save(tmp_path / "photo.png")
+        out = Image.open(textart.post_cover(tmp_path / "photo.png", tmp_path / "new" / "cover.jpg"))
+        assert out.size == (1080, 1920) and out.format == "JPEG" and out.mode == "RGB"
+        for y in (3, 960, 1916):
+            assert np.abs(np.subtract(out.getpixel((540, y)), (250, 200, 20))).max() < 8
+            assert np.abs(np.subtract(out.getpixel((4, y)), (20, 60, 200))).max() < 8
+
+
+@pytest.mark.parametrize("size", [(1400, 1400), (1600, 900), (3000, 400), (300, 300)])
+def test_other_pictures_sit_whole_on_a_dark_copy(tmp_path, size):
+    art = Image.new("RGB", size, (220, 40, 40))
+    pen = ImageDraw.Draw(art)
+    pen.rectangle((0, 0, size[0] // 10, size[1]), fill=(40, 220, 40))          # both ends have to be seen
+    pen.rectangle((size[0] * 9 // 10, 0, size[0], size[1]), fill=(40, 40, 220))
+    art.save(tmp_path / "art.png")
+    out = Image.open(textart.post_cover(tmp_path / "art.png", tmp_path / "cover.jpg"))
+    tall = round(1080 * size[1] / size[0])
+    middle = [out.getpixel((x, 960)) for x in (30, 540, 1050)]
+    assert np.abs(np.subtract(middle, [(40, 220, 40), (220, 40, 40), (40, 40, 220)])).max() < 12
+    above = out.getpixel((540, 960 - tall // 2 - 120))
+    assert 20 < above[0] < 150 and above[0] > 2 * above[1]                     # its own colour, but darker
+
+
+def test_a_cover_stays_small_enough_for_youtube(tmp_path):
+    noise = np.random.default_rng(3).integers(0, 2, (1920, 1080, 3), np.uint8) * 255   # 3 MB at the usual quality
+    Image.fromarray(noise).save(tmp_path / "noise.png")
+    out = Path(textart.post_cover(tmp_path / "noise.png", tmp_path / "cover.jpg"))
+    assert 500_000 < out.stat().st_size < 2_000_000
+    (tmp_path / "notes.jpg").write_text("not a picture")
+    for name in ("notes.jpg", "gone.jpg"):
+        with pytest.raises(FFError, match=f"The picture “{name}”"):
+            textart.post_cover(tmp_path / name, tmp_path / "cover.jpg")
+    assert Path(out).stat().st_size > 500_000 and not list(tmp_path.glob(".*part*"))  # what was there is still there

@@ -15,17 +15,20 @@ TABLES: dict[str, dict[str, str]] = {
     "songs": {
         "id": "TEXT PRIMARY KEY", "title": "TEXT", "artist": "TEXT", "link": "TEXT", "hashtags": "json",
         "status": "TEXT", "error": "TEXT", "audio": "TEXT", "playback": "TEXT", "cover": "TEXT",
-        "analysis": "json", "confirmed": "bool", "deleted": "bool", "created": "TEXT",
+        "analysis": "json", "confirmed": "bool", "deleted": "bool", "created": "TEXT", "caption": "TEXT",
     },
     # One press of "Make videos". Kept so a restart, or a remix weeks later, knows what was asked for.
     "batches": {
         "id": "TEXT PRIMARY KEY", "song_id": "TEXT", "request": "json", "seed": "INTEGER", "created": "TEXT",
     },
+    # cover = the picture people see on the profile, as chosen (NULL = the usual moment), pictured = which one the JPG and
+    # the thumb show by now. draft = the plan as changed in the editor and not saved yet. past = what earlier versions of
+    # the video looked like, so that a new one looks different.
     "videos": {
         "id": "TEXT PRIMARY KEY", "song_id": "TEXT", "batch_id": "TEXT", "n": "INTEGER", "status": "TEXT",
         "error": "TEXT", "hook": "TEXT", "captions": "json", "edited": "json", "plan": "json", "seed": "INTEGER",
         "rev": "INTEGER", "path": "TEXT", "thumb": "TEXT", "duration": "REAL", "bars": "INTEGER", "kind": "TEXT",
-        "deleted": "bool", "created": "TEXT",
+        "deleted": "bool", "created": "TEXT", "cover": "json", "pictured": "TEXT", "draft": "json", "past": "json",
     },
     # at = when it should go out (NULL = right away). title and caption are copied at approval: what was
     # approved is what gets posted. resume = how far an upload got, so a crash never posts twice.

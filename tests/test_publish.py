@@ -18,6 +18,7 @@ import sys
 import threading
 import types
 from datetime import UTC, datetime, timedelta, timezone
+from email import message_from_bytes
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
@@ -160,9 +161,9 @@ class FakeZernio(Fake):
             "tags hashtags mentions metadata recycling queuedFromProfile queueId profileId externalId")
     OPTIONS = {
         "tiktok": "privacyLevel allowComment allowDuet allowStitch commercialContentType contentPreviewConfirmed "
-                  "expressConsentGiven videoMadeWithAi",
-        "instagram": "contentType shareToFeed isAiGenerated",
-        "youtube": "title visibility madeForKids containsSyntheticMedia categoryId",
+                  "expressConsentGiven videoMadeWithAi videoCoverTimestampMs thumbnailUrl",
+        "instagram": "contentType shareToFeed isAiGenerated thumbOffset thumbnailUrl",
+        "youtube": "title visibility madeForKids containsSyntheticMedia categoryId tags thumbnailUrl",
         "facebook": "contentType title isAiGenerated",
     }
 
@@ -176,6 +177,7 @@ class FakeZernio(Fake):
                        "postingLimits": {"maxVideoDurationSec": 600, "interactionSettings": {
                            "comment": True, "duet": True, "stitch": True}}}
         self.keep_media, self.slow_list, self.n = False, False, 0
+        self.no_covers = None  # the answer to every post that has one
 
     def account(self, platform, id):
         return {"id": id, "platform": platform, "username": "nova", "displayName": "Nova", "status": "connected",
@@ -191,8 +193,8 @@ class FakeZernio(Fake):
     def handle(self, r):
         if r.path.startswith("/storage/"):
             assert "authorization" not in r.headers, "the key must not go to storage"
-            assert r.method == "PUT" and r.headers["content-type"] == "video/mp4"
             up = self.uploads[r.path.split("/")[2]]
+            assert r.method == "PUT" and r.headers["content-type"] == up["kind"]
             if base.now() - up["at"] > timedelta(hours=1):
                 return 403, {}
             size = r.left
@@ -238,7 +240,7 @@ class FakeZernio(Fake):
             case "POST", "/media/uploads":
                 body = r.json()
                 only(body, "filename contentType size")
-                assert key and body["contentType"] == "video/mp4"
+                assert key and (body["filename"], body["contentType"]) in (("reel.mp4", "video/mp4"), ("cover.jpg", "image/jpeg"))
                 return self.replay(key, body, lambda: self.new_upload(body))
             case "POST", "/media/uploads/ID/complete":
                 assert r.left == 0
@@ -274,6 +276,10 @@ class FakeZernio(Fake):
                     return self.error(400, "invalid_resource_state")
                 if "mediaItems" in body:
                     self.check_media(body["mediaItems"])
+                if "platforms" in body:  # not a part of it: what is left out is gone
+                    (to,), (old,) = body["platforms"], post["body"]["platforms"]
+                    assert (to["platform"], to["accountId"]) == (old["platform"], old["accountId"])
+                    self.check_options(to)
                 post["body"] |= body
                 return 200, self.show(post)
             case "POST", "/posts/ID/retries":
@@ -296,15 +302,43 @@ class FakeZernio(Fake):
     def new_upload(self, body):
         self.n += 1
         id = f"file_{self.n}"
-        self.uploads[id] = {"size": body["size"], "at": base.now(), "url": f"https://media.zernio.example/temp/{id}.mp4"}
+        self.uploads[id] = {"size": body["size"], "at": base.now(), "kind": body["contentType"],
+                            "url": f"https://media.zernio.example/temp/{id}.{body['filename'][-3:]}"}
         return 201, {"id": id, "uploadUrl": f"{self.url}/storage/{id}?signature=s3cr3t", "url": self.uploads[id]["url"],
                      "expiresIn": 3600}
 
     def check_media(self, items):
-        assert len(items) == 1 and items[0].keys() == {"type", "url"} and items[0]["type"] == "video"
-        up = next(u for u in self.uploads.values() if u["url"] == items[0]["url"])
+        assert len(items) == 1 and items[0].keys() - {"thumbnail"} == {"type", "url"} and items[0]["type"] == "video"
+        if "thumbnail" in items[0]:
+            self.uploaded(items[0]["thumbnail"], "image/jpeg")
+        return self.uploaded(items[0]["url"], "video/mp4")
+
+    def uploaded(self, url, kind):
+        up = next(u for u in self.uploads.values() if u["url"] == url)
         assert up.get("done"), "the upload was never confirmed"
+        assert up["kind"] == kind
         return up["sha"]
+
+    def check_options(self, to):
+        options = to.get("platformOptions", {})
+        only(options, self.OPTIONS[to["platform"]])
+        if "thumbnailUrl" in options:
+            self.uploaded(options["thumbnailUrl"], "image/jpeg")
+        assert all(type(options[k]) is int and options[k] >= 0 for k in zernio.MOMENT.values() if k in options)
+        assert "tags" not in options or (options["tags"] and all(isinstance(x, str) for x in options["tags"]))
+        if to["platform"] == "tiktok":
+            assert options["contentPreviewConfirmed"] is True and options["expressConsentGiven"] is True
+            assert options["privacyLevel"] in [p["value"] for p in self.tiktok["privacyLevels"]]
+            assert options["commercialContentType"] in ("none", "brand_organic", "brand_content")
+            assert all(isinstance(options[k], bool) for k in ("allowComment", "allowDuet", "allowStitch"))
+
+    def cover(self, post):
+        """What the post in here has for a cover: the picture that was uploaded, a moment in ms, or None."""
+        options, (media,) = post["body"]["platforms"][0].get("platformOptions", {}), post["body"]["mediaItems"]
+        url = options.get("thumbnailUrl") or media.get("thumbnail")
+        if url:
+            return next(u["sha"] for u in self.uploads.values() if u["url"] == url)
+        return next((options[k] for k in zernio.MOMENT.values() if k in options), None)
 
     def new_post(self, body):
         unknown = body.keys() - set(self.POST.split())
@@ -317,13 +351,9 @@ class FakeZernio(Fake):
         if not account:
             return self.error(404, "account_not_found")
         assert account["platform"] == to["platform"]
-        options = to.get("platformOptions", {})
-        only(options, self.OPTIONS[to["platform"]])
-        if to["platform"] == "tiktok":
-            assert options["contentPreviewConfirmed"] is True and options["expressConsentGiven"] is True
-            assert options["privacyLevel"] in [p["value"] for p in self.tiktok["privacyLevels"]]
-            assert options["commercialContentType"] in ("none", "brand_organic", "brand_content")
-            assert all(isinstance(options[k], bool) for k in ("allowComment", "allowDuet", "allowStitch"))
+        self.check_options(to)
+        if self.no_covers and self.cover({"body": body}) is not None:
+            return self.no_covers
         assert ("scheduledFor" in body) != ("publishNow" in body)
         if "scheduledFor" in body:
             assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", body["scheduledFor"])
@@ -341,13 +371,15 @@ class FakeZernio(Fake):
 
     def show(self, p):
         to, at = p["body"]["platforms"][0], p["body"].get("scheduledFor")
-        url = "https://media.zernio.example/kept/1.mp4" if self.keep_media else p["body"]["mediaItems"][0]["url"]
+        media, options = dict(p["body"]["mediaItems"][0]), dict(to.get("platformOptions", {}))
+        if self.keep_media:
+            media["url"] = "https://media.zernio.example/kept/1.mp4"
         leg = {"id": "leg", "platform": to["platform"], "accountId": p["account"], "scheduledFor": at,
                "status": {"scheduled": "pending", "publishing": "processing"}.get(p["status"], p["status"]),
                "platformPostUrl": "https://platform.example/1" if p["status"] == "published" else None,
-               "error": p.get("error"), **p.get("leg", {})}
+               "error": p.get("error"), "platformOptions": options, **p.get("leg", {})}
         return {"id": p["id"], "status": p["status"], "externalId": p["externalId"], "scheduledFor": at,
-                "mediaItems": [{"id": "m", "type": "video", "url": url}], "platforms": [leg]}
+                "mediaItems": [{"id": "m", "thumbnail": None, **media}], "platforms": [leg]}
 
 
 # --- Facebook ----------------------------------------------------------------------------------
@@ -356,7 +388,7 @@ class FakeZernio(Fake):
 class FakeFacebook(Fake):
     def __init__(self):
         super().__init__()
-        self.videos, self.n, self.delay = {}, 1000, 0
+        self.videos, self.n, self.delay, self.no_covers = {}, 1000, 0, None
         self.granted = list(facebook.NEEDED)
         self.pages = [{"id": "555000111", "name": "Nova Beats", "access_token": PAGE_TOKEN,
                        "tasks": ["CREATE_CONTENT", "MANAGE"]},
@@ -388,7 +420,7 @@ class FakeFacebook(Fake):
             i = int(r.query.get("after", 0))  # one Page per answer, so paging is really used
             more = {"next": "https://graph.facebook.com/next"} if i + 1 < len(self.pages) else {}
             return 200, {"data": self.pages[i:i + 1], "paging": {"cursors": {"after": str(i + 1)}, **more}}
-        body = r.json() if r.method == "POST" else {}
+        body = r.json() if r.method == "POST" and parts[2:] != ["thumbnails"] else {}
         token = body.pop("access_token", None) or r.headers.get("authorization", "").removeprefix("OAuth ")
         page = next((p for p in self.pages if p["access_token"] == token), None)
         if not page:
@@ -401,6 +433,17 @@ class FakeFacebook(Fake):
         v = self.videos.get(parts[1])
         if not v:
             return self.error(100, 33)
+        if parts[2:] == ["thumbnails"]:
+            form = message_from_bytes(b"Content-Type: " + r.headers["content-type"].encode() + b"\n\n" + r.read())
+            fields = {x.get_param("name", header="content-disposition"): x for x in form.get_payload()}
+            assert fields.keys() == {"is_preferred", "source"} and fields["is_preferred"].get_payload(decode=True) == b"true"
+            assert fields["source"].get_filename() and fields["source"].get_content_type() == "image/jpeg"
+            assert v.get("state"), "a cover before the Reel is there"
+            if self.no_covers:
+                return self.no_covers
+            v["covers"] = v.get("covers", 0) + 1
+            v["cover"] = hashlib.sha256(fields["source"].get_payload(decode=True)).hexdigest()
+            return 200, {"success": True}
         if r.method == "DELETE":
             del self.videos[parts[1]]
             return 200, {"success": True}
@@ -477,6 +520,7 @@ class FakeYouTube(Fake):
         self.sessions, self.videos, self.n, self.token = {}, {}, 0, ACCESS
         self.refresh, self.code, self.scope, self.force_privacy, self.dead_sessions = {REFRESH}, None, None, None, False
         self.no_channel = False  # the person picked their email, and the channel is on a Brand Account
+        self.no_covers, self.still_working = None, False  # the answer to every cover; not done with the videos yet
 
     def error(self, status, reason, headers=None):
         return status, {"error": {"code": status, "message": f"{reason} happened", "errors": [
@@ -507,6 +551,17 @@ class FakeYouTube(Fake):
         if r.headers.get("authorization") != f"Bearer {self.token}":
             r.read()
             return self.error(401, "authError")
+        if r.path == "/upload/thumbnails/set":
+            assert r.method == "POST" and r.query.keys() == {"videoId", "uploadType"} and r.query["uploadType"] == "media"
+            assert r.headers["content-type"] == "image/jpeg"
+            picture, v = r.read(), self.videos.get(r.query["videoId"])
+            if not v:
+                return self.error(404, "videoNotFound")
+            if self.no_covers:
+                return self.no_covers
+            assert v["upload"] == "processed", "for a Short this is too early"
+            v["covers"], v["cover"] = v.get("covers", 0) + 1, hashlib.sha256(picture).hexdigest()
+            return 200, {"kind": "youtube#thumbnailSetResponse", "items": [{}]}
         if r.path == "/upload":
             return self.open(r) if r.method == "POST" else self.receive(r)
         route = f"{r.method} {r.path}"
@@ -521,7 +576,7 @@ class FakeYouTube(Fake):
             return 200, {"items": [{"contentDetails": {"videoId": v}} for v in self.videos]}
         if route == "GET /api/videos":
             only(r.query, "part id")
-            assert set(r.query["part"].split(",")) <= {"snippet", "status", "fileDetails"}
+            assert set(r.query["part"].split(",")) <= {"snippet", "status", "fileDetails", "processingDetails"}
             return 200, {"items": [self.show(self.videos[v]) for v in r.query["id"].split(",") if v in self.videos]}
         if route == "DELETE /api/videos":
             if r.query["id"] not in self.videos:
@@ -550,10 +605,13 @@ class FakeYouTube(Fake):
         assert r.headers["x-upload-content-type"] == "video/mp4"
         size, body = int(r.headers["x-upload-content-length"]), r.json()
         only(body, "snippet status paidProductPlacementDetails")
-        only(body["snippet"], "title description categoryId")
+        only(body["snippet"], "title description categoryId tags")
         if not 0 < len(body["snippet"]["title"]) <= 100 or set("<>") & set(body["snippet"]["title"]):
             return self.error(400, "invalidTitle")
         assert not set("<>") & set(body["snippet"]["description"]) and body["snippet"]["categoryId"] == "10"
+        tags = body["snippet"].get("tags", ["x"])
+        if not tags or len(",".join(f'"{x}"' if " " in x else x for x in tags)) > 500 or set("<>") & set("".join(tags)):
+            return self.error(400, "invalidTags")
         assert body["paidProductPlacementDetails"] == {"hasPaidProductPlacement": False}
         self.check_status(body["status"])
         self.n += 1
@@ -595,6 +653,8 @@ class FakeYouTube(Fake):
         return {"id": v["id"], "status": {**s, "uploadStatus": v["upload"], **v.get("why", {})},
                 "snippet": {"title": v["body"]["snippet"]["title"], "channelId": "UC1",
                             "publishedAt": base.stamp(v["made"])},
+                "processingDetails": {"processingStatus": "processing" if self.still_working or v["upload"] == "uploaded"
+                                      else "succeeded"},
                 "fileDetails": {"fileSize": str(len(VIDEO))}}
 
 
@@ -650,7 +710,7 @@ class World:
     def __init__(self, platform, fake, video, clock, settings=None):
         self.platform, self.fake, self.video, self.clock = platform, fake, video, clock
         self.publisher = publish.get(platform, settings or {})
-        self.saved = {}
+        self.saved, self.options = {}, TIKTOK if platform == "tiktok" else {}
 
     def out(self, when=None, save=None, **changes):
         def keep(state):
@@ -658,7 +718,7 @@ class World:
 
         return Outgoing(**{"platform": self.platform, "video_path": self.video, "title": "Night drive",
                            "caption": "Night drive\n\n#dnb", "when": when, "idem_key": "post-1",
-                           "options": TIKTOK if self.platform == "tiktok" else {}, "resume": dict(self.saved),
+                           "options": self.options, "resume": dict(self.saved),
                            "save": save or keep, **changes})
 
     def send(self, when=None, **changes):
@@ -1194,6 +1254,7 @@ def test_zernio_still_busy_with_the_first_try(world):
     ("youtube", "POST /upload", (403, {"error": {"errors": [{"reason": "accessNotConfigured"}]}}), "Enable"),
     ("youtube", "POST /upload", (401, {"error": {"errors": [{"reason": "youtubeSignupRequired"}]}}), "without a YouTube channel"),
     ("youtube", "POST /upload", (400, {"error": {"errors": [{"reason": "invalidPublishAt"}]}}), "time"),
+    ("youtube", "POST /upload", (400, {"error": {"errors": [{"reason": "invalidTags"}]}}), "tags"),
 ])
 def test_refused(world, platform, step, answer, words):
     w = world(platform)
@@ -1406,6 +1467,533 @@ def test_another_login_does_not_make_posts_look_deleted(world, platform):
         w.fake.accounts[0]["id"] = "acc_9"
     with pytest.raises(PublishError, match="nother|zernio.com"):
         w.publisher.status(result.remote_id, result.extra)
+
+
+# --- the cover of the post, and tags -----------------------------------------------------------
+
+
+@pytest.fixture
+def cover(tmp_path):
+    path = tmp_path / "cover.jpg"
+    Image.effect_noise((270, 480), 90).convert("RGB").save(path, quality=90)
+    return path
+
+
+@pytest.fixture
+def covered(world, cover):
+    """Like world(), and every post has this cover, and tags."""
+    def make(platform, route="direct", kind="picture", **more):
+        w = world(platform, routes={platform: route})
+        w.options = {**w.options, "duration": 11.0, "tags": ["Nova", "Night Bus"],
+                     "cover": {"kind": kind, "path": str(cover), "ms": None, **more}}
+        w.sha = hashlib.sha256(cover.read_bytes()).hexdigest()
+        return w
+
+    return make
+
+
+ways = pytest.mark.parametrize(("platform", "route"), [
+    ("instagram", "zernio"), ("tiktok", "zernio"), ("youtube", "direct"), ("facebook", "direct"), ("youtube", "zernio"),
+    ("facebook", "zernio")])
+own_ways = pytest.mark.parametrize("platform", ["youtube", "facebook"])
+
+
+def cover_there(w):
+    (post,) = w.fake.live()
+    return w.fake.cover(post) if isinstance(w.fake, FakeZernio) else post.get("cover")
+
+
+def finish_there(w):
+    """The platform is done with the video. What was for now is out."""
+    for v in w.fake.live():
+        if isinstance(w.fake, FakeYouTube):
+            v["upload"] = "processed"
+        elif isinstance(w.fake, FakeZernio) and "publishNow" in v["body"]:
+            v["status"] = "published"
+
+
+def break_covers(monkeypatch, trouble):
+    """Only the requests that carry the cover picture go wrong, all of them."""
+    real = base.call
+
+    def call(method, url, **kw):
+        if "image/jpeg" in f"{kw.get('headers')} {kw.get('files')}":
+            if isinstance(trouble, Exception):
+                raise trouble
+            return base.Reply(trouble[0], httpx.Headers(), trouble[1])
+        return real(method, url, **kw)
+
+    monkeypatch.setattr(base, "call", call)
+    return lambda: monkeypatch.setattr(base, "call", real)
+
+
+@ways
+@pytest.mark.parametrize("planned", [False, True])
+def test_a_picture_as_the_cover(covered, platform, route, planned):
+    w = covered(platform, route)
+    first = w.send(w.later() if planned else None)
+    json.dumps(first.extra)
+    if (platform, route) == ("youtube", "direct"):  # too early, and nobody is kept waiting for it
+        assert cover_there(w) is None and first.extra["cover_waits"] is True
+        assert first.state == ("scheduled" if planned else "processing")
+    else:
+        assert cover_there(w) == w.sha and first.extra["cover_waits"] is False
+    finish_there(w)
+    second = w.publisher.status(first.remote_id, first.extra)
+    assert cover_there(w) == w.sha
+    assert (second.state, second.detail, second.extra["cover_waits"]) == ("scheduled" if planned else "posted", "", False)
+    third = w.publisher.status(first.remote_id, second.extra)
+    assert third.extra["cover_waits"] is False and w.fake.live()[0].get("covers", 1) == 1, "once is enough"
+    assert_one(w, datetime.fromisoformat(first.extra["scheduled_for"]) if planned else None)
+
+
+@pytest.mark.parametrize(("platform", "name"), [("tiktok", "videoCoverTimestampMs"), ("instagram", "thumbOffset")])
+def test_a_moment_of_the_video_as_the_cover(covered, platform, name):
+    for ms, there in ((0, 0), (7233.3, 7233), (99999, 10900)):
+        w = covered(platform, "zernio", "frame", ms=ms)
+        w.send()
+        assert cover_there(w) == there and type(there) is int
+        assert w.fake.live()[0]["body"]["platforms"][0]["platformOptions"][name] == there
+        assert len(w.fake.uploads) == 1, "only the video"
+    w = covered(platform, "zernio", "frame")  # no moment came along: then the picture of it
+    w.send()
+    assert cover_there(w) == w.sha
+
+
+@pytest.mark.parametrize("route", ["direct", "zernio"])
+@own_ways
+def test_a_moment_goes_as_a_picture_where_there_is_no_other_way(covered, platform, route):
+    w = covered(platform, route, "frame", ms=7000)
+    result = w.send()
+    finish_there(w)
+    w.publisher.status(result.remote_id, result.extra)
+    assert cover_there(w) == w.sha
+
+
+@ways
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_power_cut_at_every_call_with_a_cover(covered, monkeypatch, platform, route, moment):
+    w, when = covered(platform, route), None
+    real_wipe = w.fake.wipe
+
+    def check():  # the post of the round before has its cover, or gets it now
+        if w.fake.live():
+            (post,), extra = w.fake.live(), w.last.extra
+            finish_there(w)
+            assert w.publisher.status(post["id"], extra).state == "posted" and cover_there(w) == w.sha
+        real_wipe()
+
+    def broken(real, now, *a, **kw):
+        if now and moment == "before":
+            raise Crash
+        r = real(*a, **kw)
+        if now:
+            raise Crash
+        return r
+
+    real_send = w.publisher.send
+
+    def send(o):
+        w.last = real_send(o)
+        return w.last
+
+    monkeypatch.setattr(w.publisher, "send", send)
+    monkeypatch.setattr(w.fake, "wipe", check)
+    assert every_break(monkeypatch, w, when, broken) >= (5 if route == "zernio" else 3)
+    check()
+
+
+@ways
+def test_stopped_at_every_save_with_a_cover(covered, platform, route):
+    test_stopped_at_every_save(lambda _: covered(platform, route), platform, True)
+
+
+@own_ways
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_power_cut_while_the_cover_goes_up(covered, monkeypatch, platform, moment):
+    """What the look found out is lost with it, so the next one does it all again."""
+    w, real, n = covered(platform), base.call, 0
+    w.fake.delay = 99  # Facebook is not done yet either
+    result = w.send(w.later())
+    assert result.extra["cover_waits"] and cover_there(w) is None
+    w.fake.delay = 0
+    finish_there(w)
+    while True:
+        count = iter(range(10**6))
+
+        def call(*a, _n=n, **kw):
+            now = next(count) == _n  # noqa: B023
+            if now and moment == "before":
+                raise Crash
+            answer = real(*a, **kw)
+            if now:
+                raise Crash
+            return answer
+
+        monkeypatch.setattr(base, "call", call)
+        try:
+            now = w.publisher.status(result.remote_id, result.extra)
+            break
+        except Crash:
+            n += 1
+    assert n >= 2 and now.state == "scheduled" and not now.extra["cover_waits"]
+    assert cover_there(w) == w.sha and len(w.fake.live()) == 1
+
+
+TROUBLE = [base.Lost(False), base.Lost(True), (503, {}), (400, {"error": {"code": 100, "errors": [{"reason": "invalidImage"}]}}),
+           (403, {"error": {"code": 200, "errors": [{"reason": "forbidden"}]}}),
+           (429, {"error": {"code": 4, "errors": [{"reason": "uploadRateLimitExceeded"}]}}), (200, {"success": False})]
+
+
+@ways
+@pytest.mark.parametrize("trouble", TROUBLE[:-1], ids=str)
+def test_the_post_goes_out_without_its_cover(covered, monkeypatch, platform, route, trouble):
+    w = covered(platform, route)
+    heal = break_covers(monkeypatch, trouble)
+    result = w.send()
+    assert_one(w, None)
+    finish_there(w)
+    result = w.publisher.status(result.remote_id, result.extra)
+    assert result.state == "posted" and result.extra["cover_waits"] is False
+    assert "cover picture" in result.detail and base.NAMES[platform] in result.detail
+    assert not any(result.extra[x] for x in ("needs_reconnect", "attention", "unconfirmed", "broken"))
+    heal()
+    calls = len(w.fake.calls)
+    assert w.publisher.status(result.remote_id, result.extra).detail == result.detail, "still says so at the next look"
+    assert cover_there(w) is None and len(w.fake.calls) == calls + 1, "a finished post is left alone"
+
+
+@own_ways
+@pytest.mark.parametrize("trouble", TROUBLE, ids=str)
+def test_a_planned_post_gets_its_cover_later(covered, monkeypatch, platform, trouble):
+    w = covered(platform)
+    heal = break_covers(monkeypatch, trouble)
+    result = w.send(w.later(days=5))
+    finish_there(w)
+    result = w.publisher.status(result.remote_id, result.extra)
+    never = platform == "youtube" and trouble == TROUBLE[3]  # it does not like this picture, and never will
+    if platform == "youtube" and trouble == TROUBLE[-1]:  # there a yes is a yes
+        return
+    if trouble == TROUBLE[4]:
+        assert "youtube.com/verify" in result.detail if platform == "youtube" else "on your Page" in result.detail
+    elif trouble != TROUBLE[3]:
+        assert not result.detail, "nothing is lost yet"
+    long = trouble in TROUBLE[3:6]
+    assert result.state == "scheduled" and result.extra["cover_waits"] is not long
+    calls = len(w.fake.calls)
+    result = w.publisher.status(result.remote_id, result.extra)
+    assert len(w.fake.calls) == calls + 1, "not again every few minutes"
+    heal()
+    w.clock.ahead += timedelta(hours=12) if long else timedelta(minutes=15)
+    result = w.publisher.status(result.remote_id, result.extra)
+    assert cover_there(w) == (None if never else w.sha)
+    assert ("did not take the cover" in result.detail) is never and result.extra["cover_waits"] is False
+
+
+def test_the_last_chance_for_a_cover(covered):
+    """It ran into the limit of the day, and the video is out before the next try."""
+    w = covered("youtube")
+    result = w.send(w.later(hours=5))
+    finish_there(w)
+    w.fake.no_covers = w.fake.error(429, "uploadRateLimitExceeded")
+    result = w.publisher.status(result.remote_id, result.extra)
+    w.fake.no_covers = None
+    w.clock.ahead += timedelta(hours=5, minutes=1)
+    result = w.publisher.status(result.remote_id, result.extra)
+    assert (result.state, result.detail, cover_there(w)) == ("posted", "", w.sha)
+
+
+def test_youtube_is_not_done_with_the_short_yet(covered):
+    w = covered("youtube")
+    result = w.send(w.later())
+    finish_there(w)
+    w.fake.still_working = True
+    result = w.publisher.status(result.remote_id, result.extra)
+    assert cover_there(w) is None and result.extra["cover_waits"] and not result.detail
+    w.fake.still_working = False
+    w.clock.ahead += timedelta(minutes=15)
+    w.publisher.status(result.remote_id, result.extra)
+    assert cover_there(w) == w.sha
+
+
+@ways
+@pytest.mark.parametrize("damage", ["gone", "empty", "half", "png", "no path"])
+def test_a_broken_cover_stays_here(covered, cover, platform, route, damage):
+    w = covered(platform, route)
+    data = cover.read_bytes()
+    if damage == "gone":
+        cover.unlink()
+    elif damage == "no path":
+        w.options["cover"] = {"kind": "art", "path": None}
+    elif damage == "png":
+        Image.new("RGB", (9, 16)).save(cover, "PNG")
+    else:
+        cover.write_bytes(data[:len(data) // 2] if damage == "half" else b"")
+    result = w.send()
+    finish_there(w)
+    result = w.publisher.status(result.remote_id, result.extra)
+    assert result.state == "posted" and cover_there(w) is None
+    assert_one(w, None)
+    assert "image/jpeg" not in str(getattr(w.fake, "uploads", ""))
+    assert "gone or damaged" in result.detail or (damage == "no path" and route == "direct")
+
+
+@pytest.mark.parametrize("platform", ["instagram", "tiktok", "youtube", "facebook"])
+@pytest.mark.parametrize("message", ["Invalid thumbnail", "Can't open https://media.zernio.example/temp/file_2.jpg", "Bad cover."])
+def test_zernio_refuses_a_post_for_its_cover(covered, platform, message):
+    w = covered(platform, "zernio")
+    w.fake.no_covers = (400, {"error": {"code": "invalid_request", "message": message}})
+    result = w.send(w.later())
+    assert_one(w, datetime.fromisoformat(result.extra["scheduled_for"]))
+    assert result.state == "scheduled" and cover_there(w) is None and "did not take the cover" in result.detail
+    assert w.publisher.status(result.remote_id, result.extra).detail == result.detail
+    w.saved = {}
+    w.fake.wipe()
+    w.fake.no_covers = (400, {"error": {"code": "invalid_request", "message": "The caption is too long."}})
+    with pytest.raises(PublishError, match="caption is too long"):  # that one has nothing to do with it
+        w.send(w.later())
+
+
+def test_a_moment_that_is_refused(covered):
+    w = covered("instagram", "zernio", "frame", ms=5000)
+    w.fake.no_covers = (400, {"error": {"code": "invalid_request", "message": "bad value", "param": "thumbOffset"}})
+    assert "did not take the cover" in w.send().detail
+    assert_one(w, None)
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+@pytest.mark.parametrize("kind", ["picture", "frame"])
+def test_power_cut_while_zernio_refuses_the_cover(covered, monkeypatch, moment, kind):
+    """The second request is the one without it. After a crash that very one has to be repeated, not the first."""
+    w = covered("tiktok", "zernio", kind, ms=5000)
+    keys = set()
+    w.fake.no_covers = (400, {"error": {"code": "invalid_request", "message": "Invalid thumbnail"}})
+    real_replay = w.fake.replay
+
+    def replay(key, body, make):
+        if "content" in body and w.fake.cover({"body": body}) is None:
+            keys.add(key)
+        return real_replay(key, body, make)
+
+    def wipe():
+        assert len(keys) <= 1, "that could have been two posts"
+        keys.clear()
+        real_wipe()
+
+    def broken(real, now, *a, **kw):
+        if now and moment == "before":
+            raise Crash
+        r = real(*a, **kw)
+        if now:
+            raise Crash
+        return r
+
+    real_wipe = w.fake.wipe
+    monkeypatch.setattr(w.fake, "replay", replay)
+    monkeypatch.setattr(w.fake, "wipe", wipe)
+    assert every_break(monkeypatch, w, None, broken) >= 5
+    assert cover_there(w) is None
+
+
+def test_a_cover_that_was_lost_stays_out_of_a_post_that_may_be_there(covered, monkeypatch):
+    """The answer to the post got lost. With the cover in it, the next try would be another post for Zernio."""
+    w = covered("instagram", "zernio")
+    heal = break_covers(monkeypatch, base.Lost(False))
+    w.fake.plan = {"POST /v2/posts": ["before"] * 5}
+    with pytest.raises(PublishError) as e:
+        w.send()
+    assert e.value.maybe_sent
+    heal()
+    key = w.saved["key"]
+    result = w.send()
+    assert_one(w, None)
+    assert key and key in w.fake.replays, "the same request again"
+    assert cover_there(w) is None and "did not get to Instagram" in result.detail
+
+
+@pytest.mark.parametrize("kind", ["picture", "frame"])
+def test_a_post_that_failed_for_its_cover(covered, kind):
+    """It was taken, and only at its time Instagram did not want the picture. Try again must not run into that for ever."""
+    w = covered("instagram", "zernio", kind, ms=5000)
+    first = w.send()
+    (post,) = w.fake.live()
+    post |= {"status": "failed", "error": {"category": "user_content", "message": "The cover image could not be used."}}
+    assert w.publisher.status(first.remote_id, first.extra).state == "failed"
+    result = w.send()
+    assert result.state == "posted" and cover_there(w) is None and "did not take the cover" in result.detail
+    assert_one(w, None)
+    post |= {"status": "failed", "error": {"category": "platform_error", "message": "oops"}}
+    assert w.send().state == "posted"
+
+
+@pytest.mark.parametrize("platform", ["youtube", "instagram"])
+def test_a_moved_post_keeps_its_cover_and_tags(covered, platform):
+    w = covered(platform)
+    result = w.send(w.later())
+    if platform == "youtube":  # moved before the cover is there: it still comes
+        result = w.publisher.move(result.remote_id, result.extra, w.later(days=4))
+        assert result.extra["cover_waits"]
+    finish_there(w)
+    result = w.publisher.status(result.remote_id, result.extra)
+    calls = len(w.fake.calls)
+    result = w.publisher.move(result.remote_id, result.extra, w.later(days=5))
+    assert result.state == "scheduled" and cover_there(w) == w.sha and len(w.fake.calls) == calls + 2
+    if platform == "youtube":
+        assert w.fake.live()[0]["body"]["snippet"]["tags"] == ["Nova", "Night Bus"]
+
+
+@own_ways
+def test_no_cover_for_a_post_that_is_taken_back(covered, platform):
+    w = covered(platform)
+    w.fake.delay = 99
+    result = w.send(w.later())
+    w.fake.delay = 0
+    finish_there(w)
+    assert w.send(w.later(), cancelled=True).remote_id == result.remote_id
+    w.publisher.cancel(result.remote_id, result.extra)
+    assert not w.fake.live() and not [x for x in w.fake.calls if "thumbnails" in x]
+
+
+@pytest.mark.parametrize("platform", ["instagram", "tiktok", "youtube", "facebook"])
+def test_the_cover_is_uploaded_again_with_the_video(covered, cover, platform):
+    w = covered(platform, "zernio")
+    result = w.send(w.later(days=20))
+    (post,) = w.fake.live()
+    old = json.loads(json.dumps(post["body"]))
+    w.fake.keep_media = True  # the video is safe, its cover still sits in the storage that is emptied
+    assert w.publisher.status(result.remote_id, result.extra).extra["media_kept"] is False
+    w.clock.ahead += timedelta(days=5)
+    result = w.publisher.refresh_media(result.remote_id, json.loads(json.dumps(result.extra)), w.video)
+    new = post["body"]
+    files = re.compile(r"/temp/file_\d+")
+    before, after = (files.findall(json.dumps(x)) for x in (old, new))
+    assert cover_there(w) == w.sha and len(before) == len(after) == 2
+    assert not set(before) & set(after), "the old copies may be gone tomorrow"
+    assert files.sub("", json.dumps(new, sort_keys=True)) == files.sub("", json.dumps(old, sort_keys=True)), "nothing else changed"
+    # And when the picture is gone here: better none than one that will be missing.
+    cover.unlink()
+    w.clock.ahead += timedelta(days=5)
+    result = w.publisher.refresh_media(result.remote_id, result.extra, w.video)
+    assert cover_there(w) is None and "gone or damaged" in result.detail and result.extra["media_kept"] is True
+    assert_one(w, datetime.fromisoformat(result.extra["scheduled_for"]))
+
+
+def test_a_late_try_again_takes_a_fresh_cover_along(covered):
+    w = covered("instagram", "zernio")
+    w.send()
+    (post,) = w.fake.live()
+    old = post["body"]["platforms"][0]["platformOptions"]["thumbnailUrl"]
+    post |= {"status": "failed", "error": {"category": "platform_error", "message": "oops"}}
+    w.clock.ahead += timedelta(days=2)
+    assert w.send().state == "posted" and cover_there(w) == w.sha
+    assert post["body"]["platforms"][0]["platformOptions"]["thumbnailUrl"] != old
+
+
+def test_only_the_video_when_zernio_does_not_want_both(covered):
+    w = covered("tiktok")
+    result = w.send(w.later(days=20))
+    old = w.fake.live()[0]["body"].copy()
+    w.fake.plan = {"PATCH /v2/posts/ID": w.fake.error(400, "invalid_request")}
+    result = w.publisher.refresh_media(result.remote_id, result.extra, w.video)
+    body = w.fake.live()[0]["body"]
+    assert body["mediaItems"] != old["mediaItems"] and body["platforms"] == old["platforms"]
+    assert result.state == "scheduled" and result.extra["media_kept"] is False
+
+
+def test_two_things_to_say_about_one_post(covered, cover):
+    w = covered("tiktok")
+    w.fake.tiktok["postingLimits"]["interactionSettings"]["comment"] = False
+    cover.unlink()
+    detail = w.send().detail
+    assert "Turned off in your TikTok app" in detail and "cover picture is gone" in detail
+
+
+@pytest.fixture
+def covered_app(app, cover):
+    """The real engine, and posts that are approved with this cover and these tags."""
+    def approve(platform, **ahead):
+        post = app.approve(platform, **ahead)
+        app.store.update("posts", post, options={**app.post(post)["options"], "tags": ["Nova"],
+                                                 "cover": {"kind": "art", "path": str(cover), "ms": None}})
+        return post
+
+    app.approve_covered = approve
+    app.sha = hashlib.sha256(cover.read_bytes()).hexdigest()
+    return app
+
+
+@pytest.mark.parametrize("ahead", [{"days": 0}, {"days": 2}], ids=str)
+@everywhere
+def test_the_app_brings_the_cover_along(covered_app, platform, ahead):
+    app = covered_app
+    post = app.approve_covered(platform, **ahead)
+    app.send()
+    if platform == "youtube":
+        assert app.post(post)["extra"]["cover_waits"] is True
+        app.reopen()  # the note about it is in the database, not in memory
+    for x in app.live(platform):
+        x["upload"] = "processed"
+        if platform in ("instagram", "tiktok") and ahead == {"days": 0}:
+            x["status"] = "published"
+    app.look()
+    app.look()
+    there = [app.fakes[platform].cover(x) if platform in ("instagram", "tiktok") else x.get("cover") for x in app.live(platform)]
+    now = app.post(post)
+    assert there == [app.sha] and now["extra"]["cover_waits"] is False
+    assert (now["status"], now["detail"] or "") == ("posted" if ahead == {"days": 0} else "scheduled", "")
+
+
+def test_a_missing_cover_does_not_hide_a_post_that_could_not_be_cancelled(covered_app):
+    app = covered_app
+    post = app.approve_covered("youtube")
+    app.send()
+    app.live("youtube")[0]["upload"] = "processed"
+    app.fakes["youtube"].no_covers = app.fakes["youtube"].error(403, "forbidden")
+    app.look()
+    assert "youtube.com/verify" in app.post(post)["detail"]
+    app.store.update("posts", post, extra={**app.post(post)["extra"], "not_cancelled": "This could not be taken back."})
+    app.look()
+    assert app.post(post)["detail"] == "This could not be taken back."
+
+
+@pytest.mark.parametrize("route", ["direct", "zernio"])
+def test_tags_only_go_to_youtube(world, route):
+    for platform in base.PLATFORMS if route == "zernio" else ("youtube", "facebook"):
+        w = world(platform, routes={platform: route})
+        w.options = {**w.options, "tags": ["Nova", "Night Bus", "nova", " night  bus ", "<dnb>", "#Neuro", "C# minor", "#", "", "x" * 101]}
+        w.send()
+        there = json.dumps(w.fake.sessions["1"]["body"] if route == "direct" and platform == "youtube" else
+                           w.fake.live()[0], default=str)
+        assert ('"tags": ["Nova", "Night Bus", "dnb", "Neuro", "C# minor"]' in there) == (platform == "youtube")
+        assert ("Night Bus" in there) == (platform == "youtube")
+
+
+@pytest.mark.parametrize("route", ["direct", "zernio"])
+def test_too_many_tags(world, route):
+    """YouTube refuses the video for one character too many, counted its way."""
+    w = world("youtube", routes={"youtube": route})
+    w.options = {"tags": [f"two words {n:03}" for n in range(99)]}
+    w.send()
+    post = w.fake.live()[0]["body"]
+    tags = post["snippet"]["tags"] if route == "direct" else post["platforms"][0]["platformOptions"]["tags"]
+    assert tags == w.options["tags"][:31] and len(",".join(f'"{x}"' for x in tags)) == 495
+    assert base.tag_list([c * 100 for c in "abcde"] + ["fits"]) == [c * 100 for c in "abcd"] + ["fits"]
+
+
+@pytest.mark.parametrize("nothing", [{}, {"tags": [], "cover": None}, {"tags": None, "cover": {}}, {"tags": "x", "cover": "x"}])
+@everywhere
+def test_a_post_from_before_carries_on(world, platform, nothing):
+    """Approved with 1.0 and half sent: the same request as then, or it would be a new one."""
+    w = world(platform)
+    w.send()
+    old, w.saved = json.dumps(w.fake.live()[0], default=str), {}
+    w.fake.wipe()
+    w.options = {**w.options, **nothing}
+    result = w.send()
+    new = json.dumps(w.fake.live()[0], default=str)
+    keep = re.compile(r'"(id|made|url|externalId|publish_time)": "[^"]*"')
+    assert keep.sub("", new).replace("file_3", "file_1") == keep.sub("", old)
+    assert result.extra["cover_waits"] is False and not result.detail
 
 
 # --- connecting --------------------------------------------------------------------------------

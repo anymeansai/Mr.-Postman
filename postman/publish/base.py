@@ -5,6 +5,7 @@ The rule behind every step: a lost connection means either "it never left" (safe
 """
 
 import functools
+import io
 import json
 import logging
 import re
@@ -30,6 +31,7 @@ BLOCK = 1 << 20
 SLEPT = timedelta(minutes=20)
 
 sleep = time.sleep  # tests replace this
+log = logging.getLogger(__name__)
 
 # httpx logs full addresses, and some of ours carry a login.
 for _name in ("httpx", "httpcore"):
@@ -64,6 +66,9 @@ class PublishError(Exception):
 
 @dataclass
 class Outgoing:
+    """options that every platform knows: "account", "ai", "duration" (seconds), "cover" {"kind": "frame|art|picture", "path":
+    a JPG, "ms": the moment in the video, for a frame} and for YouTube "tags". TikTok has more, see zernio._tiktok."""
+
     platform: str
     video_path: str
     title: str = ""
@@ -95,6 +100,7 @@ FLAGS = {
     "gone": False,  # the platform no longer has it
     "broken": False,  # the upload itself went wrong over there, so sending it again needs a new one
     "unconfirmed": False,  # it says failed, but may be out all the same: only the person can look
+    "cover_waits": False,  # the cover picture still has to go there: every status() is a chance, so look again soon
 }
 
 
@@ -146,12 +152,12 @@ class Progress(dict):
 
     def __init__(self, o: Outgoing):
         super().__init__(o.resume or {})
-        self._o = o
+        self.o = o
 
     def put(self, **changes) -> None:
         self.update(changes)
-        self._o.resume = dict(self)
-        self._o.save(dict(self))
+        self.o.resume = dict(self)
+        self.o.save(dict(self))
 
     def restart(self, **keep) -> None:
         """Forgets the old try (it is known to be dead) and starts a new one."""
@@ -280,6 +286,100 @@ def blocks(path: str, start: int = 0, before_last: Callable[[], None] | None = N
             yield piece
 
 
+# --- the cover picture -------------------------------------------------------------------------
+
+# When to try again. YouTube takes only so many covers a day, and every try counts against the day's limit of the key. A
+# channel that may not have covers yet is worth another try too: somebody may put that right before the video is out.
+COVER_SOON, COVER_LATER = timedelta(minutes=15), timedelta(hours=12)
+FULL = ("slow_down", "quota", "channel_limit")
+_THEN = {
+    "youtube": "You can set it in YouTube Studio.",
+    "facebook": "You can change it on your Page.",
+    "instagram": "You can change it in the Instagram app.",
+    "tiktok": "TikTok picks one from the video.",
+}
+
+
+def cover_note(platform: str, why: str) -> str:
+    """For a post that goes out without its cover. why: refused | lost | broken"""
+    what = {"refused": f"{NAMES[platform]} did not take the cover picture.",
+            "lost": f"The cover picture did not get to {NAMES[platform]}.",
+            "broken": "The file of the cover picture is gone or damaged."}[why]
+    return f"{what} {_THEN[platform]}"
+
+
+def cover_path(o: Outgoing) -> str:
+    cover = o.options.get("cover")
+    path = cover.get("path") if isinstance(cover, dict) else None
+    return path if isinstance(path, str) else ""
+
+
+def read_cover(path: str) -> bytes | None:
+    """The JPG, or None when it is gone or damaged. Looked at before it leaves, because a platform may refuse the whole
+    post for a broken one."""
+    from PIL import Image
+
+    try:
+        data = Path(path).read_bytes()
+        with Image.open(io.BytesIO(data)) as picture:
+            picture.load()
+            return data if picture.format == "JPEG" else None
+    except Exception:  # Pillow has many ways to say that it can't read something
+        return None
+
+
+def waiting_cover(o: Outgoing) -> dict | None:
+    """Where extra["cover"] starts, for platforms that take the picture after the video. "state": waits | sent | no"""
+    path = cover_path(o)
+    return {"path": path, "state": "waits"} if path else None
+
+
+def add_cover(platform: str, result: Result, ready: bool, send: Callable[[bytes], object]) -> Result:
+    """Gives a video that is over there already its cover picture. ready: the platform is done with the video.
+
+    The post is fine without it, so whatever goes wrong in here stays in here. Doing it twice only puts the same picture
+    there again. While it waits every status() is another chance, and the last one is when the video is out: nobody looks
+    at a finished post any more."""
+    extra, out = result.extra, result.state == "posted"
+    cover, said = dict(extra.get("cover") or {}), extra.get("cover_note")
+    after = parse(cover.get("after"))
+    too_early = not ready or (after and after > now() and not out)
+    if cover.get("state") != "waits" or too_early or result.state == "failed":
+        return tell_cover(result)
+    picture, problem = read_cover(cover["path"]), None
+    if picture:
+        try:
+            send(picture)
+        except PublishError as e:
+            problem = e
+        except Exception as e:  # a surprise in here must not look like trouble with the post
+            problem = PublishError(type(e).__name__, code="refused")
+    if problem:
+        log.info("%s, cover picture: %s [%s]", platform, problem.message, problem.code)
+        passing, why = problem.retryable, "lost" if problem.retryable else "refused"
+        cover["state"] = "no" if out or problem.code == "refused" else "waits"
+        cover["after"] = stamp(now() + (COVER_LATER if problem.code in FULL or not passing else COVER_SOON))
+        note = "" if passing and not out else problem.message if problem.code == "cover" else cover_note(platform, why)
+    else:
+        cover["state"], note = ("sent", "") if picture else ("no", cover_note(platform, "broken"))
+    extra.update(cover=cover, cover_note=note)
+    if result.detail == said:
+        result.detail = ""
+    return tell_cover(result)
+
+
+def tell_cover(result: Result) -> Result:
+    """For the app: is there a cover still to come soon, and what is there to say about one that did not make it?"""
+    extra, going_on = result.extra, result.state != "failed"
+    cover = extra.get("cover") or {}
+    after = parse(cover.get("after"))
+    soon = not after or after - now() < timedelta(hours=1)
+    extra["cover_waits"] = going_on and soon and cover.get("state") == "waits"
+    if going_on and not result.detail and not extra.get("not_cancelled"):  # the app has something bigger to say then
+        result.detail = extra.get("cover_note") or ""
+    return result
+
+
 # --- time --------------------------------------------------------------------------------------
 
 
@@ -333,6 +433,18 @@ def title_line(text: str) -> str:
     line = next((x for x in re.sub(r"[<>]", "", text or "").splitlines() if x.strip()), "")
     line = " ".join(line.split())
     return line if len(line) <= 100 else line[:101].rsplit(" ", 1)[0][:100]
+
+
+def tag_list(tags) -> list[str]:
+    """YouTube's tags. It refuses the whole video for more than 500 characters, counted its way: 1 between two tags, and 2
+    more for one with a space in it."""
+    out, room = {}, 500
+    for tag in tags if isinstance(tags, list | tuple) else ():
+        tag = " ".join(re.sub(r"[<>]", "", str(tag)).replace(",", " ").split()).lstrip("# ")
+        size = len(tag) + 2 * (" " in tag) + bool(out)
+        if tag and len(tag) <= 100 and tag.lower() not in out and size <= room:
+            out[tag.lower()], room = tag, room - size
+    return list(out.values())
 
 
 def clean(text, limit: int = 220) -> str:

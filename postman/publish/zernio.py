@@ -3,8 +3,13 @@
 A post is: start an upload, send the file, confirm it, create the post. Only the last step can post
 anything. It carries a key and the exact body saved beforehand, so asking again replays the first
 answer; and our own id (externalId) finds the post if the answer never came back.
+
+The cover goes along with the post: a moment in the video, or a picture that is uploaded like the video. In v2 the
+picture is platformOptions.thumbnailUrl (v1 had other names, and v2 refuses a post with a name it does not know).
 """
 
+import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
@@ -26,6 +31,8 @@ UPLOAD_URL_LIFE = timedelta(minutes=50)
 LONGEST_WAIT = 75
 # A post that was asked for just now may not be in Zernio's list yet.
 STILL_COMING = timedelta(minutes=1)
+# The two that can take a moment of the video as the cover, in milliseconds.
+MOMENT = {"tiktok": "videoCoverTimestampMs", "instagram": "thumbOffset"}
 
 
 def check_key(key: str) -> tuple[bool, str]:
@@ -191,26 +198,32 @@ class Zernio(Publisher):
             p.put(external_id=o.idem_key)
         account = self._account(o.options.get("account"))
         options, note = self._options(o, account["id"], when)
-        url = self._upload(p, o.video_path)
+        media = {"type": "video", "url": self._upload(p, o.video_path)}
+        # A request that may have got through has to be the same again, so its cover is not up for another decision.
+        settled = asked and p.get("body") and not isinstance(_cover_in(p["body"]), str)
+        cover, left_out = (_cover_in(p["body"]), p.get("cover_note", "")) if settled else self._cover(o, p)
+        if left_out != p.get("cover_note", ""):
+            p.put(cover_note=left_out)
         when = base.still_ahead(when)
         body = {
             "content": o.caption or o.title,
-            "mediaItems": [{"type": "video", "url": url}],
+            "mediaItems": [media],
             "platforms": [{"platform": self.platform, "accountId": account["id"],
                            **({"platformOptions": options} if options else {})}],
             "externalId": p["external_id"],
             **({"scheduledFor": base.stamp(when)} if when else {"publishNow": True}),
         }
-        result = self._create(p, body, asked)
-        if note and not result.detail:
-            result.detail = note
+        result = self._create(p, self._with_cover(body, cover), asked)
+        if note and result.detail in ("", p.get("cover_note")):
+            result.detail = f"{note} {result.detail}".strip()
         return result
 
     def _options(self, o: Outgoing, account_id: str, when: datetime | None) -> tuple[dict, str]:
         ai = bool(o.options.get("ai"))
         if self.platform == "youtube":
+            tags = base.tag_list(o.options.get("tags"))
             return {"title": base.title_line(o.title or o.caption), "visibility": "public", "madeForKids": False,
-                    "containsSyntheticMedia": ai, "categoryId": "10"}, ""
+                    "containsSyntheticMedia": ai, "categoryId": "10", **({"tags": tags} if tags else {})}, ""
         if self.platform == "facebook":
             return {"contentType": "reel", **({"title": o.title[:255]} if o.title else {}),
                     **({"isAiGenerated": True} if ai else {})}, ""
@@ -242,32 +255,71 @@ class Zernio(Publisher):
             "videoMadeWithAi": ai,
         }, note
 
-    def _upload(self, p: Progress, path: str) -> str:
-        """Puts the file in Zernio's storage and returns its address. Posts nothing."""
+    def _cover(self, o: Outgoing, p: Progress) -> tuple[int | str | None, str]:
+        """The cover that was approved: a moment of the video in ms, or the address of the picture. Without one also why, in
+        words for the person: the post goes out all the same."""
+        cover, path = o.options.get("cover"), base.cover_path(o)
+        if not isinstance(cover, dict) or not cover:
+            return None, ""
+        ms = cover.get("ms")
+        if cover.get("kind") == "frame" and self.platform in MOMENT and type(ms) in (int, float) and ms >= 0:
+            seconds = o.options.get("duration")
+            return int(min(ms, max(seconds * 1000 - 100, 0)) if seconds else ms), ""
+        return self._upload_cover(p, path)
+
+    def _upload_cover(self, p: Progress, path: str) -> tuple[str | None, str]:
+        up = p.get("cover") or {}
+        if up.get("done") and _age(up) < UPLOAD_LIFE:  # the same post always has the same cover
+            return up["url"], ""
+        if not base.read_cover(path):
+            return None, base.cover_note(self.platform, "broken")
+        try:
+            return self._upload(p, path, "cover", "cover.jpg", "image/jpeg", tries=2), ""
+        except PublishError as e:
+            base.log.info("%s, cover picture: %s [%s]", self.platform, e.message, e.code)
+            return None, base.cover_note(self.platform, "lost")
+
+    def _with_cover(self, body: dict, cover: int | str | None) -> dict:
+        """The same post with this cover, or with none."""
+        (media,), (leg,) = body["mediaItems"], body["platforms"]
+        media = {k: v for k, v in media.items() if k != "thumbnail"}
+        options = {k: v for k, v in leg.get("platformOptions", {}).items() if k not in ("thumbnailUrl", *MOMENT.values())}
+        if isinstance(cover, int):
+            options[MOMENT[self.platform]] = cover
+        elif cover and self.platform == "facebook":
+            media["thumbnail"] = cover
+        elif cover:
+            options["thumbnailUrl"] = cover
+        leg = {k: v for k, v in leg.items() if k != "platformOptions"} | ({"platformOptions": options} if options else {})
+        return {**body, "mediaItems": [media], "platforms": [leg]}
+
+    def _upload(self, p: Progress, path: str, note: str = "upload", name: str = "reel.mp4", kind: str = "video/mp4",
+                tries: int = 6) -> str:
+        """Puts the file in Zernio's storage and returns its address. Posts nothing. note: where it writes how far it is."""
         size = base.file_size(path)
-        up = p.get("upload") or {}
+        up = p.get(note) or {}
         if up.get("done") and up.get("size") == size and _age(up) < UPLOAD_LIFE:
             return up["url"]
         if up.get("done") or up.get("size") != size or _age(up) > UPLOAD_URL_LIFE:
             up = {}
-        for n in range(6):
+        for n in range(tries):
             if n:
                 base.sleep(min(2**n, 15))
             if not up.get("put"):
                 # The key is saved first: after a crash the same key gives the same upload back.
                 if not up.get("key"):
                     up = {"key": str(uuid.uuid4()), "size": size, "at": base.stamp(base.now())}
-                    p.put(upload=up)
+                    p.put(**{note: up})
                 r = _api("POST", "/media/uploads", headers={"Idempotency-Key": up["key"]},
-                         json={"filename": "reel.mp4", "contentType": "video/mp4", "size": size})
+                         json={"filename": name, "contentType": kind, "size": size})
                 if not all(r.data.get(k) for k in ("id", "uploadUrl", "url")):
                     raise base.busy(WHO)
                 up = {**up, "id": r.data["id"], "put": r.data["uploadUrl"], "url": r.data["url"]}
-                p.put(upload=up)
+                p.put(**{note: up})
             try:
                 # Storage, not Zernio: the address is signed, so the key must not go along.
                 r = base.call("PUT", up["put"], timeout=base.UPLOAD_TIMEOUT, content=base.blocks(path),
-                              headers={"Content-Type": "video/mp4", "Content-Length": str(size)})
+                              headers={"Content-Type": kind, "Content-Length": str(size)})
             except Lost:
                 continue  # sending the same file to the same place again is harmless
             if r.status >= 500 or r.status == 429:
@@ -276,7 +328,7 @@ class Zernio(Publisher):
                 up = {}
                 continue
             if self._confirm(up["id"]):
-                p.put(upload={"url": up["url"], "size": size, "at": base.stamp(base.now()), "done": True})
+                p.put(**{note: {"url": up["url"], "size": size, "at": base.stamp(base.now()), "done": True}})
                 return up["url"]
         raise PublishError("The video didn't make it to Zernio. Check your internet connection and try again.",
                            retryable=True, code="upload")
@@ -334,6 +386,11 @@ class Zernio(Publisher):
                 maybe = False
                 continue
             p.put(posting=False, key=None)  # a clear no: nothing was made
+            if r.status in (400, 413, 415, 422) and _blames_cover(json.dumps(error), _cover_in(body)):  # then without it
+                body = self._with_cover(body, None)
+                p.put(key=str(uuid.uuid4()), body=body, cover_note=base.cover_note(self.platform, "refused"))
+                maybe = False
+                continue
             if code == "duplicate_content":
                 raise PublishError(
                     f"This same video and text already went to {self.name} in the last 24 hours, so it was not "
@@ -379,7 +436,10 @@ class Zernio(Publisher):
         return _api("DELETE", f"/posts/{post_id}", errors=(400, 403, 404, 409)).ok
 
     def _keep(self, p: Progress, post: dict) -> Result:
-        result = self._read(post, p.get("upload"))
+        cover = _cover_in(p.get("body"))
+        if cover is not None:  # for the day it has to be uploaded again, or taken off
+            p["cover_sent"] = {"path": base.cover_path(p.o), "cover": cover, "leg": p["body"]["platforms"][0]}
+        result = self._read(post, p.get("upload"), _about_cover(p))
         p.put(remote_id=post["id"], account=result.extra["account_id"], posting=False, key=None, body=None)
         return result
 
@@ -392,18 +452,20 @@ class Zernio(Publisher):
         except PublishError as e:
             e.maybe_sent = True
             raise
-        result = self._read(r.data, p.get("upload")) if r.ok else None
+        result = self._read(r.data, p.get("upload"), _about_cover(p)) if r.ok else None
         if result and p.get("looked"):
             result.extra["unconfirmed"] = False  # the person looked, and it is not there
         if result is None or result.extra.get("cancelled"):
             # Taken back before it went out, or the person looked and says it is not there.
-            p.restart(external_id=str(uuid.uuid4()), upload=p.get("upload"))
+            p.restart(external_id=str(uuid.uuid4()), upload=p.get("upload"), cover=p.get("cover"))
             return None
         if result.state != "failed" or result.extra["unconfirmed"] or o.cancelled:
             return result
         post_id = p["remote_id"]
-        if _age(p.get("upload") or {}) > timedelta(days=1):
-            self._swap_media(p, post_id, o.video_path)
+        blamed = _blames_cover(result.detail, (p.get("cover_sent") or {}).get("cover"))
+        if blamed or _age(p.get("upload") or {}) > timedelta(days=1):
+            swapped = self._swap_media(p, post_id, o.video_path, _about_cover(p), without_cover=blamed)
+            p.put(**_about_cover(swapped.extra))
         o.stop_here()  # our notes say it is there, but it failed, so nothing is out
         if p.get("looked"):
             p.put(looked=False)  # that was about the last try, not about this one
@@ -418,7 +480,7 @@ class Zernio(Publisher):
         for _ in range(6):
             base.sleep(5)
             try:
-                result = self.status(post_id, {"upload": p.get("upload")})
+                result = self.status(post_id, {"upload": p.get("upload"), **_about_cover(p)})
             except PublishError as e:
                 e.maybe_sent = True
                 raise
@@ -434,13 +496,25 @@ class Zernio(Publisher):
                                f"{self.name} to see where it is.", code="other_account")
 
     def refresh_media(self, remote_id: str, extra: dict | None, video_path: str) -> Result:
-        """Gives a waiting post a fresh copy of its video. The post and its time stay as they are."""
-        return self._swap_media(Progress(Outgoing(self.platform, video_path)), remote_id, video_path, extra)
+        """Gives a waiting post a fresh copy of its video and its cover. The post and its time stay as they are."""
+        return self._swap_media(Progress(Outgoing(self.platform, video_path)), remote_id, video_path, extra or {})
 
-    def _swap_media(self, p: Progress, post_id: str, path: str, extra: dict | None = None) -> Result:
-        p.put(upload=None)
-        url = self._upload(p, path)
-        r = _api("PATCH", f"/posts/{post_id}", json={"mediaItems": [{"type": "video", "url": url}]})
+    def _swap_media(self, p: Progress, post_id: str, path: str, extra: dict, without_cover: bool = False) -> Result:
+        p.put(upload=None, cover=None)
+        video = {"mediaItems": [{"type": "video", "url": self._upload(p, path)}]}
+        sent = extra.get("cover_sent")
+        if sent and (without_cover or isinstance(sent["cover"], str)):
+            url, left_out = (None, base.cover_note(self.platform, "refused")) if without_cover else (
+                self._upload_cover(p, sent["path"]))
+            both = self._with_cover({**video, "platforms": [sent["leg"]]}, url)
+            leg = both["platforms"][0]
+            if self.platform == "facebook":  # there it is part of the video, so the rest can stay out of it
+                del both["platforms"]
+            r = _api("PATCH", f"/posts/{post_id}", json=both, errors=(400, 422))
+            if r.ok:
+                new = {"path": sent["path"], "cover": url, "leg": leg} if url else None
+                return self._read(r.data, p["upload"], {**extra, "cover_sent": new, "cover_note": left_out})
+        r = _api("PATCH", f"/posts/{post_id}", json=video)
         return self._read(r.data, p["upload"], extra)
 
     # --- afterwards ----------------------------------------------------------------------------
@@ -490,7 +564,7 @@ class Zernio(Publisher):
         upload = {k: v for k, v in (upload or {}).items() if k in ("url", "at", "size")}  # not the signed address
         out = Result("processing", post["id"], leg.get("platformPostUrl") or "", "", {
             **(extra or {}), "account_id": leg.get("accountId"), "upload": upload,
-            "media_kept": _media_kept(post, leg, upload.get("url")),
+            "media_kept": _media_kept(post, leg, upload.get("url"), ((extra or {}).get("cover_sent") or {}).get("cover")),
             "scheduled_for": base.stamp(at) if at else None, **base.FLAGS,
         })
         whole, part = post.get("status"), leg.get("status")
@@ -532,7 +606,7 @@ class Zernio(Publisher):
         elif at and base.now() - at > timedelta(days=7):
             out.state = "failed"
             out.detail = "Its time passed more than a week ago and it never went out. Send it again."
-        return out
+        return base.tell_cover(out)
 
     def _why(self, error: dict, platform_error: dict) -> str:
         category = error.get("category")
@@ -590,12 +664,35 @@ def _account_problem(a: dict) -> str:
     return ""
 
 
-def _media_kept(post: dict, leg: dict, uploaded_url: str | None) -> bool:
-    """False while the post still points at the temporary upload, which Zernio may empty after 7 days."""
-    urls = [m.get("url") for m in (leg.get("customMedia") or post.get("mediaItems") or [])]
+def _media_kept(post: dict, leg: dict, uploaded_url: str | None, cover: int | str | None = None) -> bool:
+    """False while the post still points at the temporary upload, which Zernio may empty after 7 days. The cover counts too:
+    nobody knows what becomes of a post whose cover is gone by then."""
+    items = leg.get("customMedia") or post.get("mediaItems") or []
+    urls = [m.get("url") for m in items]
+    if isinstance(cover, str) and items:
+        urls.append((leg.get("platformOptions") or {}).get("thumbnailUrl") or items[0].get("thumbnail"))
     if not urls or not all(urls):
         return False
-    return not any(u == uploaded_url or "/temp/" in urlsplit(u).path for u in urls)
+    return not any(u in (uploaded_url, cover) or "/temp/" in urlsplit(u).path for u in urls)
+
+
+def _cover_in(body: dict | None) -> int | str | None:
+    """The cover of a post, as _with_cover put it in."""
+    media, leg = ((body or {}).get(k) or [{}] for k in ("mediaItems", "platforms"))
+    options = leg[0].get("platformOptions") or {}
+    return media[0].get("thumbnail") or options.get("thumbnailUrl") or next(
+        (options[k] for k in MOMENT.values() if k in options), None)
+
+
+def _blames_cover(text: str, cover: int | str | None) -> bool:
+    """Is this "no" about the cover? Then the post is better off without it."""
+    if cover is None:
+        return False
+    return (isinstance(cover, str) and cover in text) or bool(re.search(r"thumb|videocover|\bcover\b", text, re.IGNORECASE))
+
+
+def _about_cover(notes: dict) -> dict:
+    return {k: notes[k] for k in ("cover_sent", "cover_note") if k in notes}
 
 
 def _age(upload: dict) -> timedelta:

@@ -9,6 +9,8 @@ import re
 
 MOST_TAGS = 5  # what TikTok and Instagram count
 OUR_TAGS = ["drumandbass", "dnb"]  # only until the person has typed their own
+CAPTION = 2200  # characters: what the strictest place takes
+TAG, TAGS = 100, 500  # what YouTube takes: characters in one tag, and in all of them together
 
 
 # --- on the video ----------------------------------------------------------------------
@@ -28,13 +30,48 @@ def needs_drop(line: str) -> bool:
 # --- under the video -------------------------------------------------------------------
 
 
-def caption(platform: str, song: dict, line: str = "") -> dict:
-    """{"title", "caption"} for one post: the artist, the song, the hashtags. `title` is only filled in for YouTube."""
-    name = " - ".join(filter(None, (_plain(song.get("artist")), _plain(song.get("title")))))
-    parts = [name, " ".join(f"#{tag}" for tag in hashtags(song))]
-    if platform == "facebook":  # the only one where a link in the text can be pressed
-        parts.insert(1, _link(song.get("link")))
-    return {"title": youtube_title(name, line) if platform == "youtube" else "", "caption": "\n\n".join(filter(None, parts))}
+def caption(platform: str, song: dict, line: str = "", *, same: bool = True) -> dict:
+    """{"title", "caption"} for one post. `title` is only filled in for YouTube.
+
+    The caption is the person's own one for this song, else the artist, the song and the hashtags. same: every place
+    gets exactly that. Else Facebook gets the link too, the only place where one in the text can be pressed."""
+    name = _name(song)
+    text = fill(song.get("caption"), song)
+    if not text:
+        link = "" if same or platform != "facebook" else _link(song.get("link"))
+        text = "\n\n".join(filter(None, (name, link, _tag_line(song))))
+    return {"title": youtube_title(name, line) if platform == "youtube" else "", "caption": _short(text, CAPTION)}
+
+
+def template(text: str, song: dict, line: str = "") -> str:
+    """Their own words, ready for the next song: "Nova - Night Bus, out now" -> "{artist} - {song}, out now"."""
+    artist, title = _plain(song.get("artist")), _plain(song.get("title"))
+    places = {_tag_line(song): "{hashtags}"}
+    if artist and title:
+        places.setdefault(f"{artist} - {title}", "{artist} - {song}")
+    for name, place in ((_plain(line), "{line}"), (title, "{song}"), (artist, "{artist}")):
+        if len(name) > 3:  # "Go" on its own is more often just a word
+            places.setdefault(name, place)
+    names = "|".join(re.escape(name) for name in sorted(filter(None, places), key=len, reverse=True))
+    return re.sub(rf"(?<![\w#@])(?:{names})(?!\w)", lambda found: places[found[0]], str(text or ""))
+
+
+def fill(text: str | None, song: dict, line: str = "") -> str:
+    """The other way round. What a song does not have goes, with the dash or bar next to it."""
+    words = {"artist": _plain(song.get("artist")), "song": _plain(song.get("title")), "line": _plain(line),
+             "hashtags": _tag_line(song)}
+    text = str(text or "")
+    for name in (name for name, word in words.items() if not word):
+        text = re.sub(rf"[ \t]*[-|:\u2013][ \t]*{{{name}}}|{{{name}}}[ \t]*[-|:\u2013]?[ \t]*", "", text)
+    return re.sub(r"{(artist|song|line|hashtags)}", lambda found: words[found[1]], text).strip()
+
+
+def _name(song: dict) -> str:
+    return " - ".join(filter(None, (_plain(song.get("artist")), _plain(song.get("title")))))
+
+
+def _tag_line(song: dict) -> str:
+    return " ".join(f"#{tag}" for tag in hashtags(song))
 
 
 def youtube_title(name: str, line: str = "") -> str:
@@ -51,6 +88,37 @@ def hashtags(song: dict) -> list[str]:
     for tag in filter(None, map(clean_tag, song.get("hashtags") or [])):
         own.setdefault(tag.lower(), tag)
     return list(own.values())[:MOST_TAGS] or OUR_TAGS
+
+
+def tags(song: dict, own: list[str] | tuple = ()) -> list[str]:
+    """The tags of a YouTube video: the person's usual ones first, then what follows from the song. As many as fit."""
+    artist, title = _plain(song.get("artist")), _plain(song.get("title"))
+    out: list[str] = []
+    for tag in clean_tags([*own, artist, title, f"{artist} {title}", "drum and bass", "dnb", "drum and bass music",
+                           *(t.replace("_", " ") for t in hashtags(song))]):
+        if not too_long(tag) and tags_size([*out, tag]) <= TAGS:
+            out.append(tag)
+    return out
+
+
+def clean_tags(typed) -> list[str]:
+    """Tags as they were typed, in a list or with commas, without doubles and without what YouTube refuses."""
+    out: dict[str, str] = {}
+    for text in [typed] if isinstance(typed, str) else typed or ():
+        for tag in re.split(r"[,\n]", str(text)):
+            tag = _plain(tag).lstrip("# ")
+            if tag:
+                out.setdefault(tag.lower(), tag)
+    return list(out.values())
+
+
+def tags_size(tags: list[str]) -> int:
+    """Counted YouTube's way: a comma between two tags, and quotes around one with a space in it."""
+    return sum(_size(tag) + 2 * (" " in tag) for tag in tags) + max(0, len(tags) - 1)
+
+
+def too_long(tag: str) -> bool:
+    return _size(tag) > TAG
 
 
 def clean_tag(tag: str) -> str:

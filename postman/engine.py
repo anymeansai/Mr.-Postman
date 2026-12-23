@@ -8,7 +8,9 @@ and when we cannot know whether something went out, we ask.
 from __future__ import annotations
 
 import errno
+import hashlib
 import importlib
+import itertools
 import logging
 import os
 import random
@@ -23,6 +25,7 @@ import time
 import unicodedata
 import webbrowser
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
 
@@ -39,6 +42,13 @@ MODES = ("folder", "pick", "stock", "mix")
 SONG_TYPES = {".wav", ".mp3", ".aif", ".aiff", ".flac", ".m4a", ".aac", ".ogg"}
 WORD_LIMITS = {"instagram": 2200, "tiktok": 2200, "youtube": 5000, "facebook": 5000}
 YOUTUBE_TITLE = 100
+PACES = ("calm", "auto", "hard")
+TRANSITIONS = ("cut", "zoom", "flash", "glitch", "shake", "whip", "fade")
+FPS = 30
+MOST_VIDEOS = 30  # in one go: a month
+REMEMBERED = 12  # how many earlier videos of a song a new one has to look different from
+UNDO = 50  # changes in the editor that can be taken back
+READY_TO_SHOW = 5  # how many of those keep their preview, so that Undo shows it at once
 
 MINUTE = timedelta(minutes=1)
 DAY = timedelta(days=1)
@@ -60,6 +70,8 @@ HELD_TOO_LONG = "It could not go out at its time, so I took it back. Press Try a
 # Google ends the login of the person's own key every 7 days (docs/DESIGN.md). Nothing is broken then.
 WEEKLY = "YouTube signed you out. It does that every week. Posts already at YouTube still go out."
 WHAT_FOR = "Press Connect again to schedule more, or to move or cancel."
+NOT_SAVED = ("has changes that are not saved yet. Open it in the editor, then press Next to keep them, or Undo to take them "
+             "back.")
 PUT_BACK = "Put it back, then press Try again. Or press Leave it."  # New clips is not there while other places have the video
 
 
@@ -260,6 +272,17 @@ def busiest_day(times: list[datetime]) -> int:
 # ---------------------------------------------------------------- the engine
 
 
+@dataclass(eq=False)
+class Try:
+    """One change in the editor: the plan as it is after it, and its quick preview."""
+    n: int
+    plan: dict
+    state: str = "making"  # making ready failed
+    progress: float = 0.0
+    error: str | None = None
+    file: Path | None = None
+
+
 class Engine:
     def __init__(self, store: Store | None = None, *, tz=None, now: Callable[[], datetime] | None = None,
                  rng: random.Random | None = None):
@@ -271,11 +294,24 @@ class Engine:
         self._tz = tz
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
-        self._wake = {name: threading.Event() for name in ("listen", "make", "send", "tend", "look")}
+        self._wake = {name: threading.Event() for name in ("listen", "make", "try", "send", "tend", "look")}
         self._progress: dict[str, float] = {}
         self._message: str | None = None
         self._abandoned: set[tuple[str, int]] = set()  # (video, rev) being made that nobody wants any more
+        # What is open in the editor: video -> its changes, the newest last. Whoever changes a plan, or approves one, holds
+        # this lock, so that nothing changes behind the back of the other. Taken before the database, never after it.
+        self._drafts: dict[str, list[Try]] = {}
+        self._draft_lock = threading.RLock()
+        self._numbers = itertools.count(1)
+        self._preview_first = threading.Event()  # somebody is waiting for a preview: the batch stands still
+        self._opened: tuple[str, int] | None = None  # the video in the editor, and which version of it
+        self._to_warm: dict | None = None  # its plan, until its clips were read for the first preview
+        self._cover_lock = threading.Lock()  # one cover at a time. Before the database too, and never inside the one above
+        self._no_cover: set[tuple[str, str]] = set()  # did not work, so only tried again when somebody asks
+        self._two_looks = threading.Semaphore(2)  # single pictures being made at once
         self._beat_lock = threading.Lock()
+        self._hear_lock = threading.Lock()
+        self._heard_again: set[str] = set()
         self._post_lock = threading.Lock()  # one person-made change to posts at a time
         self._clip_lock = threading.Lock()
         self._clips: list[dict] = []
@@ -299,12 +335,14 @@ class Engine:
         self._connections: dict[str, dict] = self.store.setting("_connections", {})
         self.uploads = self.paths.cache_dir() / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
+        self.trying = self.paths.cache_dir() / "trying"
+        self.trying.mkdir(parents=True, exist_ok=True)
 
     # start and stop
 
     def start(self) -> None:
         self._recover()
-        jobs = {"listen": (self._listen, 30), "make": (self._make, 30), "send": (self._send, 5),
+        jobs = {"listen": (self._listen, 30), "make": (self._make, 30), "try": (self._try_out, 30), "send": (self._send, 5),
                 "tend": (self._tend, 5), "look": (self._look, 30)}
         for name, (step, idle) in jobs.items():
             thread = threading.Thread(target=self._loop, args=(name, step, idle), name=f"postman-{name}", daemon=True)
@@ -336,8 +374,11 @@ class Engine:
 
     def _recover(self) -> None:
         """What was going on when the program last closed."""
-        for leftover in self.uploads.iterdir():
+        for leftover in (*self.uploads.iterdir(), *self.trying.iterdir()):
             leftover.unlink(missing_ok=True)
+        for video in self.store.rows("videos", "deleted = 0 AND draft IS NOT NULL"):
+            self._drafts[video["id"]] = [Try(next(self._numbers), video["draft"])]
+            self._preview_first.set()
         for video in self.store.rows("videos", "status = 'rendering'"):
             self.store.update("videos", video["id"], status="queued")
         # A cancel that came too late to stop the upload may still have been waiting for the platform to take it back.
@@ -351,6 +392,7 @@ class Engine:
                     _taking_back(NAMES[post["platform"]]) if post["cancel"] else "Carrying on where it stopped."))
         if not self.store.setting("_plain_words"):
             self._drop_made_up_words()
+        self._add_tags()
 
     def _drop_made_up_words(self) -> None:
         """Up to 1.0.1 the captions were made up, and a song could be called "Night Drive (ABC Master 2)". Once: plain
@@ -362,6 +404,16 @@ class Engine:
                 for video in self.store.rows("videos", "song_id = ? AND deleted = 0 AND plan IS NOT NULL", (song["id"],)):
                     self._reword(video, song)
             self.store.set_setting("_plain_words", True)
+
+    def _add_tags(self) -> None:
+        """Videos made before 1.1 have no YouTube tags yet, and there a typed title and a typed caption were one thing."""
+        with self.store.tx():
+            for video in self.store.rows("videos", "deleted = 0"):
+                words, edited = (video["captions"] or {}).get("youtube"), set(video["edited"] or [])
+                if words and "tags" not in words:
+                    words["tags"] = self._tags(self.store.get("songs", video["song_id"]))
+                    self.store.update("videos", video["id"], captions=video["captions"],
+                                      edited=sorted(edited | ({"title"} if "youtube" in edited else set())))
 
     # time and settings
 
@@ -375,11 +427,22 @@ class Engine:
     def settings(self) -> dict:
         """What the person chose. Names that start with "_" are the program's own notes and stay here."""
         kept = {k: v for k, v in self.store.settings().items() if not k.startswith("_")}
-        return {**kept, "routes": {**ROUTES, **kept.get("routes", {})}}
+        return {"same_caption": True, "caption": "", "tags": [], **kept,
+                "look": {"pace": "auto", "transitions": list(TRANSITIONS), **kept.get("look", {})},
+                "routes": {**ROUTES, **kept.get("routes", {})}}
 
     def change_settings(self, changes: dict) -> dict:
         if any(k.startswith("_") for k in changes):
             raise Refused("That setting cannot be changed.")
+        changes = dict(changes)
+        if "look" in changes:
+            changes["look"] = self._look_wanted(_dict(changes["look"]))
+        if "tags" in changes:
+            changes["tags"] = part("words").clean_tags(changes["tags"])
+        if "caption" in changes:
+            changes["caption"] = _text(changes["caption"], WORD_LIMITS["instagram"])
+        if "same_caption" in changes:
+            changes["same_caption"] = changes["same_caption"] is not False
         routes = changes.get("routes")
         if routes is not None:
             for platform, route in _dict(routes).items():
@@ -400,6 +463,17 @@ class Engine:
             self.check_connections(tuple(routes))
         return self.settings()
 
+    def _look_wanted(self, given: dict) -> dict:
+        """How fast, and which transitions. What is not said stays as it was the last time."""
+        before = self.settings()["look"]
+        pace, transitions = given.get("pace") or before["pace"], given.get("transitions")
+        if pace not in PACES:
+            raise Refused("Choose Calm, Follow the track or Busy.")
+        transitions = before["transitions"] if transitions is None else transitions
+        if not isinstance(transitions, list) or [t for t in transitions if t not in TRANSITIONS]:
+            raise Refused("I do not know that transition. Choose from the ones on the screen.")
+        return {"pace": pace, "transitions": [t for t in TRANSITIONS if t == "cut" or t in transitions]}
+
     # ------------------------------------------------------------ songs
 
     def add_song(self, audio: Path, name: str, title: str = "", artist: str = "", cover: Path | None = None) -> dict:
@@ -413,13 +487,20 @@ class Engine:
         song = self.store.insert(
             "songs", id=new_id(), title=title.strip() or (guess_title if dash else stem).strip(),
             artist=artist.strip() or (guess_artist.strip() if dash else self.settings().get("artist") or ""),
-            link="", hashtags=[], status="analysing", audio=str(kept), analysis=None, confirmed=False,
-            created=iso(self.now()),
+            link="", hashtags=self._last_hashtags(), caption="", status="analysing", audio=str(kept), analysis=None,
+            confirmed=False, created=iso(self.now()),
         )
         if picture:
             self._keep_cover(song["id"], picture)
         self._wake["listen"].set()
         return self.song_view(self._song(song["id"]))
+
+    def _last_hashtags(self) -> list[str]:
+        """Those of the song that was changed last: most people use the same ones every time."""
+        last = self.store.setting("_hashtags")
+        if last is None:  # nothing was changed since 1.0
+            last = next((s["hashtags"] for s in self.store.rows("songs", order="rowid DESC") if s["hashtags"]), [])
+        return last
 
     def _song(self, song_id: str) -> dict:
         song = self.store.get("songs", song_id)
@@ -452,6 +533,7 @@ class Engine:
     def set_cover(self, song_id: str, picture: Path) -> dict:
         self._song(song_id)
         self._keep_cover(song_id, self._read_cover(picture))
+        self._wake["make"].set()  # videos may have it as their cover
         return self.song_view(self._song(song_id))
 
     def change_song(self, song_id: str, changes: dict) -> dict:
@@ -471,9 +553,12 @@ class Engine:
             tags = re.split(r"[\s,]+", tags) if isinstance(tags, str) else tags if isinstance(tags, list) else []
             tags = [re.sub(r"[\s#]+", "", str(t)) for t in tags]
             new["hashtags"] = list(dict.fromkeys(t for t in tags if t))[:30]
+        if "caption" in changes:
+            new["caption"] = part("words").template(_text(changes["caption"], WORD_LIMITS["instagram"]), {**song, **new})
         if new:
             self.store.update("songs", song_id, **new)
             song.update(new)
+            self.store.set_setting("_hashtags", song["hashtags"] or [])
             for video in self.store.rows("videos", "song_id = ? AND deleted = 0 AND plan IS NOT NULL", (song_id,)):
                 self._reword(video, song)
         return self.song_view(song)
@@ -526,7 +611,7 @@ class Engine:
     def _listen(self) -> bool:
         waiting = self.store.rows("songs", "status = 'analysing' AND deleted = 0", order="created, rowid")
         if not waiting:
-            return False
+            return self._hear_the_next_again()
         song = waiting[0]
 
         def progress(*news):
@@ -546,6 +631,31 @@ class Engine:
         finally:
             self._progress.pop(song["id"], None)
         return True
+
+    def _hear_the_next_again(self) -> bool:
+        for song in self.store.rows("songs", "status = 'ready' AND deleted = 0", order="created DESC, rowid DESC"):
+            if not song["analysis"].get("pulse") and song["id"] not in self._heard_again:
+                self._with_pulse(song)
+                return True
+        return False
+
+    def _with_pulse(self, song: dict) -> dict:
+        """How busy each part of the track is was not noted before 1.1. Quietly: without it the cuts still work."""
+        with self._hear_lock:
+            song = self.store.get("songs", song["id"])
+            if song["analysis"].get("pulse") or song["id"] in self._heard_again:
+                return song
+            self._heard_again.add(song["id"])
+            try:
+                heard = part("beats").listen_again(song["audio"], song["analysis"])
+            except Exception:
+                log.warning("could not listen to a song again", exc_info=True)
+                return song
+            with self._beat_lock:  # the beat may have been moved meanwhile, and that counts
+                song = self.store.get("songs", song["id"])
+                song["analysis"] = {**heard, **song["analysis"], "pulse": heard.get("pulse")}
+                self.store.update("songs", song["id"], analysis=song["analysis"])
+        return song
 
     def _playable(self, song: dict) -> str | None:
         """Chrome does not play AIFF, which is what music programs like to export. WAV has the same timing."""
@@ -614,9 +724,10 @@ class Engine:
 
     def delete_clip(self, clip_id: str) -> dict:
         clip = self.clip(clip_id)
-        for video in self.store.rows("videos", "deleted = 0 AND status IN ('queued', 'rendering') AND plan IS NOT NULL"):
-            if any(s["clip_id"] == clip_id for s in video["plan"]["segments"]):
-                raise Refused("This clip is in a video that is still being made. Try again when that is done.", 409)
+        for video in self.store.rows("videos", "deleted = 0 AND plan IS NOT NULL"):
+            for plan in (video["plan"] if video["status"] in ("queued", "rendering") else None, video["draft"]):
+                if plan and any(s["clip_id"] == clip_id for s in plan["segments"]):
+                    raise Refused("This clip is in a video that is still being made. Try again when that is done.", 409)
         bin_file(clip["path"])
         self._clips_changed([], gone=clip_id)
         return {"ok": True}
@@ -628,20 +739,22 @@ class Engine:
         if song["status"] != "ready":
             raise Refused(_not_ready(song), 409)
         count, mode = request.get("count", 1), request.get("mode", "folder")
-        if type(count) is not int or not 1 <= count <= 28:
-            raise Refused("Choose between 1 and 28 videos.")
+        if type(count) is not int or not 1 <= count <= MOST_VIDEOS:
+            raise Refused(f"Choose between 1 and {MOST_VIDEOS} videos.")
         if mode not in MODES:
             raise Refused("Choose where the clips come from: your folder, your own pick, stock clips, or a mix.")
         wanted = {
             "mode": mode, "clip_ids": [str(c) for c in request.get("clip_ids") or []],
             "stock_term": _text(request.get("stock_term"), 100),
             "hooks": [h for h in (_text(h, 200) for h in request.get("hooks") or []) if h],
+            **self._look_wanted(request),
         }
         self._check_clips(wanted)
         batch, seed, created = new_id(), random_bits.randbits(31), iso(self.now())
         videos = [new_id() for _ in range(count)]
         with self.store.tx():
             self.store.insert("batches", id=batch, song_id=song["id"], request=wanted, seed=seed, created=created)
+            self.store.set_setting("look", {k: wanted[k] for k in ("pace", "transitions")})
             before = self.store.count("videos", "song_id = ?", (song["id"],))
             for n, video in enumerate(videos, before + 1):
                 self.store.insert("videos", id=video, song_id=song["id"], batch_id=batch, n=n, status="queued",
@@ -666,7 +779,7 @@ class Engine:
         waiting = self.store.rows("videos", "status = 'queued' AND deleted = 0", order="rev > 1 DESC, created, n")
         if not waiting:
             self._message = None
-            return False
+            return self._draw_next_cover()
         first = waiting[0]
         with self.awake:
             if first["plan"] is None:
@@ -696,6 +809,7 @@ class Engine:
         song = self.store.get("songs", batch["song_id"])
         if song["deleted"] or not Path(song["audio"]).exists():
             raise Refused("The song file is gone from your Songs folder. Add the song again.")
+        song = self._with_pulse(song)
         seed, count, request = videos[0]["seed"], len(videos), batch["request"]
         rng = random.Random(seed)
         clips = self._choose_clips(request, song, count, rng)
@@ -704,16 +818,31 @@ class Engine:
         used = {v["hook"] for v in self.store.rows("videos", "song_id = ? AND hook != ''", (song["id"],))}
         kept = [v["hook"] for v in videos if v["hook"] is not None]
         hooks = kept or part("words").lines(count, sorted(dict.fromkeys(request["hooks"]), key=lambda h: h in used))
-        plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed, {"hooks": hooks})
+        plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed, {
+            "hooks": hooks, "pace": request.get("pace") or "auto",
+            "transitions": request.get("transitions") or list(TRANSITIONS), "before": self._before(song["id"], videos)})
         out = []
         for video, plan, hook in zip(videos, plans, hooks, strict=False):
             plan["hook"]["text"] = hook
-            out.append({
-                "plan": plan, "hook": hook, "error": None, "bars": plan["bars"], "kind": plan["kind"],
-                "duration": plan["frames"] / plan["fps"],
-                "captions": self._captions(song, {**video, "hook": hook}),
-            })
+            out.append({"error": None, **self._planned(plan, video, song)})
         return out
+
+    def _planned(self, plan: dict, video: dict, song: dict) -> dict:
+        """What a video's row says about its plan."""
+        hook = plan["hook"]["text"]
+        return {"plan": plan, "hook": hook, "bars": plan["bars"], "kind": plan["kind"],
+                "duration": plan["frames"] / plan["fps"], "captions": self._captions(song, {**video, "hook": hook})}
+
+    def _before(self, song_id: str, new: list[dict]) -> list[dict]:
+        """What the last videos of this song look like, newest first: the next one has to look different. The earlier
+        versions of a video that is made anew come first, and deleted videos count too, for they were seen as well."""
+        found, ids = [], {v["id"] for v in new}
+        for video in new:
+            found += video["past"] or []
+        for video in self.store.rows("videos", "song_id = ?", (song_id,), order="created DESC, n DESC"):
+            if video["id"] not in ids and len(found) < REMEMBERED:
+                found += [_short_facts(video["plan"])] if video["plan"] else (video["past"] or [])[:1]
+        return found[:REMEMBERED]
 
     def _choose_clips(self, request: dict, song: dict, count: int, rng: random.Random) -> list[dict]:
         mode, options = request["mode"], {}
@@ -755,13 +884,23 @@ class Engine:
     def _song_facts(self, song: dict) -> dict:
         """The same facts under the names the other modules may look for."""
         return {**{k: song[k] for k in ("id", "title", "artist", "link", "hashtags", "analysis")},
+                "caption": song["caption"] or self.settings()["caption"],
                 "path": song["audio"], "song_path": song["audio"], "cover": song["cover"], "cover_path": song["cover"]}
 
+    def _tags(self, song: dict, own: bool = True) -> list[str]:
+        return part("words").tags(self._song_facts(song), self.settings()["tags"] if own else [])
+
     def _captions(self, song: dict, video: dict) -> dict:
-        """The words for every platform, except where the person typed their own."""
-        facts = self._song_facts(song)
-        return {p: video["captions"][p] if p in video["edited"] and p in video["captions"]
-                else dict(part("words").caption(p, facts, video["hook"])) for p in PLATFORMS}
+        """The words for every platform, except what the person typed: "instagram" in `edited` stands for the caption
+        there, "title" and "tags" for those of YouTube."""
+        facts, same, edited, out = self._song_facts(song), self.settings()["same_caption"], video["edited"] or [], {}
+        for platform in PLATFORMS:
+            old = (video["captions"] or {}).get(platform) or {}
+            made = part("words").caption(platform, facts, video["hook"], same=same)
+            if platform == "youtube":
+                made = {**made, "tags": self._tags(song)}
+            out[platform] = {**made, **{k: v for k, v in old.items() if _typed(platform, k) in edited}}
+        return out
 
     def _reword(self, video: dict, song: dict) -> None:
         captions, posts = self._captions(song, video), self.store.rows(
@@ -782,12 +921,15 @@ class Engine:
 
         def progress(*news):
             self._progress[video_id] = _fraction(news, self._progress.get(video_id, 0.0))
+            while self._preview_first.is_set() and not (self._stop.is_set() or mine in self._abandoned):
+                time.sleep(0.03)  # nothing is lost: it goes on from this very frame
             if self._stop.is_set() or mine in self._abandoned:
                 raise Stopped
 
         try:
             made = part("render").render(video["plan"], str(draft), on_progress=progress)
             self._keep_video(video, Path(made["path"]), made)
+            self._picture_cover(video_id)
         except Stopped:
             self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="queued")
         except Exception as problem:
@@ -821,8 +963,163 @@ class Engine:
             if facts.get("thumb") and Path(facts["thumb"]) != thumb and Path(facts["thumb"]).exists():
                 shutil.move(facts["thumb"], thumb)
             self.store.update("videos", video["id"], status="ready", error=None, path=str(kept),
-                              thumb=str(thumb) if thumb.exists() else None,
+                              thumb=str(thumb) if thumb.exists() else None, pictured=None,
                               duration=facts.get("duration") or video["duration"])
+
+    # the cover: what people see on the profile
+
+    def _cover_now(self, video: dict) -> tuple[str, int | None, str]:
+        """(kind, frame, key) of the cover as it has to be. The key is part of the file's name, so a file never changes:
+        a post that was approved keeps its own. Without its artwork or picture it is the usual moment again."""
+        chosen, plan = video["cover"] or {}, video["plan"] or {}
+        if chosen.get("kind") == "art":
+            art = self.store.get("songs", video["song_id"])["cover"]
+            if art and Path(art).exists():
+                return "art", None, "art-" + hashlib.sha1(art.encode()).hexdigest()[:12]
+            if (video["pictured"] or "").startswith("art-"):  # the song was deleted, its cover here was not
+                return "art", None, video["pictured"]
+        if chosen.get("kind") == "picture" and self._cover_file(video["id"], chosen["key"]).exists():
+            return "picture", None, chosen["key"]
+        frame = min(chosen["frame"], plan.get("frames", 1) - 1) if chosen.get("kind") == "frame" else _usual_moment(plan)
+        return "frame", frame, f"frame-{video['rev']}-{frame}"
+
+    def _cover_file(self, video_id: str, key: str) -> Path:
+        return self.paths.thumbs_dir() / f"cover-{video_id}-{key}.jpg"
+
+    def _picture_cover(self, video_id: str) -> Path | None:
+        """The JPG of the cover, made now if it is not there yet, and the small one on the screen with it. None when that
+        does not work: a cover never holds anything up."""
+        with self._cover_lock:
+            video = self.store.get("videos", video_id)
+            if not video or video["deleted"] or not video["plan"]:
+                return None
+            kind, frame, key = self._cover_now(video)
+            file, thumb = self._cover_file(video_id, key), self.paths.thumbs_dir() / f"video-{video_id}.jpg"
+            if file.exists() and video["pictured"] == key:
+                return file
+            draft = self.uploads / f"{new_id()}.jpg"
+            try:
+                if not file.exists():
+                    if kind == "art":
+                        art = self.store.get("songs", video["song_id"])["cover"]
+                        part("textart").post_cover(art, str(draft))
+                    else:
+                        self._draw_frame(video, None, frame, draft, 1080)
+                    os.replace(draft, file)
+                _shrink(file, thumb, draft)
+            except Exception:
+                log.warning("could not make a cover", exc_info=True)
+                self._no_cover.add((video_id, key))
+                return None
+            finally:
+                draft.unlink(missing_ok=True)
+            # Made again meanwhile? Then everybody who asks sees that this is an old one, and it is drawn anew.
+            self.store.update("videos", video_id, pictured=key, thumb=str(thumb))
+            self._no_cover.discard((video_id, key))
+            self._drop_covers(video_id, keep=file)
+            return file
+
+    def _drop_covers(self, video_id: str, keep: Path | None) -> None:
+        """Earlier covers of this video, except those that belong to a post. keep: None when the video is deleted, for then
+        nothing of it is still to go out."""
+        used = {(p["options"].get("cover") or {}).get("path") for p in self.store.rows("posts", "video_id = ?", (video_id,))}
+        for file in self.paths.thumbs_dir().glob(f"cover-{video_id}-*.jpg"):
+            if keep is None or (file != keep and str(file) not in used):
+                file.unlink(missing_ok=True)
+
+    def _draw_next_cover(self) -> bool:
+        """For videos from before 1.1, and after a song got new artwork."""
+        for video in self.store.rows("videos", "status = 'ready' AND deleted = 0 AND plan IS NOT NULL"):
+            key = self._cover_now(video)[2]
+            if video["pictured"] != key and (video["id"], key) not in self._no_cover and _has_file(video) and not (
+                    self._on_its_way(video["id"])):
+                self._picture_cover(video["id"])
+                return True
+        return False
+
+    def _draw_frame(self, video: dict, top: Try | None, frame: int, out: Path, width: int) -> None:
+        """One picture of the video, or of the change that is open in the editor. Out of the finished file when there is
+        one: that is quick, exactly what people will see, and works without the clips."""
+        file = top.file if top and width <= 540 else video["path"] if not top and video["status"] == "ready" else None
+        if file and Path(file).exists():
+            part("ff").thumbnail(file, str(out), at=max(0.0, (frame - .25) / FPS), width=width)
+        else:
+            part("render").picture(top.plan if top else video["plan"], frame, str(out), w=width, h=width * 16 // 9)
+
+    def frame_picture(self, video_id: str, frame, width: int = 360) -> Path:
+        """One moment of what is on the screen in the editor, for choosing the cover."""
+        with self._draft_lock:
+            video, top = self._video(video_id), self._top(video_id)
+        plan = top.plan if top else self._plan_of(video)
+        if not re.fullmatch(r"[0-9]{1,6}", str(frame)):
+            raise Refused("There is no such moment in this video.", 404)
+        frame = min(int(frame), plan["frames"] - 1)
+        version = f"moment-{video_id}-{video['rev']}.{top.n if top else 0}"
+        file = self.trying / f"{version}-{frame}-{width}.jpg"
+        with self._two_looks:
+            if not file.exists():
+                draft = self.trying / f"{new_id()}.jpg"
+                try:
+                    self._draw_frame(video, top, frame, draft, width)
+                    os.replace(draft, file)
+                except Exception as problem:
+                    log.warning("could not make a picture of a video", exc_info=True)
+                    raise Refused(plain(problem, "I could not get that picture out of the video. Try another moment."),
+                                  409) from problem
+                finally:
+                    draft.unlink(missing_ok=True)
+                for old in self.trying.glob(f"moment-{video_id}-*"):
+                    if not old.name.startswith(version + "-"):
+                        old.unlink(missing_ok=True)
+        return file
+
+    def cover_picture(self, video_id: str) -> Path | None:
+        """The cover, as it will be once the changes in the editor are saved."""
+        video, top = self._video(video_id), self._top(video_id)
+        if top:
+            kind, frame, _ = self._cover_now({**video, "plan": top.plan})
+            if kind == "frame":
+                return self.frame_picture(video_id, frame, 1080)
+        return self._picture_cover(video_id)
+
+    def change_cover(self, video_id: str, wish: dict) -> dict:
+        video, top = self._video(video_id), self._top(video_id)
+        plan = top.plan if top else self._plan_of(video)
+        kind, frame = wish.get("kind"), wish.get("frame")
+        if kind == "art":
+            if not self.store.get("songs", video["song_id"])["cover"]:
+                raise Refused("This song has no cover art yet. Add it to the song first, or use a picture of your own.")
+            return self._set_cover(video_id, {"kind": "art"})
+        if kind != "frame" or type(frame) is not int or frame < 0:
+            raise Refused("Choose a moment of the video, the artwork or a picture of your own.")
+        return self._set_cover(video_id, {"kind": "frame", "frame": min(frame, plan["frames"] - 1)})
+
+    def own_cover(self, video_id: str, picture: Path) -> dict:
+        self._not_waiting(self._video(video_id), "change")
+        ready = self.uploads / f"{new_id()}.jpg"
+        try:
+            try:
+                part("textart").post_cover(str(picture), str(ready))
+            except Exception as problem:
+                log.warning("could not read a picture", exc_info=True)
+                raise Refused("I could not read that picture. Use a JPG or PNG.") from problem
+            return self._set_cover(video_id, {"kind": "picture"}, ready)
+        finally:
+            ready.unlink(missing_ok=True)
+
+    def _set_cover(self, video_id: str, cover: dict | None, picture: Path | None = None) -> dict:
+        with self._cover_lock, self.store.tx():
+            video = self._video(video_id)
+            self._not_waiting(video, "change")
+            self._plan_of(video)
+            if picture:
+                cover = {"kind": "picture", "key": f"own-{new_id()}"}
+                shutil.copyfile(picture, self._cover_file(video_id, cover["key"]))
+            self.store.update("videos", video_id, cover=cover)
+        if not self._picture_cover(video_id):
+            self._video(video_id)
+            raise Refused("I could not make a cover out of that. Try another moment, or a picture of your own.", 409)
+        return self.video_view(self._video(video_id))
 
     # changing and deleting videos
 
@@ -837,75 +1134,138 @@ class Engine:
             raise Refused("That video is not here any more.", 404)
         return video
 
+    def _plan_of(self, video: dict) -> dict:
+        if video["plan"] is None:
+            raise Refused("This video is not planned yet. Try again in a moment.", 409)
+        return video["plan"]
+
+    def _song_of(self, video: dict) -> dict:
+        song = self.store.get("songs", video["song_id"])
+        if song["deleted"] or not Path(song["audio"]).exists():
+            raise Refused("The song was deleted, so this video cannot be made again.", 409)
+        return song
+
     def _live_posts(self, video_id: str) -> list[dict]:
         return self.store.rows("posts", "video_id = ? AND status NOT IN ('cancelled', 'failed')", (video_id,))
 
-    def _must_be_free(self, video: dict, verb: str) -> None:
-        """The video a person approved is the video that goes out, so it cannot change after that."""
-        live = self._live_posts(video["id"])
-        waiting = [NAMES[p["platform"]] for p in live if p["status"] != "posted"]
+    def _on_its_way(self, video_id: str) -> list[str]:
+        return [NAMES[p["platform"]] for p in self._live_posts(video_id) if p["status"] != "posted"]
+
+    def _not_waiting(self, video: dict, verb: str) -> None:
+        waiting = self._on_its_way(video["id"])
         if waiting:
             raise Refused(f"This video is on its way to {join(waiting)}. Cancel that post first, then {verb} it.", 409)
+
+    def _must_be_free(self, video: dict, verb: str) -> None:
+        """The video a person approved is the video that goes out, so it cannot change after that."""
+        self._not_waiting(video, verb)
+        live = self._live_posts(video["id"])
         if live and verb != "delete":
             raise Refused(f"This video is already on {join(NAMES[p['platform']] for p in live)}. "
                           "Make a new video instead.", 409)
 
     def change_video(self, video_id: str, changes: dict) -> dict:
-        with self.store.tx():
-            video = self._video(video_id)
-            song = self.store.get("songs", video["song_id"])
-            if "captions" in changes:
-                self._change_captions(video, _dict(changes["captions"]))
-            if "hook" in changes:
-                hook = _text(changes["hook"], 200)  # empty = no words on the video
-                if hook != video["hook"]:
-                    self._must_be_free(video, "change")
-                    if video["plan"] is None:
-                        raise Refused("This video is not planned yet. Try again in a moment.", 409)
-                    if not Path(song["audio"]).exists():
-                        raise Refused("The song was deleted, so this video cannot be made again.", 409)
-                    video["hook"], video["plan"]["hook"]["text"] = hook, hook
-                    video["plan"]["cover_path"] = song["cover"]  # the one from back then may have been replaced
-                    self._again(video, plan=video["plan"], hook=hook, captions=self._captions(song, video))
+        with self._draft_lock:
+            again = False
+            with self.store.tx():
+                video = self._video(video_id)
+                song = self.store.get("songs", video["song_id"])
+                self._change_captions(video, song, changes)
+                if "hook" in changes:
+                    # On top of what is open in the editor, or that would be lost.
+                    top, hook = self._top(video_id), _text(changes["hook"], 200)  # empty = no words on the video
+                    plan = top.plan if top else video["plan"]
+                    if hook != (plan["hook"]["text"] if plan else video["hook"]):
+                        self._must_be_free(video, "change")
+                        self._plan_of(video)
+                        song = self._song_of(video)
+                        # The artwork from back then may have been replaced.
+                        plan = {**plan, "hook": {**plan["hook"], "text": hook}, "cover_path": song["cover"]}
+                        self._again(video, **self._planned(plan, video, song))
+                        again = True
+            if again:
+                self._forget(video_id)
         self._wake["make"].set()
         return self.video_view(self._video(video_id))
 
-    def _change_captions(self, video: dict, changes: dict) -> None:
-        captions, edited = dict(video["captions"]), set(video["edited"])
+    def _change_captions(self, video: dict, song: dict, changes: dict) -> None:
+        """same: "all" is the one text for every place that is not approved yet. keep: for the next videos too."""
+        words, given = part("words"), dict(_dict(changes.get("captions")))
+        captions, edited = dict(video["captions"] or {}), set(video["edited"] or [])
         live = {p["platform"] for p in self._live_posts(video["id"])}
-        for platform, words in changes.items():
-            if platform not in PLATFORMS:
-                raise Refused("I do not know that platform.")
-            old = captions.get(platform) or {"title": "", "caption": ""}
-            new = {k: _text(_dict(words).get(k, old.get(k)), 10_000) for k in ("title", "caption")}
-            if new == {k: old.get(k) or "" for k in new}:
+        everywhere = _dict(given.pop("all", None)).get("caption")
+        if set(given) - set(PLATFORMS):
+            raise Refused("I do not know that platform.")
+        given = {p: dict(_dict(given[p])) for p in PLATFORMS if p in given}
+        if isinstance(everywhere, str):
+            for platform in [p for p in PLATFORMS if p not in live] or PLATFORMS:
+                given[platform] = {**given.get(platform, {}), "caption": everywhere}
+        for platform, new in given.items():
+            old = {"title": "", "caption": "", **captions.get(platform, {})}
+            now = {**old, **{k: _text(new.get(k, old[k]), 10_000) for k in ("title", "caption")}}
+            if platform == "youtube" and "tags" in new:
+                now["tags"] = new["tags"] = words.clean_tags(new["tags"])
+            changed = {k for k in now if now[k] != old.get(k)}
+            if not changed:
                 continue
             name = NAMES[platform]
             if platform in live:
                 raise Refused(f"This one is already approved for {name}. Cancel that post first, then change the words.",
                               409)
-            if platform == "youtube" and not 0 < len(new["title"]) <= YOUTUBE_TITLE:
-                raise Refused(f"A YouTube title needs 1 to {YOUTUBE_TITLE} characters. This one has {len(new['title'])}.")
+            if platform == "youtube" and not 0 < len(now["title"]) <= YOUTUBE_TITLE:
+                raise Refused(f"A YouTube title needs 1 to {YOUTUBE_TITLE} characters. This one has {len(now['title'])}.")
+            if "tags" in changed:
+                self._check_tags(now["tags"])
             # Counted the way the platforms count: an emoji is two.
-            size = len(new["caption"].encode("utf-16-le")) // 2
+            size = len(now["caption"].encode("utf-16-le")) // 2
             if size > WORD_LIMITS[platform]:
                 raise Refused(f"{name} takes up to {WORD_LIMITS[platform]} characters. This one has {size}.")
-            captions[platform] = new
-            edited.add(platform)
+            captions[platform] = now
+            edited |= {_typed(platform, k) for k in changed}
         video["captions"], video["edited"] = captions, sorted(edited)
         self.store.update("videos", video["id"], captions=captions, edited=video["edited"])
+        if isinstance(changes.get("same"), bool) and changes["same"] is not self.settings()["same_caption"]:
+            self.store.set_setting("same_caption", changes["same"])
+            if video["plan"]:
+                self._reword(video, song)  # what nobody typed: with or without the link on Facebook
+        if changes.get("keep") is True:
+            text = everywhere if isinstance(everywhere, str) else next(
+                (new["caption"] for new in given.values() if isinstance(new.get("caption"), str)), None)
+            if text is not None:
+                text, facts = _text(text, 10_000), self._song_facts(song)
+                plain_one = words.caption("tiktok", {**facts, "caption": ""})["caption"]
+                song["caption"] = "" if text == plain_one else words.template(text, facts)
+                self.store.update("songs", song["id"], caption=song["caption"])
+                self.store.set_setting("caption", song["caption"])
+            if "tags" in given.get("youtube", {}):
+                automatic = {t.lower() for t in self._tags(song, own=False)}
+                self.store.set_setting("tags", [t for t in given["youtube"]["tags"] if t.lower() not in automatic])
+
+    @staticmethod
+    def _check_tags(tags: list[str]) -> None:
+        words = part("words")
+        long = next((t for t in tags if words.too_long(t)), None)
+        if long:
+            raise Refused(f"YouTube takes tags of up to {words.TAG} characters. Make this one shorter: {long[:40]}...")
+        size = words.tags_size(tags)
+        if size > words.TAGS:
+            raise Refused(f"YouTube takes up to {words.TAGS} characters of tags, and these have {size}. Take some away.")
 
     def _again(self, video: dict, **new) -> None:
+        """What was tried out in the editor is saved now, or it does not fit any more. Call _forget once this is written."""
         if video["status"] == "rendering":
             self._abandoned.add((video["id"], video["rev"]))
-        self.store.update("videos", video["id"], status="queued", error=None, rev=video["rev"] + 1, **new)
+        self.store.update("videos", video["id"], status="queued", error=None, rev=video["rev"] + 1, draft=None, **new)
 
     def remix(self, video_id: str) -> dict:
-        with self.store.tx():
-            video = self._video(video_id)
-            self._must_be_free(video, "remix")
-            self._song(video["song_id"])
-            self._again(video, plan=None, seed=random_bits.randbits(31))
+        with self._draft_lock:
+            with self.store.tx():
+                video = self._video(video_id)
+                self._must_be_free(video, "remix")
+                self._song(video["song_id"])
+                cover = video["cover"] if (video["cover"] or {}).get("kind") != "frame" else None  # that moment is gone
+                self._again(video, plan=None, seed=random_bits.randbits(31), cover=cover, past=_with_past(video))
+            self._forget(video_id)
         self._wake["make"].set()
         return self.video_view(self._video(video_id))
 
@@ -919,14 +1279,301 @@ class Engine:
             if post["status"] != "posted" and self.cancel_post(post["id"])["status"] in ("sending", "approved"):
                 raise Refused(f"This video is being sent to {name} right now. I am stopping that. Delete it again in a "
                               "moment.", 409)
-        with self.store.tx():
-            video = self._video(video_id)
-            self._must_be_free(video, "delete")
-            self.store.update("videos", video_id, deleted=True, plan=None)
-            if video["status"] == "rendering":
-                self._abandoned.add((video_id, video["rev"]))
+        with self._draft_lock:
+            with self.store.tx():
+                video = self._video(video_id)
+                self._must_be_free(video, "delete")
+                self.store.update("videos", video_id, deleted=True, plan=None, draft=None, past=_with_past(video))
+                if video["status"] == "rendering":
+                    self._abandoned.add((video_id, video["rev"]))
+            self._forget(video_id)
         self._throw_away(video["path"])
+        with self._cover_lock:
+            self._drop_covers(video_id, keep=None)
         return {"ok": True}
+
+    # ------------------------------------------------------------ the editor: nothing changes until Save
+
+    def _top(self, video_id: str) -> Try | None:
+        """What is on the screen in the editor, when it is not the video as it was saved."""
+        newest = self._drafts.get(video_id, [])[-1:]  # in one go: this is also asked without the lock
+        return newest[0] if newest else None
+
+    def _forget(self, video_id: str) -> None:
+        for tried in self._drafts.pop(video_id, []):  # a preview being made notices by itself
+            if tried.file:
+                tried.file.unlink(missing_ok=True)
+
+    def see_edit(self, video_id: str) -> dict:
+        with self._draft_lock:  # not the old plan and the new state, or the other way round
+            video, top = self._video(video_id), self._top(video_id)
+        song = self.store.get("songs", video["song_id"])
+        view = part("planner").describe(top.plan if top else self._plan_of(video), song["analysis"])
+        if not top and video["status"] == "ready" and self._opened != (video_id, video["rev"]):
+            self._opened, self._to_warm = (video_id, video["rev"]), video["plan"]
+            self._wake["try"].set()
+        seconds = {c["id"]: c["duration"] for c in self._clips}
+        for shot in view["segments"]:
+            shot["clip_seconds"] = seconds.get(shot["clip_id"], shot.get("clip_seconds"))
+        return {**view, "has_art": bool(song["cover"]), "n": top.n if top else 0, "changed": bool(top), "can_undo": bool(top),
+                "state": top.state if top else "same", "progress": round(top.progress, 3) if top else 1.0,
+                "error": top.error if top else None}
+
+    def edit_video(self, video_id: str, change: dict) -> dict:
+        """One change, or {"undo": true}. "n" may come with it: the number of what the person was looking at, so that a
+        change meant for another version (a second window) does not hit the wrong picture."""
+        song = self._with_pulse(self.store.get("songs", self._video(video_id)["song_id"]))
+        with self._draft_lock:
+            video, top = self._video(video_id), self._top(video_id)
+            self._must_be_free(video, "change")
+            plan = top.plan if top else self._plan_of(video)
+            if change.get("n") not in (None, top.n if top else 0):
+                raise Refused("This video was just changed in another window. Look again, then try once more.", 409)
+            if change.get("undo") is True:
+                if not top:
+                    raise Refused("There is nothing to take back.", 409)
+                self._undo_edit(video_id)
+            else:
+                song = {**self._song_of(video), "analysis": song["analysis"]}
+                new = Try(next(self._numbers), self._replan(video, song, plan, change))
+                tries = self._drafts.setdefault(video_id, [])
+                tries.append(new)
+                del tries[:-UNDO]
+            top = self._top(video_id)
+            self.store.update("videos", video_id, draft=top and top.plan)  # so that closing the program loses nothing
+            if top and top.state == "making":
+                self._preview_first.set()
+        self._wake["try"].set()
+        return self.see_edit(video_id)
+
+    def _undo_edit(self, video_id: str) -> None:
+        tries = self._drafts[video_id]
+        gone = tries.pop()
+        if gone.file:
+            gone.file.unlink(missing_ok=True)
+        if not tries:
+            del self._drafts[video_id]
+
+    def _replan(self, video: dict, song: dict, plan: dict, change: dict) -> dict:
+        known = ("start_bar", "bars", "pace", "transitions", "flow", "section", "level", "segment", "clip_id", "clip",
+                 "src_start", "into", "clips", "hook", "cover", "grade")
+        change = {k: change[k] for k in known if k in change}
+        if not change:
+            raise Refused("There is nothing to change there.")
+        if "hook" in change:
+            hook = {k: v for k, v in _dict(change["hook"]).items() if k in ("text", "style", "pos") and isinstance(v, str)}
+            change["hook"] = {**hook, **({"text": _text(hook["text"], 200)} if "text" in hook else {})}
+        try:
+            return part("planner").replan({**plan, "cover_path": song["cover"]}, self._song_facts(song), song["analysis"],
+                                          self._clips_for(video, plan, song, change), change, random_bits.randbits(31))
+        except Refused:
+            raise
+        except Exception as problem:
+            log.warning("could not change a plan", exc_info=True)
+            raise Refused(plain(problem, "That did not work. Try something else, or press Undo.")) from problem
+
+    def _clips_for(self, video: dict, plan: dict, song: dict, change: dict) -> list[dict]:
+        """The clips this video was made from, those it shows now, and one that was picked by hand."""
+        asked = self.clip(change["clip_id"]) if isinstance(change.get("clip_id"), str) else None
+        request = self.store.get("batches", video["batch_id"])["request"]
+        try:
+            found = part("clips").choose(request["mode"], request["clip_ids"], song["analysis"],
+                                         {"stock_term": request["stock_term"]})
+        except Exception:  # those are all gone from the folder
+            log.info("choosing clips again", exc_info=True)
+            found = []
+        shown = {s["clip_id"] for s in plan["segments"]} | ({asked["id"]} if asked else set())
+        found = _with_new(found, [c for c in self.clips(wait=False) if c["id"] in shown])
+        return found or self.clips()
+
+    def _try_out(self) -> bool:
+        """The quick version of the newest change. The person is waiting for it, so the batch stands still meanwhile."""
+        with self._draft_lock:
+            waiting = [(tries[-1].n, video) for video, tries in self._drafts.items() if tries[-1].state == "making"]
+            if waiting:
+                video_id = max(waiting)[1]
+                top = self._drafts[video_id][-1]
+            else:
+                self._preview_first.clear()
+        if not waiting:
+            return self._warm_up()
+        file = self.trying / f"{video_id}-{top.n}.mp4"
+
+        def progress(*news):
+            top.progress = _fraction(news, top.progress)
+            if self._stop.is_set() or self._top(video_id) is not top:
+                raise Stopped
+
+        made, why = {}, None
+        try:
+            with self.awake:
+                made = part("render").render(top.plan, str(file), on_progress=progress, preview=True)
+        except Stopped:
+            pass
+        except Exception as problem:
+            log.exception("could not make a preview")
+            why = plain(problem, "This change did not work.")
+        if made.get("thumb"):
+            Path(made["thumb"]).unlink(missing_ok=True)
+        with self._draft_lock:
+            tries = self._drafts.get(video_id) or [None]
+            if why:
+                top.state, top.error = "failed", why
+            elif made and any(tried is top for tried in tries):
+                top.state, top.progress, top.file = "ready", 1.0, file
+                for old in [t for t in tries if t.file][:-READY_TO_SHOW]:  # made again when Undo gets there
+                    old.file.unlink(missing_ok=True)
+                    old.file, old.state, old.progress = None, "making", 0.0
+            else:
+                file.unlink(missing_ok=True)
+                top.progress = 0.0
+        return True
+
+    def _warm_up(self) -> bool:
+        """Reads the clips of the video that was just opened, so that the first change shows up as quickly as the next."""
+        plan, self._to_warm = self._to_warm, None
+        if not plan:
+            return False
+
+        def progress(*_):
+            if self._stop.is_set() or self._preview_first.is_set() or self._to_warm:
+                raise Stopped  # what was read until now is kept
+
+        try:
+            part("render").warm(plan, on_progress=progress)
+        except Stopped:
+            pass
+        except Exception:  # the change itself will say what is wrong, if it matters
+            log.info("could not read the clips early", exc_info=True)
+        return True
+
+    def edit_file(self, video_id: str, n: str | None) -> Path | str | None:
+        """The preview with that number, or the newest one. 0 is the video as it was saved."""
+        video, tries = self._video(video_id), self._drafts.get(video_id) or []
+        if n == "0" or not tries:
+            return video["path"] if n in (None, "", "0") else None
+        return next((t.file for t in reversed(tries) if n in (None, "", str(t.n))), None)
+
+    def save_edit(self, video_id: str) -> dict:
+        with self._draft_lock:
+            top = self._top(video_id)
+            if top:
+                if top.state == "failed":
+                    raise Refused(f"{top.error} Press Undo to take back the last change.", 409)
+                with self.store.tx():
+                    video = self._video(video_id)
+                    self._must_be_free(video, "change")
+                    self._again(video, **self._planned(top.plan, video, self._song_of(video)))
+                self._forget(video_id)
+        self._wake["make"].set()
+        return self.video_view(self._video(video_id))
+
+    def forget_edit(self, video_id: str) -> dict:
+        with self._draft_lock:
+            self._video(video_id)
+            self.store.update("videos", video_id, draft=None)
+            self._forget(video_id)
+        return {"ok": True}
+
+    def share(self, video_id: str, wish: dict) -> dict:
+        """The other videos get what this one has. What is open in the editor counts, here and there: it is what the
+        person sees. Videos that are approved stay as they are. changed: how many are different now, making: how many of
+        those are made again, left: how many could not get it."""
+        what, others = set(_list(wish.get("what"))), [v for v in dict.fromkeys(_list(wish.get("video_ids"))) if v != video_id]
+        if not what or what - {"caption", "words", "look", "cover"}:
+            raise Refused("Choose what the other videos should get.")
+        free, changed, making = [], set(), 0
+        with self._draft_lock:
+            source, top = self._video(video_id), self._top(video_id)
+            source["plan"] = top.plan if top else self._plan_of(source)
+            videos = [v for v in (self.store.get("videos", other) for other in others) if v and not v["deleted"]]
+            for video in videos:
+                if video["status"] != "failed":
+                    self._plan_of(video)  # say so before anything is changed
+            for video in videos:
+                top, new = self._top(video["id"]), None
+                plan = top.plan if top else video["plan"]
+                try:
+                    if plan and not self._live_posts(video["id"]):
+                        new = self._shared_plan(source, video, plan, what)
+                    else:
+                        plan = None
+                except Refused:  # its song was deleted, for example
+                    plan = None
+                if not plan:
+                    continue
+                free.append(video["id"])
+                with self.store.tx():
+                    before = video["captions"]
+                    if "caption" in what:
+                        self._share_caption(source, video, (new or plan)["hook"]["text"])
+                    if new:
+                        self._again(video, **self._planned(new, video, self.store.get("songs", video["song_id"])))
+                    elif "caption" in what:
+                        self._reword(video, self.store.get("songs", video["song_id"]))
+                    if new or self._video(video["id"])["captions"] != before:
+                        changed.add(video["id"])
+                if new:
+                    self._forget(video["id"])
+                    making += 1
+        if "cover" in what:
+            changed |= {other for other in free if self._share_cover(source, other)}
+        self._wake["make"].set()
+        return {"changed": len(changed), "making": making, "left": len(videos) - len(free)}
+
+    def _shared_plan(self, source: dict, video: dict, plan: dict, what: set[str]) -> dict | None:
+        """None when this video does not have to be made again."""
+        song, model, change = self.store.get("songs", video["song_id"]), source["plan"], {}
+        if "words" in what:
+            hook = {k: model["hook"].get(k) for k in ("text", "style", "pos")}
+            if hook != {k: plan["hook"].get(k) for k in hook}:
+                change["hook"] = hook
+        if "look" in what:
+            if model.get("grade") != plan.get("grade"):
+                change["grade"] = model.get("grade")
+            if song["cover"] and model["cover"]["layout"] != plan["cover"]["layout"]:
+                change["cover"] = model["cover"]["layout"]
+            for k in ("pace", "transitions"):
+                if model.get(k) and model[k] != plan.get(k):
+                    change[k] = model[k]
+        return self._replan(video, self._with_pulse(self._song_of(video)), plan, change) if change else None
+
+    def _share_caption(self, source: dict, video: dict, hook: str) -> None:
+        """What was typed goes along, with the name of the other song and the other line in the right places. What was
+        automatic there becomes automatic here too."""
+        words, captions, edited = part("words"), dict(video["captions"] or {}), set()
+        here, there = (self._song_facts(self.store.get("songs", v["song_id"])) for v in (source, video))
+        for platform in PLATFORMS:
+            typed, new = (source["captions"] or {}).get(platform) or {}, dict(captions.get(platform) or {})
+            if platform in (source["edited"] or []):
+                new["caption"] = typed["caption"]
+                if source["song_id"] != video["song_id"]:
+                    new["caption"] = words.fill(words.template(typed["caption"], here), there)
+                edited.add(platform)
+            captions[platform] = new
+        if "title" in (source["edited"] or []):
+            pattern = words.template(source["captions"]["youtube"]["title"], here, source["plan"]["hook"]["text"])
+            captions["youtube"]["title"] = words.youtube_title(words.fill(pattern, there, hook))
+            edited.add("title")
+        if "tags" in (source["edited"] or []):
+            captions["youtube"]["tags"] = source["captions"]["youtube"]["tags"]
+            edited.add("tags")
+        video["captions"], video["edited"] = captions, sorted(edited)
+        self.store.update("videos", video["id"], captions=captions, edited=video["edited"])
+
+    def _share_cover(self, source: dict, other: str) -> bool:
+        """The kind of cover. Each video keeps a moment of its own, for the same one says nothing about another video."""
+        kind, _, key = self._cover_now(source)
+        try:
+            video, new = self._video(other), {"kind": "art"} if kind == "art" else None
+            was = self._cover_now(video)
+            if kind == "frame" == was[0] or kind != "picture" and self._cover_now({**video, "cover": new}) == was:
+                return False
+            self._set_cover(other, new, self._cover_file(source["id"], key) if kind == "picture" else None)
+            return True
+        except (Refused, OSError):
+            log.warning("could not pass a cover on", exc_info=True)  # deleted or approved a blink ago
+            return False
 
     # ------------------------------------------------------------ approving
 
@@ -942,6 +1589,7 @@ class Engine:
         videos = [self._ready_video(v) for v in dict.fromkeys(_list(request.get("video_ids")))]
         if not videos:
             raise Refused("Tick at least one video.")
+        self._all_saved(videos)
         options = {"tiktok": self._tiktok_choices(request.get("tiktok"))} if "tiktok" in platforms else {}
         when = request.get("when")
         for platform in platforms:
@@ -954,27 +1602,68 @@ class Engine:
             slots = [(i, p, None) for i in range(len(videos)) for p in platforms]
         else:
             raise Refused("Choose Post now or Schedule.")
+        for video in videos:
+            self._picture_cover(video["id"])  # nearly always there already
         routes, now, made = self.settings()["routes"], self.now(), []
-        with self.store.tx():
+        with self._draft_lock, self.store.tx():
             # Checked again in here, so two clicks at the same moment cannot both get through.
             self._not_twice(videos, platforms)
+            videos = [self._ready_video(v["id"]) for v in videos]
+            self._all_saved(videos)
+            covers = [self._approved_cover(v) for v in videos]
             for platform in platforms:
                 self._not_too_many(platform, [t for _, p, t in slots if p == platform], now)
             first = self.store.count("posts")
             for seq, (i, platform, at) in enumerate(slots, first):
-                video, post = self._ready_video(videos[i]["id"]), new_id()
+                video, post = videos[i], new_id()
                 words = video["captions"].get(platform) or {}
+                extra = {**options.get(platform, {}), **covers[i],
+                         **({"tags": words["tags"]} if platform == "youtube" and words.get("tags") else {})}
                 made.append(post)
                 self.store.insert(
                     "posts", id=post, video_id=video["id"], platform=platform, route=routes[platform],
                     status="approved", at=iso(at) if at else None, title=words.get("title") or "",
                     caption=words.get("caption") or "", idem_key=f"{post}-1",
                     options={"duration": video["duration"], "rev": video["rev"],
-                             "account": self._connections[platform].get("account"), **options.get(platform, {})},
+                             "account": self._connections[platform].get("account"), **extra},
                     resume={}, extra={}, tries=0, cancel=False, seq=seq, created=iso(now))
                 self.store.event("approved", post, f"{NAMES[platform]}, {iso(at) if at else 'now'}")
+            self._remember_post(request, platforms, options)
         self._wake["send"].set()
         return {"posts": [self.post_view(self._post(p)) for p in made]}
+
+    def _remember_post(self, request: dict, platforms: list[str], options: dict) -> None:
+        """The next time starts with the same answers. What did not come up this time stays as it was before."""
+        last = {**(self.store.setting("last_post") or {}), "platforms": platforms, "when": request["when"]}
+        if request["when"] == "schedule":
+            cadence = {p: _dict(request.get("cadence")).get(p) or "daily" for p in platforms}
+            last |= {"time": clock_time.fromisoformat(request["time"]).strftime("%H:%M"), "vary": request.get("vary") is True,
+                     "cadence": {**last.get("cadence", {}), **cadence}}
+        if "tiktok" in options:
+            kept = ("privacy", "allow_comment", "allow_duet", "allow_stitch", "commercial")
+            known = self._connections["tiktok"]
+            last["tiktok"] = {"account": known.get("account") or known.get("name"),
+                              **{k: options["tiktok"][k] for k in kept}}
+        self.store.set_setting("last_post", last)
+
+    @staticmethod
+    def _all_saved(videos: list[dict]) -> None:
+        """What is open in the editor is not what would go out, so that has to be settled first."""
+        for video in videos:
+            if video["draft"]:
+                raise Refused(f"{_named(video)} {NOT_SAVED}", 409)
+
+    def _approved_cover(self, video: dict) -> dict:
+        """The cover goes along like the words: a later one does not change it. Without one the platform takes its own."""
+        kind, frame, key = self._cover_now(video)
+        file = self._cover_file(video["id"], key)
+        if video["pictured"] != key or not file.exists():
+            if (video["id"], key) in self._no_cover or not video["plan"]:
+                return {}
+            raise Refused(f"The cover of {_named(video)} was changed just now. Press the button again.", 409)
+        # The middle of the frame: at its edge a player may show the one before it, which can be another picture.
+        moment = {"ms": int((frame + .5) * 1000 / FPS)} if kind == "frame" else {}
+        return {"cover": {"kind": kind, "path": str(file), **moment}}
 
     def _ready_video(self, video_id, no_file: str = "Press New clips on it, or untick it.") -> dict:
         video = self._video(str(video_id))
@@ -1009,6 +1698,14 @@ class Engine:
             raise Refused("Choose every day, every 2nd day or every 3rd day.")
         if start.year > self.now().year + 2:
             raise Refused("That start date is too far away. Pick an earlier one.")
+        if "facebook" in platforms and count > 1:
+            furthest = self.now() + FACEBOOK_FURTHEST
+            late = [i for i in range(0, count, CADENCE[cadence["facebook"]])
+                    if datetime.combine(start + i * DAY, at, tzinfo=self.tz) > furthest]
+            if late and late[0]:
+                these, them = ("video is", "it") if late[0] == count - 1 else (f"{count - late[0]} videos are", "them")
+                raise Refused(f"Facebook only takes posts up to 29 days ahead, and the last {these} later than that. "
+                              f"Untick {them}, start on an earlier day, or leave Facebook out.")
         return plan_times(count, platforms, cadence, start, at, request.get("vary") is True, self.tz, self.now(), self.rng)
 
     def _not_twice(self, videos: list[dict], platforms: list[str]) -> None:
@@ -1271,7 +1968,7 @@ class Engine:
         post = self._post(post_id)
         if post["status"] == "failed" and _may_be_out(post["resume"]):
             self.check_connections((post["platform"],))  # signed out, nobody could see what became of the last try
-        with self._post_lock:
+        with self._post_lock, self._draft_lock:
             post = self._post(post_id)
             if post["status"] == "approved":  # waiting for its next try: do that now
                 self.store.swap("posts", post_id, {"status": "approved"}, next_try=None)
@@ -1281,15 +1978,23 @@ class Engine:
                 raise Refused("This post does not need another try.", 409)
             else:
                 video = self._ready_video(post["video_id"], PUT_BACK)
-                words = video["captions"].get(post["platform"]) or {}
-                if post["options"].get("rev", video["rev"]) != video["rev"] or (post["title"], post["caption"]) != (
-                        words.get("title") or "", words.get("caption") or ""):
+                self._all_saved([video])
+                if self._changed_since(post, video):
                     raise Refused("The video or its words changed after you approved it. Press Leave it, then watch it "
                                   "and approve it again.", 409)
                 self._must_be_connected(post["platform"], "Open Connections to fix that first.")
                 self._send_again(post)
         self._wake["send"].set()
         return self.post_view(self._post(post_id))
+
+    def _changed_since(self, post: dict, video: dict) -> bool:
+        words, options = video["captions"].get(post["platform"]) or {}, post["options"]
+        cover = self._cover_file(video["id"], self._cover_now(video)[2])
+        return (options.get("rev", video["rev"]) != video["rev"]
+                or (post["title"], post["caption"]) != (words.get("title") or "", words.get("caption") or "")
+                # Not there in posts from before 1.1, and none to compare then.
+                or options.get("tags", words.get("tags")) != words.get("tags")
+                or "cover" in options and options["cover"]["path"] != str(cover))
 
     def resolve_post(self, post_id: str, answer: dict) -> dict:
         with self._post_lock:
@@ -1438,7 +2143,8 @@ class Engine:
         soon = self.now() + 2 * MINUTE
         posts = [p for p in self.store.rows("posts", "status IN ('processing', 'scheduled')", order="at, seq")
                  if p["remote_id"] and (everything or p["status"] == "processing" or not p["at"]
-                                        or parse_iso(p["at"]) <= soon or p["id"] in self._unclear)
+                                        or parse_iso(p["at"]) <= soon or p["id"] in self._unclear
+                                        or (p["extra"] or {}).get("cover_waits"))  # it goes there while we look
                  and (not signing_in or (p["platform"], p["route"]) == (signing_in, "zernio"))]
         for i, post in enumerate(posts):
             if i >= 20 and self._stop.wait(1.1):  # Zernio takes 60 questions a minute
@@ -1798,8 +2504,12 @@ class Engine:
     def song_view(self, song: dict) -> dict:
         kept = ("id", "title", "artist", "link", "hashtags", "status", "error", "confirmed", "created")
         # The screen asks for this every second or two, so the finder's own notes (thousands of numbers) stay here.
-        heard = song.get("analysis") and {k: v for k, v in song["analysis"].items() if k not in ("level", "heard_drops")}
-        view = {**{k: song.get(k) for k in kept}, "has_cover": bool(song.get("cover")), "analysis": heard}
+        heard = song.get("analysis") and {k: v for k, v in song["analysis"].items()
+                                          if k not in ("level", "heard_drops", "pulse")}
+        if heard:
+            heard["busy"] = part("beats").busy(song["analysis"])
+        view = {**{k: song.get(k) for k in kept}, "caption": song.get("caption") or "", "has_cover": bool(song.get("cover")),
+                "analysis": heard}
         if song["status"] == "analysing":
             view["progress"] = round(self._progress.get(song["id"], 0.0), 3)
         return view
@@ -1812,7 +2522,11 @@ class Engine:
         kept = ("id", "song_id", "batch_id", "status", "error", "hook", "captions", "duration", "bars", "kind", "rev",
                 "created")
         done = 1.0 if video["status"] == "ready" else 0.0
-        return {**{k: video.get(k) for k in kept}, "progress": round(self._progress.get(video["id"], done), 3)}
+        kind, frame, _ = self._cover_now(video)
+        return {**{k: video.get(k) for k in kept}, "progress": round(self._progress.get(video["id"], done), 3),
+                "cover": {"kind": kind, **({"frame": frame} if kind == "frame" else {})},
+                # Another text here = another picture at /thumb and /cover.
+                "picture": video.get("pictured"), "unsaved": bool(video.get("draft"))}
 
     def post_view(self, post: dict, video: dict | None = None) -> dict:
         """hook is there so the history still reads well after a video was deleted."""
@@ -1854,6 +2568,7 @@ class Engine:
         known = self._connections.get(platform) or {"ok": False, "name": "", "detail": "Checking..."}
         return {"route": self.settings()["routes"][platform], "ok": known["ok"], "name": known["name"],
                 "detail": f"{WEEKLY} {WHAT_FOR}" if self._ran_out(platform) else known["detail"],
+                "account": known.get("account"),
                 **({"privacy_options": known["privacy_options"]} if known.get("privacy_options") else {})}
 
     def _alerts(self, posts: list[dict], videos: dict[str, dict]) -> list[dict]:
@@ -1941,6 +2656,39 @@ class Engine:
                   f"{first['name']} could not be used: {first['why']}" + (f" ({more} more like it)" if more else ""),
                   "Show", "make")
         return sorted(out, key=lambda a: ("error", "warn", "info").index(a["level"]))
+
+
+# ---------------------------------------------------------------- about a plan, and its words
+
+
+def _typed(platform: str, part_of_it: str) -> str:
+    """How a video's `edited` list says that the person typed this."""
+    return part_of_it if platform == "youtube" and part_of_it != "caption" else platform
+
+
+def _usual_moment(plan: dict) -> int:
+    """Just after the drop, when the picture has settled: the cover as long as nobody chose another one."""
+    total, drop = plan.get("frames", 1), plan.get("drop_frame")
+    return max(0, min(total - 1, drop + 12 if drop is not None else total // 3))
+
+
+def _short_facts(plan: dict) -> dict:
+    return {**{k: plan.get(k) for k in ("start", "bars", "flow", "grade")},
+            "style": plan.get("hook", {}).get("style"), "layout": plan.get("cover", {}).get("layout"),
+            "main": sorted({s["into"]["type"] for s in plan.get("segments", []) if s.get("into")} - {"cut", "fade"})}
+
+
+def _with_past(video: dict) -> list[dict]:
+    return ([_short_facts(video["plan"])] if video["plan"] else []) + (video["past"] or [])[:5]
+
+
+def _shrink(picture: Path, out: Path, draft: Path) -> None:
+    from PIL import Image
+
+    with Image.open(picture) as whole:
+        whole.draft("RGB", (540, 960))  # read it small right away: four times as quick
+        whole.convert("RGB").resize((360, 640), Image.LANCZOS).save(draft, "JPEG", quality=86)
+    os.replace(draft, out)
 
 
 # ---------------------------------------------------------------- reading what came in

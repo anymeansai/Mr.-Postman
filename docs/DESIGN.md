@@ -34,7 +34,10 @@ Ground rules
         "drops": [s, ...],                        # on bar lines, earliest first, may be []
         "bars": int, "energy": [0..1 per bar], "waveform": [~1500 peaks 0..1],
         "tempo_ok": bool, "bar_ok": bool, "drop_ok": bool,
-        "level": [...], "heard_drops": [...] }    # the finder's own notes, needed by the functions below; kept in the db, not sent to the screen
+        "level": [...], "heard_drops": [...],     # the finder's own notes, needed by the functions below; kept in the db, not sent to the screen
+        "pulse": [0..1, about 20 a second] }      # how much is going on: drums and other hits plus loudness. Not sent to the screen either
+    busy(analysis) -> list[float]                 # 0..1 for each half bar on the grid as it is now; [] without a pulse. Pure and fast: every /api/state asks for it. The engine sends it to the screen as analysis.busy
+    listen_again(path, analysis) -> dict          # adds the pulse to an analysis from before 1.1 and keeps everything the person set. The engine does it quietly, one song at a time, and at once for a song that is needed now
     BeatsError                                    # like PlanError, ClipError, PixabayError, FFError: str() is plain words for the screen
     nudge(analysis, beats: float) -> dict         # moves the grid by e.g. 0.25, -0.25, 1, -1 beats; drops move with it; first_downbeat stays in [0, bar) after sound start
     set_downbeat(analysis, at_s) -> dict          # person tapped "beat 1 is here"
@@ -44,26 +47,38 @@ Ground rules
 ### planner.py  (owner: beats)
     FPS = 30
     windows(analysis, bars: int) -> list[dict]    # {"start": s, "bars": n, "kind": "drop|build|loud|quiet", "drop_bar": int|None, "score": float}, best first, start always on a bar line, never runs past the end
-    cut_plan(analysis, window, energy_style="auto", seed=0) -> list[dict]   # {"at_frame", "frames", "beats"}; frames are contiguous from 0 and sum to the video length
+    cut_plan(...) -> list[dict]                   # {"at_frame", "frames", "beats"}; frames are contiguous from 0 and sum to the video length
     plan_batch(song: dict, analysis: dict, clips: list[dict], count: int, seed: int, options: dict) -> list[dict]   # VideoPlans
-      song: "song_path" (or "path"), "cover_path" (or "cover"). options: "hooks" (one text per video), "lengths" (bars), "energy_style" ("auto|calm|hard")
+      song: "song_path" (or "path"), "cover_path" (or "cover"). options: "hooks" (one text per video), "lengths" (bars), "pace" ("calm|auto|hard"), "transitions" (the allowed ones),
+      "before" = [{"start","bars","flow","style","layout","grade"}] of the last 12 videos of this song, newest first, so that videos made one at a time differ too
+    replan(plan, song, analysis, clips, change, seed) -> VideoPlan          # a new one, the old one is left alone. PlanError says in plain words why something can't be done
+      change, one or more of: {"start_bar"} {"bars"} {"pace"} {"transitions"} {"flow": name | "other"} = new cuts, the same pictures as far as they fit; {"section": i, "level": 0..4 | null} = only the cuts of those 2 bars;
+      {"segment": i, "clip_id", "src_start"?} {"segment": i, "clip": "other"} {"segment": i, "src_start"} {"segment": i, "into"} = only that picture; {"clips": "other"} = same cuts, other pictures; {"hook": {"text"?,"style"?,"pos"?}} {"cover": layout} {"grade"}
+    describe(plan, analysis) -> dict              # the plan part of EditView, see the HTTP API
+    FLOWS                                         # {name: short label for the screen}
 
-Cut rules: frame = round(beat_time * 30) from ABSOLUTE beat times, so there is never drift and every cut is within half a frame of the beat.
-Before the drop 1 cut per bar (2 bars allowed when quiet). In the 4 bars after a drop: every 2 beats, with 1-beat bursts in the last bar of a phrase and on the drop bar. Loud parts away from a drop: every 2 or 4 beats.
-Lengths: 8, 12 or 16 bars. Every video must stay under 58 s. A batch mixes lengths, windows, hook styles, cover layouts and grades so no two neighbours look alike (YouTube and Meta punish near-identical videos). Never reuse the same clip moment twice in one batch until every moment is used once. Avoid the same clip twice in a row inside one video, and never have it on both sides of the drop when there is another.
+Cut rules: frame = round(beat_time * 30) from ABSOLUTE beat times, so there is never drift and every cut is within half a frame of its beat, or of the half beat it was meant for (the second kick of drum and bass is on 3.5).
+The track says how fast: every 2 bars of a video are a section with a level: 0 = one picture for 2 bars, 1 = one per bar, 2 = one per half bar, 3 = one per beat, 4 = wild (Very slow, Slow, Medium, Fast, Wild). It follows beats.busy, compared with the rest of this song. "calm" and "hard" move it one down or up, and the person can set it by hand (`own`).
+The flow says how: the rhythm, whose clips, what happens before the drop and at the end. planner.FLOWS has more than ten, and the one that is chosen fits the window. A batch mixes flows, lengths (8, 12, 16 bars, always under 58 s), windows, hook styles, artwork layouts and grades, so no two neighbours look alike (YouTube and Meta punish near-identical videos). Never reuse the same clip moment twice in one batch until every moment is used once. Avoid the same clip twice in a row inside one video (unless the flow is about that), and never have it on both sides of the drop when there is another.
+Transitions: cut, zoom, flash, glitch, shake, whip, fade. A plain cut is always allowed. Fades only where it is calm, whips and zooms in the middle, flash, glitch and shake for real hits, most cuts in fast parts stay plain. Never more than one flash in a bar and never 3 within a second: some people get seizures from that.
 
 VideoPlan (plain JSON, saved in the db, all a render needs):
     { "song_path", "cover_path"|null, "fps":30, "width":1080, "height":1920,
       "start": s in the song, "frames": total, "bpm", "bars", "kind", "drop_frame": int|null,
-      "segments": [{"clip_id","path","src_start": s,"frames": int,"zoom": 1.0..1.15}],
-      "hook": {"text","style":"outline|white_box|black_box|big_center","pos":"top|center"},
-      "cover": {"layout":"none|corner|center|endcard|poster","from_frame": int},
-      "grade": "none|warm|cold|mono|punch", "flash": bool }         # never on frame 0: Instagram shows that one as the cover of the Reel
+      "start_bar": bar of the song, "flow", "pace", "transitions": [...], "sections": [{"level": 0..4, "auto": 0..4, "own": bool}],
+      "segments": [{"clip_id","path","src_start": s,"frames": int,"zoom": 1.0..1.15,"beats","into": {"type","frames"}}],   # into = how the picture BEFORE turns into this one. The first has "cut"
+      "hook": {"text","style":"outline|white_box|black_box|big_center","pos":"top|center|bottom"},
+      "cover": {"layout":"none|corner|center|endcard|poster","from_frame": int},       # the artwork inside the video, not the cover of the post
+      "grade": "none|warm|cold|mono|punch", "flash": false }
+A plan without "into" and "sections" is from before 1.1: hard cuts, and "flash" (bool) says how the drop comes in. It still renders the same, and replan fills in what is missing without moving a cut.
 
 ### textart.py, render.py  (owner: render)
     textart.hook_png(hook: dict, w=1080, h=1920) -> PIL RGBA      # full-frame overlay, auto-fit, wrapped, never clipped, inside safe area: x 90..890, y 230..1380
     textart.cover_png(cover_path, layout, w, h) -> PIL RGBA|None
-    render.render(plan, out_path, on_progress=None, preview=False) -> dict   # {"path","duration","size","thumb"}; if on_progress raises, it stops and cleans up; the real file name only ever holds a finished video; thumb is just after the drop, in thumbs/
+    textart.post_cover(picture, out_jpg, w=1080, h=1920)          # somebody's own picture or the artwork as a 9:16 cover: upright ones fill it, others sit whole on a blurred, darkened copy of themselves. Under 2 MB
+    render.render(plan, out_path, on_progress=None, preview=False) -> dict   # {"path","duration","size","thumb"}; if on_progress raises, it stops and cleans up; the real file name only ever holds a finished video; thumb is just after the drop, in thumbs/. preview=True is 540x960 and as quick as possible: somebody is waiting for it
+    render.picture(plan, frame, out_jpg, w=1080, h=1920) -> path             # that one finished frame, with words and artwork. Needs the clips
+      Where a transition shows two pictures, the new one takes over exactly on the cut frame. All of it is under the words and the artwork.
       Segments are decoded one by one to raw yuv420p frames (exact frame counts; a short clip loops) and piped into ONE x264 encoder, so cuts land on the exact frame.
       Output: H.264 High yuv420p bt709, 30 fps constant, AAC 48 kHz stereo 256k, +faststart, loudness left musical (peak limited to -1 dBTP, no pumping), 10 ms audio fade in, 150 ms fade out, under 100 MB. Phone HDR clips are tone-mapped to SDR. Rotated phone clips stay upright. Horizontal clips are centre-cropped to fill.
       No watermark, app name, logo, link or promo text is ever added by the app (TikTok rule).
@@ -84,7 +99,9 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
     # Nothing here makes anything up: every word is the name of the song or was typed by the person.
     words.lines(count, own) -> list[str]          # the person's own lines, taking turns; "" for each video when there are none
     words.needs_drop(line) -> bool                # "wait for the drop" only goes on a video with one to come
-    words.caption(platform, song, line) -> {"title","caption"}   # "Artist - Song", then at most 5 hashtags (theirs, else #drumandbass #dnb); the same everywhere, plus the song link on facebook. YouTube title: "line | Artist - Song", <= 100
+    words.caption(platform, song, line, *, same=True) -> {"title","caption"}   # song["caption"] = their own text with {artist} {song} {hashtags} in it, else "Artist - Song", then at most 5 hashtags (theirs, else #drumandbass #dnb). same: exactly that everywhere, else the plain one gets the song link on facebook. YouTube title: "line | Artist - Song", <= 100
+    words.template(text, song, line="") / fill(text, song, line="")            # a typed text made ready for other songs, and back. A name of up to 3 letters only counts next to the artist
+    words.tags(song, own) -> list[str]            # YouTube tags: their usual ones, artist, song, "artist song", drum and bass, dnb, drum and bass music, the hashtags. clean_tags(typed), too_long(tag), tags_size(tags): at most 100 each and 500 together, counted YouTube's way
     words.STOCK_TERMS, words.terms_for(text) -> list[str]                       # moods -> search terms
 
 ### secrets.py  (owner: publish)
@@ -100,6 +117,7 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
       class PublishError(Exception): message (plain words), retryable: bool, maybe_sent: bool, + retry_after: s, reconnect: bool, url (a page that fixes it), code
           # retryable = send() again with the same idem_key and the last saved resume may work and can never post twice
       @dataclass Outgoing: platform, video_path, title, caption, when (aware datetime or None = now), idem_key, options: dict, resume: dict, save: Callable[[dict], None], cancelled: bool, stop_here: Callable[[], None]
+          # options that every platform knows: "account", "duration" (s), "cover" {"kind": "frame|art|picture", "path": the JPG, "ms": the moment, for a frame}; YouTube also "tags"
           # `save` persists progress (remote ids) BEFORE the next step, `resume` is what was last saved, so a crash never posts twice
           # cancelled = it was taken back but may be out: say what became of it and send nothing. stop_here and options "account": see "Rules for posts"
       @dataclass Result: state ("scheduled"|"processing"|"posted"|"failed"), remote_id, url, detail, extra: dict
@@ -108,6 +126,7 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
           # passing = it failed only for now (no internet, busy server); the engine then keeps showing the account as connected
           move(remote_id, extra, when) -> Result | None (None: cancel it and send again), disconnect()
       Notes in `resume` that the engine reads, to know whether a post may already exist: "posting" (Zernio) and "ending" (YouTube, Facebook) are saved just before the step that makes the post, "post_id" / "remote_id" just after it. Facebook gives its id earlier, for an empty video; those notes also have "page", and "finished" = when the last step was asked.
+      The cover: Instagram and TikTok get the moment, or the picture. YouTube and Facebook always get the picture, after the video, and YouTube only when it is done with the video. Then `extra.cover_waits` is true and every status() is another chance, so the engine looks every 3 minutes until it is there. A cover that is refused, missing or broken never stops, fails or repeats a post: it only leaves a line in `detail`.
     zernio.py   Zernio API v2 (https://api.zernio.com/v2). accounts() -> [{"id","platform","name"}]; connect_url(platform); check_key(key) -> (ok, message); limits(); refresh_media(remote_id, extra, video_path) -> Result
     youtube.py  Google OAuth desktop loopback flow with PKCE, resumable upload, publishAt. save_client(id, secret); begin(redirect_uri) -> url; finish(query) -> what check() returns
     facebook.py Graph v27.0 Page Reels, video_state=SCHEDULED. list_pages(app_id, app_secret, user_token); choose_page(page_id)
@@ -116,11 +135,36 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
 ### store.py, engine.py, server.py, __main__.py  (owner: engine)
 SQLite, one writer lock, JSON columns. Tables: songs, batches (what was asked for, so a remix or a restart knows), videos, posts, settings, events.
     video.status: queued rendering ready failed
+    1.1 added columns: songs.caption, videos.cover (what was chosen, null = the usual moment), videos.pictured (which cover the JPG shows), videos.draft (the unsaved plan), videos.past (short facts of earlier versions, for "before"). An old database gets them by itself, and null always means "as before".
+    videos.edited = what the person typed, so that nothing automatic goes over it: a platform's name for the caption there, "title" and "tags" for YouTube's.
     post.status:  draft approved sending scheduled processing posted failed unsure cancelled      (draft is allowed but nothing makes one today: approving goes straight to approved)
 `unsure` = it may have gone out, and nobody here can tell. Never retried automatically; the screen asks the person to look and choose "It posted", "Send again" or "Not there, leave it". Also used when Zernio no longer knows a post whose time has passed, when Zernio itself writes "did not confirm" (unconfirmed), and when the login was thrown away before the post was seen out there. After "Send again" for an unconfirmed one, and after "Not there, leave it", the notes say "looked", so that try does not ask the same again.
 A post that comes up more than 3 hours late (the Mac was off) is not sent on its own: it becomes `failed` and the person decides. The same for one that Zernio held back (signed out, parked) for more than 3 hours after its time (the one it has over there, see "The platform's time counts"): it is taken back there first, because Zernio sends all of those at once after the next sign-in. So this is looked at every 3 minutes, by the clock on the wall too (the other one stands still while a Mac sleeps), and once more when Connect is pressed, before the sign-in page is asked for. When Zernio does not answer that, there is no page yet: the person presses again. The database itself refuses a second live post of one video on one platform.
 
-Engine: one render worker, one send worker. On start: posts stuck in `sending` carry on from their notes (`resume`). Every sender writes a note before the step that posts, so no notes = nothing had left yet.
+Engine: one worker each for listening, rendering, previews, sending and looking. On start: posts stuck in `sending` carry on from their notes (`resume`). Every sender writes a note before the step that posts, so no notes = nothing had left yet.
+
+### The editor
+What is changed in the editor is a draft (engine.Try): a list of plans, newest last, so Undo is one step back. The video itself, its file and its words stay as they are until Save.
+- Every change answers at once with the new plan. The preview is made in the background, always the newest one first; a newer change stops the older preview. While one is made, the render worker stands still between two frames and then goes on: nothing is lost. The last 5 previews are kept, older ones are made again when Undo gets there.
+- The newest plan of a draft is also in videos.draft, so closing the program, or a power cut, loses no change. Then it is there again, with one Undo back to the saved video.
+- Save makes the draft the plan (rev + 1) and it is rendered in full. It does not wait for the preview, and pressing it twice is one version. When the preview failed it is refused: the video would fail too. Without changes it does nothing.
+- A draft ends with Save, DELETE, New clips (remix) and the video. New words from another place (PATCH hook) and "Use this for all" go on top of the draft and save it: nothing that is on a screen gets lost.
+- A change is refused while the video is on the calendar or out (409). The other way round, Approve and Try again are refused while there is a draft, with its name and what to press: the person may think that what they see in the editor goes out. The draft lock (engine._draft_lock, before the database) makes sure that only one of the two can come first.
+- Two windows: changes come one after the other, each on top of the last. A change that carries "n" is refused when the draft has another number by now, because "picture 5" may be another one.
+- A clip cannot be deleted while a draft shows it.
+
+### The cover of a post
+What people see on the profile. videos.cover = {"kind":"frame","frame"} | {"kind":"art"} | {"kind":"picture","key"}, null = just after the drop.
+- For each video there is one JPG, 1080x1920, `thumbs/cover-<video>-<key>.jpg`, and the small picture on the screen is made from it. The key says what is on it (a moment of version 2, this artwork), so a file never changes: another cover is another file. The old one goes, unless a post was approved with it.
+- A moment comes out of the finished file (ff.thumbnail), so it is exactly what people will see, and it still works when the clips are gone. While there is a draft the cover shows the draft.
+- It is made after each render, when it is chosen, when the song gets new artwork, and in quiet moments for videos from before 1.1. If that fails the post goes out without a cover of ours.
+- When the artwork or the frame is not there any more, it is the usual moment again. New clips (remix) also go back to that; a shorter version takes the last frame it has.
+- Approving copies it like the words: options.cover = {"kind","path","ms"}. ms is the middle of the frame.
+
+### Words, and what is remembered
+- same_caption (setting, on at the start): one text for all places. Off: each place its own, and Facebook gets the song link in what nobody typed.
+- "Keep for next videos" stores the text as a pattern with the song ("{song} by {artist}") and in the settings for songs without one of their own. Typed tags that do not follow from the song go to the setting `tags`.
+- Remembered by itself: look (pace, transitions) from the last batch; last_post (places, time, vary, rhythm, when, and TikTok's answers with the account they were given for) from the last approval that worked; the hashtags of the song that was changed last, for new songs.
 
 ### Rules for posts
 "May be out" = what engine._may_be_out reads in the notes: from just before the step that makes the post until a sender looked and found nothing. Only that sender may take the note back, and only when it is sure. Everything else follows:
@@ -132,7 +176,7 @@ Engine: one render worker, one send worker. On start: posts stuck in `sending` c
 - The last step is only repeated within base.SLEPT (20 minutes, by the clock on the wall). Longer means that the Mac was asleep: then the sender stops, and the next try starts with a look and the 3-hour rule.
 - Move while it may be out is refused until the sender has looked. Delete video cancels first, and is refused while that is still going on.
 - `unsure` has three ways out: "It posted", "Send again" (which still looks first) and "Not there, leave it". The last one is a cancel like any other, because nobody can see a planned post before its time: look, take it back, and until then it says so. Only when nobody here can look (another account, or the login of YouTube or Facebook is gone) the person's word ends it, 15 minutes after its time. What was said before that was only "not there yet", so then it is asked once more (`left` in the notes = when it was said). Not for a Zernio key that stopped working: Zernio may hold the post and send it after the next sign-in. It can't be cancelled, moved or deleted in another way.
-- Try again sends what was approved: same file (`options.rev`), same words, same account (`options.account`). If one changed it is refused: Leave it (cancel), then approve again. So new song details leave the words of a failed post alone while another post of that video is live (the video can't be approved anew then). When its notes say "may be out", the login is checked first and it is refused while signed out: nobody could look. It keeps the key and the notes, and `at` becomes now if that time is over. A post without `at` was approved as "now" and is never too late. Waiting in line after Try again is not late either (`options.again`, engine._keep_in_line), hours with the Mac off are.
+- Try again sends what was approved: same file (`options.rev`), same words, tags and cover, same account (`options.account`). If one changed it is refused: Leave it (cancel), then approve again. So new song details leave the words of a failed post alone while another post of that video is live (the video can't be approved anew then). When its notes say "may be out", the login is checked first and it is refused while signed out: nobody could look. It keeps the key and the notes, and `at` becomes now if that time is over. A post without `at` was approved as "now" and is never too late. Waiting in line after Try again is not late either (`options.again`, engine._keep_in_line), hours with the Mac off are.
 - A platform's "come back later" that would end more than 3 hours late fails at once, with the platform's reason.
 - Times are checked again after the upload, because that can take longer than the time left.
 - A post never goes to another account, channel or Page than the one on the screen when it was approved, also not while that one is signed out. (Posts from before the app wrote that down for YouTube and Facebook go to the login there is.) Error codes that start with `other_` mean the post belongs to an account that is not connected here: a warning (`attention`) until 15 minutes after its time, then `unsure` with `extra.elsewhere`. A login that was thrown away counts the same after that time, one that only ran out does not: it will be renewed. "Send again" looks like always, because the right account may be back; if not, it becomes `failed` (it was answered already) and is not sent.
@@ -149,10 +193,10 @@ Engine: one render worker, one send worker. On start: posts stuck in `sending` c
 Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET needs header `X-Postman: <token>`; the token is in the page (`<meta name="postman-token">`, filled in by the server where the file has `__TOKEN__`). JSON in and out. Errors: `{"error": "plain words"}` with 4xx/5xx.
 
     GET  /                       the screen (postman/ui/index.html)
-    GET  /api/state              { "version", "home", "timezone", "songs":[Song], "clips":{"count","seconds","problems":[{name,why}],"reading":bool}, "videos":[Video], "posts":[Post], "jobs":{"rendering": id|null,"queued": n,"sending": n,"renewing": n,"message": str|null}, "connections":{platform: {"route","ok","name","detail", tiktok: "privacy_options":[...]?}}, "keys":{"pixabay":bool,"zernio":bool,"youtube_client":bool,"facebook":bool}, "settings":{...}, "alerts":[{"id","level":"info|warn|error","text","action"?:{"label","view"}}] }
+    GET  /api/state              { "version", "home", "timezone", "songs":[Song], "clips":{"count","seconds","problems":[{name,why}],"reading":bool}, "videos":[Video], "posts":[Post], "jobs":{"rendering": id|null,"queued": n,"sending": n,"renewing": n,"message": str|null}, "connections":{platform: {"route","ok","name","detail","account": id or null, tiktok: "privacy_options":[...]?}}, "keys":{"pixabay":bool,"zernio":bool,"youtube_client":bool,"facebook":bool}, "settings":Settings, "alerts":[{"id","level":"info|warn|error","text","action"?:{"label","view"}}] }
                                  clips.count and .seconds are what mode "folder" would use. connections stay ok through a passing failure. jobs.renewing: waiting videos to upload again now, also counted in jobs.sending
     POST /api/songs              multipart: file, cover?, title?, artist?   -> Song (without title and artist they come from the file name, minus "master", "final", "v3" and the like, but never half a bracket and not the last word of "Dungeon Master"; analysis runs in the background; song.status analysing|ready|failed)
-    PATCH /api/songs/{id}        {title, artist, link, hashtags:[...]}
+    PATCH /api/songs/{id}        {title, artist, link, hashtags:[...], caption}
     POST /api/songs/{id}/cover   multipart file
     POST /api/songs/{id}/beat    {"nudge": 0.25} | {"downbeat": s} | {"drop": s} | {"bpm": n} | {"confirm": true}
     DELETE /api/songs/{id}
@@ -162,11 +206,17 @@ Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET
     DELETE /api/clips/{id}
     POST /api/clips/downloads    grab Pexels files from Downloads -> {"added": n}
     POST /api/open               {"what": "clips|videos|pexels", "term"?}      opens Finder / the browser
-    POST /api/batches            {"song_id","count":1|2..28,"mode":"folder|pick|stock|mix","clip_ids":[],"stock_term"?,"hooks":[]?}  -> {"video_ids":[...]}     hooks the person typed are always used, new ones first
+    POST /api/batches            {"song_id","count":1..30,"mode":"folder|pick|stock|mix","clip_ids":[],"stock_term"?,"hooks":[]?,"pace"?,"transitions":[]?}  -> {"video_ids":[...]}     hooks the person typed are always used, new ones first. pace and transitions: else like the last time
     GET  /api/videos/{id}/file (Range) , /api/videos/{id}/thumb
-    PATCH /api/videos/{id}       {"hook": str} | {"captions": {platform:{title,caption}}}       a hook change re-renders
+    PATCH /api/videos/{id}       {"hook": str} | {"captions": {platform:{title?,caption?,tags?}, "all":{caption}}, "same": bool?, "keep": bool?}       a hook change re-renders. "all" is for every place that is not approved yet
     POST /api/videos/{id}/remix  new clips and cuts, same song
     DELETE /api/videos/{id}
+    GET  /api/videos/{id}/edit   -> EditView       POST: one change for planner.replan, or {"undo": true}, + "n"? -> EditView at once       DELETE: forget the draft
+    GET  /api/videos/{id}/edit/file?n=    the preview with that number (Range), without n the newest; 0 = the saved video
+    POST /api/videos/{id}/edit/save       -> Video
+    GET  /api/videos/{id}/cover  the JPG           PUT {"kind":"frame","frame":n} | {"kind":"art"} -> Video        POST multipart file: an own picture -> Video
+    GET  /api/videos/{id}/frame/{n}       a small JPG of that frame, of the draft when there is one
+    POST /api/videos/{id}/share  {"video_ids":[...], "what":["caption","words","look","cover"]} -> {"changed": n, "making": n of those made again, "left": n that could not get it}       the others get what this video has. Approved ones are left alone. Another song gets its own name in the text, each video its own line in the title, and a cover that is a moment stays a moment of its own
     POST /api/approve            {"video_ids":[...], "platforms":[...], "when":"now"|"schedule", "start_date":"YYYY-MM-DD"?, "time":"HH:MM"?, "vary":bool (up to 20 minutes either way), "cadence":{platform:"daily|every2|every3"}, "tiktok":{"privacy","allow_comment","allow_duet","allow_stitch","commercial":"none|brand_organic|brand_content"}, "previewed": true, "consent": true}  -> {"posts":[...]}
     POST /api/posts/{id}/cancel | /retry | /resolve {"posted": bool, "leave": bool?}      leave: not there, and not wanted any more
     POST /api/posts/{id}/move    {"when": iso}      only while draft/approved/scheduled
@@ -183,13 +233,16 @@ Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET
     GET  /connected              the page Zernio sends the person back to
     GET  /{file}                 other files in postman/ui and the fonts
 
-Song  {id,title,artist,link,hashtags,status,error,has_cover,analysis:{bpm,beat,first_downbeat,duration,drops,bars,energy,waveform,tempo_ok,bar_ok,drop_ok},confirmed,created, progress while analysing}
+Song  {id,title,artist,link,hashtags,caption,status,error,has_cover,analysis:{bpm,beat,first_downbeat,duration,drops,bars,energy,busy,waveform,tempo_ok,bar_ok,drop_ok},confirmed,created, progress while analysing}
 Clip  {id,name,duration,width,height,hdr,source,thumb}
-Video {id,song_id,batch_id,status,error,progress,hook,captions:{platform:{title,caption}},duration,bars,kind,rev,created}      rev goes up with every new version of the file
+Video {id,song_id,batch_id,status,error,progress,hook,captions:{platform:{title,caption, youtube: tags:[]}},duration,bars,kind,rev,created,cover:{kind,frame?},picture,unsaved}      rev goes up with every new version of the file. picture: another text = another picture at /thumb and /cover. unsaved: there is a draft
+EditView {n (0 = as saved), changed, state: same|making|ready|failed, progress, error, can_undo, start_bar, bars, lengths, last_start_bar, frames, fps, bpm, beat, drop_frame, flow, flows:{name:label}, pace, transitions, sections:[{at,frames,level,auto,own}],
+          segments:[{at,frames,beats,clip_id,src_start,clip_seconds,into}], hook:{text,style,pos}, cover: layout, has_art, grade}
+Settings {routes:{platform:route}, same_caption, caption, tags:[], look:{pace,transitions:[]}, last_post?:{platforms,when,time,vary,cadence,tiktok:{account,privacy,allow_comment,allow_duet,allow_stitch,commercial}}}
 Post  {id,video_id,platform,route,status,when (UTC iso or null),url,detail,created,hook,cancelling,unseen}
 
 ## Scheduling facts the engine must respect
-- Facebook: more than 10 minutes and at most 29 days ahead; at most 30 Reels in 24 hours. A month is 28 videos.
+- Facebook: more than 10 minutes and at most 29 days ahead; at most 30 Reels in 24 hours. The screen makes up to 30 videos at once, so the last one of a daily month can be too far away for Facebook: then the button says how many to untick.
 - YouTube: private + publishAt; never omit privacyStatus (missing means public). 100 uploads a day.
 - YouTube videos from a Google project that Google did not verify were locked to private. Since 2 November 2026 they are not any more, so the person's own key can post in public.
 - TikTok (through Zernio): needs the person's privacy choice (no default), comment/duet/stitch off by default, preview and consent true. 15 a day.
@@ -214,6 +267,12 @@ Closing the window closes the program, but asks first while posts still have to 
 
 ## The screen (`postman/ui/index.html`)
 One self-contained file with exactly one inline script and one `__TOKEN__`. It asks for `/api/state` every few seconds and only touches what changed. The Mac shows it in Safari's engine, 16 and up: use nothing newer.
+The way through: song, beat, clips, make, then the editor opens by itself with the video in it, Next, where and when, post. Every step has a good answer already: somebody who changes nothing presses Next.
+- Beat: the wave can be dragged and zoomed, and the "1" has a handle. Let go of it and it snaps to a loud hit close by (Option: no snapping). "Beat 1 is here" puts it at the white line. How busy the track is shows behind the wave.
+- Make: 1, 7, 14, 30 or any number up to 30, the speed (Calm, Follow the track, Busy) and which transitions. All of it as last time.
+- The editor is a page (`#review/edit/<id>`). Cuts, words on the video and look go through the draft, and show in the preview within seconds. Caption, title, tags and cover are saved while they are typed or picked. Leaving the page saves the draft, so there is no button that seems to do nothing. With more than one video: arrows, and "Use this for all" for the caption, the words, the look or the cover.
+- Where and when: everything as last time. TikTok's answers only come back for the same account, in one line with Change; the first time, or on another account, nothing is ticked, because TikTok wants the person to choose.
+- YouTube gets "not made for kids" with every video, because Google wants an answer for each one, and "for kids" would turn the comments off. The page says that in one line.
 - "Where and when" is about a fixed set of videos: one that gets ready later waits for the next round. The button sends exactly the videos and places on the page, after one more look at the state.
 - The "I watched" tick belongs to the videos (with their `rev`), the places, the account names and the times on the page. When one of these changes, the tick goes. Other videos or another TikTok account also clear TikTok's answers.
 - Several videos start on the first day from tomorrow on from which every day they need is still free on the chosen places. With Facebook they start early enough for its 29 days, where they share the fewest days with waiting posts; when that would be more than half of them, the day after the waiting posts is offered and Facebook's limit is told when the button is pressed. The page says when days are shared. A day the person picked stays, until something is scheduled or another set is opened.

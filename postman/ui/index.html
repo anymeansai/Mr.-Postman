@@ -205,6 +205,31 @@ details > summary:hover { color: var(--bone); }
 .fix .btn { padding-inline: 8px; }
 .fix .two { grid-column: span 2; }
 
+/* make 1.1: a wave you can hold, how many videos, how they move */
+.beat { gap: 15px; } .waves { display: grid; gap: 8px; }
+.wave { position: relative; }
+#zoom { height: clamp(120px, 40vh - 165px, 240px); cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#zoom:active { cursor: grabbing; }
+#zoom:focus-visible, #over:focus-visible { border-radius: 14px; }
+#over { height: 58px; }
+.wave .zooms { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; }
+.wave .zooms .btn { width: 44px; min-height: 44px; padding: 0; font-size: 1.5rem; line-height: 1; background: #262932e6; } .wave .zooms .btn:hover { background: #343843; }
+.many { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 22px 34px; align-items: start; }
+.many legend, #m-ways legend { margin-bottom: 10px; }
+.many .row { flex-wrap: nowrap; } .many .seg { flex: 1; min-width: 0; } .many .seg span { padding-inline: 6px; }
+#m-num { width: 82px; flex: none; text-align: center; font-weight: 650; }
+.opts { display: flex; flex-wrap: wrap; gap: 10px; }
+.opts label { position: relative; }
+.opts input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.opts span { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 6px 16px; border: 1.5px solid var(--edge); border-radius: 99px; color: var(--dim); font-weight: 600; }
+.opts svg { width: 1em; height: 1em; stroke-width: 3; display: none; }
+.opts input:checked + span { background: var(--bone); border-color: var(--bone); color: var(--ink); } .opts input:checked + span svg { display: block; }
+.opts label:hover input:not(:checked) + span { color: var(--bone); border-color: var(--bone); }
+.opts input:focus-visible + span { outline: 3px solid var(--hot); outline-offset: 3px; }
+#make .go { grid-template-columns: minmax(0, 1fr); }
+#make .go .btn { min-height: 112px; }
+#tt-sum { flex-wrap: nowrap; } #tt-sum .btn { flex: none; }
+
 /* review */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(46%, 198px), 1fr)); gap: 22px 18px; }
 .grid.solo { grid-template-columns: min(300px, 44vh); justify-content: center; }
@@ -283,10 +308,6 @@ dialog::backdrop { background: #06070ad9; }
 .win > .in { display: grid; gap: 18px; padding: clamp(18px, 3vw, 30px); }
 .win .headrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .win .end { display: flex; flex-wrap: wrap; gap: 12px; justify-content: flex-end; }
-#edit.win { width: min(940px, calc(100vw - 24px)); }
-.two { min-width: 0; }
-.editor { display: grid; grid-template-columns: minmax(200px, 320px) minmax(0, 1fr); gap: 26px; align-items: start; }
-.editor .stamp { width: min(100%, 38dvh); margin: 0 auto; }
 #pick.win { width: min(1180px, calc(100vw - 24px)); height: calc(100dvh - 24px); }
 #pick > .in { min-height: 100%; grid-template-rows: auto auto 1fr auto; padding-bottom: 0; }
 .picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(30%, 138px), 1fr)); gap: 12px; align-content: start; }
@@ -308,6 +329,93 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 #offline { position: fixed; z-index: 70; inset: auto 0 0 0; padding: 18px; background: var(--warn); color: var(--ink); font-weight: 650; text-align: center; }
 #dropall { position: fixed; inset: 0; z-index: 80; display: grid; place-content: center; background: #0f1014eb; border: 8px dashed var(--hot); font: 400 clamp(1.8rem, 5vw, 3.4rem)/1.1 var(--display); text-align: center; pointer-events: none; }
 
+/* the editor: the video on the left stays put, everything that can be changed is on the right */
+.ed { --tall: min(calc(100dvh - 192px), 60vw); display: grid; grid-template-columns: calc(var(--tall) * 9 / 16 + 16px) minmax(0, 1fr); grid-template-areas: "view head" "view body" "dock dock"; grid-template-rows: auto 1fr auto; gap: 12px clamp(16px, 2vw, 28px); margin-top: calc(18px - clamp(20px, 3.4vw, 44px)); }
+.ed-head { grid-area: head; display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; min-width: 0; }
+.ed-head h1 { font-size: 1.35rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ed-who, .ed-acts { display: flex; align-items: center; gap: 4px; } .ed-acts { position: relative; gap: 6px; }
+#ed-back { margin-left: -10px; }
+.ed-view { grid-area: view; position: sticky; top: 87px; align-self: start; min-width: 0; }
+.ed-body { grid-area: body; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; min-width: 0; padding-bottom: 12px; }
+.ed .dock { grid-area: dock; padding-block: 8px max(8px, env(safe-area-inset-bottom)); } .ed .dock .btn.big { min-height: 56px; }
+.ed .card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; padding: 14px 18px 16px; border-radius: 18px; min-width: 0; }
+.ed .card h2 { font: 650 1rem/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; letter-spacing: 0; }
+.ed textarea { min-height: 0; padding: 9px 12px; } .ed .btn.icon { min-height: 44px; width: 44px; } #ed-play svg { fill: currentColor; } .ed-body .btn { min-height: 44px; }
+.ed-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.ed-top { display: flex; align-items: center; gap: 4px 12px; min-height: 44px; } .ed-top h2 { margin-right: auto; }
+.ed-top .sw { gap: 10px; min-height: 44px; font-size: .95rem; font-weight: 600; } .ed-foot { justify-content: space-between; flex-wrap: wrap; min-height: 0; }
+.ed-all { font-size: .92rem; padding-inline: 10px; } .ed-all[data-new] { color: var(--bone); background: var(--raise); } .ed-all[data-done] { color: var(--good); }
+.ed-opts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.ed-looks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 14px 24px; } .ed [inert] { opacity: .55; }
+.ed .seg input:disabled + span { opacity: .4; }
+
+/* the picture: a press plays and stops it */
+#ed-media { container-type: inline-size; } #ed-media video { object-fit: contain; }
+#ed-still { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ed-big { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; border: 0; background: none; color: var(--bone); } .ed-big:focus-visible { outline-offset: -6px; }
+.ed-big > span { display: grid; place-items: center; width: 76px; height: 76px; border-radius: 50%; background: #0f1014b8; transition: opacity .15s, scale .15s; } .ed-big:hover > span { scale: 1.06; }
+.ed-big svg { width: 34px; height: 34px; fill: currentColor; }
+#ed-media[data-on] .ed-big > span { opacity: 0; } #ed-media[data-on] .ed-big:hover > span { opacity: .55; }
+.ed-wait { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 18px; background: #16181e; text-align: center; font-weight: 600; } .ed-wait .bar { width: min(150px, 60cqw); }
+.ed-pill { position: absolute; left: 50%; bottom: 14px; translate: -50% 0; display: grid; gap: 7px; width: max-content; min-width: 130px; max-width: calc(100% - 24px); padding: 10px 14px; border-radius: 12px; background: #0f1014e6; font-size: .92rem; font-weight: 600; text-align: center; pointer-events: none; } .ed-pill .bar { height: 5px; }
+.ed-pill[data-bad] { background: #3a1c1bf2; color: #ffd9d5; }
+
+/* the timeline */
+.ed .tl { gap: 8px; padding-top: 10px; }
+.tl-time { min-width: 6.4em; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tl-box { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; margin: 0 -8px; padding: 0 8px 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.tl-in { position: relative; display: grid; gap: 5px; touch-action: pan-x pan-y; user-select: none; -webkit-user-select: none; }
+.tl-wave { display: block; width: 100%; height: 48px; cursor: pointer; border-radius: 8px; }
+.tl-pics { position: relative; height: 62px; }
+.tl-pic { position: absolute; top: 0; bottom: 0; padding: 0; border: 0; border-radius: 5px; overflow: hidden; background: var(--raise); }
+.tl-pic img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; opacity: .82; } .tl-pic:hover img { opacity: 1; }
+.tl-pic[data-into]::before { content: ""; position: absolute; z-index: 1; left: 3px; top: 3px; width: 7px; height: 7px; rotate: 45deg; background: var(--bone); box-shadow: 0 0 0 1.5px #0f1014b0; }
+.tl-pic[aria-selected=true] { z-index: 2; box-shadow: 0 0 0 3px var(--hot); } .tl-pic[aria-selected=true] img { opacity: 1; }
+.tl-pic:focus-visible { z-index: 3; outline-offset: 2px; }
+.tl-speed { position: relative; height: 66px; }
+.tl-part { position: absolute; top: 0; bottom: 0; display: grid; grid-template-rows: 1fr 18px; gap: 3px; cursor: ns-resize; touch-action: pan-x; border-radius: 7px; }
+.tl-part .rungs { display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 2px; }
+.tl-part i { border-radius: 2px; background: #24272f; } .tl-part i.lit { background: #7b8090; } .tl-part[data-own] i.lit { background: var(--hot); }
+.tl-part:hover i:not(.lit) { background: #30343f; } .tl-part[data-sel] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--edge); }
+.tl-part b { font-size: .78rem; font-weight: 600; line-height: 18px; text-align: center; color: var(--dim); white-space: nowrap; overflow: hidden; } .tl-part[data-now] b, .tl-part[data-sel] b { color: var(--bone); }
+.tl-head { position: absolute; z-index: 4; top: 0; bottom: 22px; left: -1px; width: 2px; background: var(--bone); pointer-events: none; will-change: transform; } .tl-head::before { content: ""; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top: 8px solid var(--bone); }
+.tl-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-height: 52px; padding: 6px 0 8px; } .tl-tools > .seg { flex: 0 1 auto; } .tl-tools > .seg label { flex: 1 1 auto; } .tl-tools > .seg span { white-space: nowrap; }
+.tl-tools .row { gap: 8px; } .tl-flow { flex: 0 1 340px; min-width: 200px; flex-wrap: nowrap; } .tl-flow select { min-height: 46px; } #tl-part-t { min-width: 13em; } .tl-close { margin-left: auto; align-self: start; }
+.tl-peek { position: relative; width: 74px; aspect-ratio: 9/16; border-radius: 9px; overflow: hidden; background: var(--raise); }
+.tl-picin { flex: 1 1 260px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; } #tl-pic-t { min-width: 8.4em; text-align: center; }
+.tl-move { display: flex; align-items: center; gap: 14px; min-height: 36px; font-size: .92rem; } .tl-move span { white-space: nowrap; } .tl-into { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; } .tl-into .seg { flex: 1 1 380px; flex-wrap: wrap; min-width: 0; } .tl-into .seg label { flex: 1 0 auto; } .tl-into .seg span { min-height: 38px; padding-inline: 6px; }
+.tl-song .seg small { margin-left: 6px; } .tl-song .seg span { white-space: nowrap; padding-inline: 12px; }
+.tl-song { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px 18px; padding-top: 10px; border-top: 1px solid var(--raise); }
+#ed-song { display: block; width: 100%; height: 46px; border-radius: 10px; background: var(--ink); cursor: grab; touch-action: none; } #ed-song.drag { cursor: grabbing; }
+.ed input[type=range] { appearance: none; -webkit-appearance: none; flex: 1; width: 100%; min-width: 0; height: 30px; margin: 0; background: none; cursor: pointer; } .ed input[type=range]:disabled { opacity: .35; cursor: default; }
+.ed input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 9px; background: var(--line); } .ed input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; margin-top: -9px; border-radius: 50%; background: var(--bone); }
+
+/* small things to choose from */
+.ed-chips { display: flex; flex-wrap: wrap; gap: 8px; } .ed-chips label { position: relative; } .ed-chips input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ed-chips span { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 14px; border-radius: 11px; background: var(--raise); font-weight: 600; font-size: .95rem; box-shadow: inset 0 0 0 2px transparent; } .ed-chips input:checked + span { box-shadow: inset 0 0 0 2px var(--bone); } .ed-chips input:not(:checked) + span { color: var(--dim); } .ed-chips input:focus-visible + span { outline: 3px solid var(--hot); outline-offset: 2px; } .ed-chips input:disabled + span { opacity: .5; }
+.ed-chips .dot { width: 20px; height: 20px; padding: 0; min-height: 0; border-radius: 50%; box-shadow: none; }
+.ed-chips .aa { justify-content: center; width: 46px; padding: 0; font: 400 1.05rem/1 var(--display); } 
+.ed-chips .aa.outline { color: #fff; -webkit-text-stroke: 3px #000; paint-order: stroke fill; } .ed-chips .aa.white { color: #0f1014; background-image: linear-gradient(#fff, #fff); } .ed-chips .aa.black { color: #fff; background-image: linear-gradient(#000, #000); font-style: italic; } .ed-chips .aa.white, .ed-chips .aa.black { padding: 9px 7px; background-clip: content-box, border-box; background-origin: content-box; background-repeat: no-repeat; font-size: .98rem; } .ed-chips .aa.huge { color: #fff; font: 400 1.6rem/1 Impact, "Arial Narrow", var(--display); }
+.ed-chips .at { width: 40px; padding: 0; justify-content: center; } .at::before { content: ""; width: 18px; height: 30px; border: 2px solid currentColor; border-radius: 4px; } .at i { position: absolute; top: 12px; left: 50%; width: 10px; height: 4px; translate: -50% 0; background: currentColor; }
+
+/* cover, tags */
+.cv { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 16px; align-items: start; } .cv-pic { position: relative; aspect-ratio: 9/16; border-radius: 10px; overflow: hidden; background: var(--ink); } .cv-pic canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cv-kind label { flex: 1 1 auto; } .cv-kind span { white-space: nowrap; } .cv-own:focus-within span { outline: 3px solid var(--hot); outline-offset: 2px; } .cv-own[data-on] span { background: var(--bone); color: var(--ink); } .cv-own input { font-size: 0; }
+.cv-strip { position: relative; height: 58px; border-radius: 10px; overflow: hidden; background: var(--ink); } .cv-strip:focus-within { outline: 3px solid var(--hot); outline-offset: 2px; }
+.cv-pics { display: flex; height: 100%; opacity: .6; } .cv-pics img { flex: 1; min-width: 0; height: 100%; object-fit: cover; }
+.ed .cv-strip input[type=range] { position: absolute; inset: 0; width: 100%; height: 100%; } .ed .cv-strip input[type=range]:focus { outline: none; } .ed .cv-strip input[type=range]::-webkit-slider-runnable-track { height: 100%; background: none; } .ed .cv-strip input[type=range]::-webkit-slider-thumb { width: 30px; height: 58px; margin: 0; border-radius: 8px; border: 3px solid var(--hot); background: #ffd02e22; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 7px; border: 1.5px solid var(--edge); border-radius: 12px; background: var(--ink); } .tags:focus-within { outline: 3px solid var(--hot); border-color: var(--hot); } .tags input[type=text] { flex: 1 1 110px; width: auto; min-height: 36px; padding: 2px 8px; border: 0; outline: 0; background: none; }
+.tag { display: inline-flex; align-items: center; max-width: 100%; min-height: 36px; padding-left: 12px; border-radius: 9px; background: var(--raise); font-size: .95rem; } .tag span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tag button { display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 9px; background: none; color: var(--dim); } .tag button:hover { color: var(--bone); } .tag svg { width: 15px; height: 15px; } .tags[data-off] .tag { padding-right: 12px; }
+@media (max-width: 1240px) { .tl-picin .btn:not(.icon) svg { display: none; } }
+@media (max-width: 900px) {
+  .ed { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "view" "body" "dock"; grid-template-rows: auto; }
+  .ed-head { flex-wrap: wrap; } .ed-view { position: static; width: min(calc(52dvh * 9 / 16), 100%); margin: 0 auto; }
+}
+@media (max-width: 680px) {
+  .ed-who { order: -1; flex: 1 0 100%; justify-content: center; } .ed .card { padding-inline: 14px; } .ed .dock .grow { flex: 1 1 40%; } .ed .dock .btn { flex: 0 1 auto; } .ed .dock .btn.big { flex: 1 0 100%; }
+  .tl-song { grid-template-columns: minmax(0, 1fr); } .tl-part b { display: none; } .tl-part { grid-template-rows: 1fr; } .tl-speed { height: 52px; } .tl-head { bottom: 4px; }
+}
+
 @media (max-width: 1420px) {
   .cal { grid-template-columns: minmax(0, 1fr) 326px; gap: 18px; } #panel { padding: 18px; }
   .chip { grid-template-columns: 27px minmax(0, 1fr); gap: 6px; } .chip img { width: 27px; } .chip .ics { gap: 3px; } .chip .ics svg { width: 13px; height: 13px; }
@@ -324,7 +432,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 @media (max-width: 680px) {
   body { font-size: 16px; }
   .logo span { display: none; }
-  .drops, .tiles, .go, .editor { grid-template-columns: minmax(0, 1fr); }
+  .drops, .tiles, .go { grid-template-columns: minmax(0, 1fr); }
   .drop { min-height: 190px; } .drops .drop + .drop { min-height: 120px; } .drops .drop + .drop > svg { width: 34px; height: 34px; }
   .tile { min-height: 0; grid-template-columns: 34px 1fr; column-gap: 16px; padding: 16px 18px; } .tile > svg { grid-row: 1 / 3; margin: 2px 0 0; }
   .go .btn { min-height: 104px; }
@@ -339,7 +447,6 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
   .day { min-height: 56px; padding: 3px; align-items: center; gap: 2px; } .day .n { align-self: center; text-align: center; padding: 0 2px; }
   .day .chip, .day .more { display: none; } .dots { display: flex; }
   .days, .dow { gap: 4px; }
-  .editor .stamp { width: min(56vw, 230px); margin: 0 auto; }
   .win .end .btn { flex: 1 1 auto; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -367,6 +474,8 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z"/></symbol>
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"/></symbol>
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 5.5h7l2 3h9v11H3z"/></symbol>
 <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9.5" r="1.6"/><path d="M4 18l5.5-5 3.5 3 3-3 4.5 4"/></symbol>
 <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16"/><circle cx="6.2" cy="18" r="2.8"/><circle cx="17.2" cy="16" r="2.8"/></symbol>
@@ -437,27 +546,34 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 
     <div id="m-beat" class="card beat" hidden data-err>
       <div class="tight">
-        <div class="pair"><label class="field"><span>Song name</span><input type="text" id="b-title" maxlength="120" autocomplete="off"></label>
+        <div class="pair"><label class="field"><span>Song name in your posts</span><input type="text" id="b-title" maxlength="120" autocomplete="off"></label>
         <label class="field"><span>Artist</span><input type="text" id="b-artist" maxlength="120" autocomplete="off"></label></div>
-        <p class="small dim">This is what people read in your posts.</p>
       </div>
       <p id="b-lead"></p>
-      <canvas id="zoom" role="img" aria-label="The song close up, with a line on every beat"></canvas>
-      <canvas id="over" role="slider" tabindex="0" aria-label="Place in the song" aria-valuemin="0"></canvas>
+      <div class="waves">
+        <div class="wave">
+          <canvas id="zoom" role="slider" tabindex="0" aria-label="The song close up. Left and right move it, plus and minus zoom, Enter puts beat 1 at the white line" aria-valuemin="0"></canvas>
+          <div class="zooms"><button class="btn" id="b-out" aria-label="Zoom out">&#8722;</button><button class="btn" id="b-in" aria-label="Zoom in">+</button></div>
+        </div>
+        <canvas id="over" role="slider" tabindex="0" aria-label="Place in the song" aria-valuemin="0"></canvas>
+      </div>
       <div class="row">
         <button class="btn big hot" id="b-play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>Play</span></button>
         <button class="btn big" id="b-yes"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Sounds right</button>
         <div class="lights" id="b-lights" aria-hidden="true" style="margin-left:auto"><i>1</i><i>2</i><i>3</i><i>4</i></div>
       </div>
+      <p class="small dim">Drag the wave to move through the song. Pinch or Cmd + scroll to zoom in.<span id="b-glow" hidden> The glow shows where the song is busy.</span></p>
       <fieldset class="tight">
-        <legend class="label" style="margin-bottom:10px">Clicks off? Move them.</legend>
+        <legend class="label" style="margin-bottom:4px">Clicks off?</legend>
+        <p class="small" style="margin-bottom:6px">Drag the yellow 1 onto the first drum of a bar. It jumps to loud hits, hold Option to stop that. Or put the white line there and press Beat 1 is here.</p>
         <div class="fix">
+          <button class="btn two" id="b-tap">Beat 1 is here</button>
+          <button class="btn" id="b-drop">Drop is here</button>
+          <button class="btn" id="b-undo" disabled>Undo</button>
           <button class="btn" data-nudge="-1">One beat earlier</button>
           <button class="btn" data-nudge="-0.25">A touch earlier</button>
           <button class="btn" data-nudge="0.25">A touch later</button>
           <button class="btn" data-nudge="1">One beat later</button>
-          <button class="btn two" id="b-tap">Tap where beat 1 is</button>
-          <button class="btn two" id="b-drop">Drop is here</button>
         </div>
       </fieldset>
       <form novalidate class="row" id="b-tempo">
@@ -487,7 +603,6 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
         <div class="note" id="c-nokey" data-level="warn"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>Stock clips need a free key first. It takes a minute.</span><a class="btn" href="#connections/pixabay">Set it up</a></div>
         <details id="c-prob" hidden><summary></summary><ul class="tight small" style="padding-top:8px"></ul></details>
       </div>
-      <label class="field card"><span>Words on the video</span><textarea id="c-hooks" placeholder="One line for each video. Leave empty for no words."></textarea><span class="small dim">Only what you type here. If there are more videos than lines, they take turns.</span></label>
       <details id="c-more"><summary>More clips</summary>
         <div class="card stack" style="margin-top:12px">
           <div class="tight" data-err>
@@ -496,11 +611,26 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
           </div>
         </div>
       </details>
-      <div class="tight" data-err id="m-go">
-        <div class="go">
-          <button class="btn hot" id="go-one">Post now<small>Makes 1 video. You watch it first.</small></button>
-          <button class="btn" id="go-month">Schedule the month<small>Makes 28 videos, one for each day.</small></button>
+      <div class="card stack">
+        <div class="many">
+          <fieldset class="tight"><legend class="label">How many videos?</legend>
+            <div class="row"><div class="seg" id="m-many"><label><input type="radio" name="many" value="1"><span>1</span></label><label><input type="radio" name="many" value="7"><span>7</span></label><label><input type="radio" name="many" value="14"><span>14</span></label><label><input type="radio" name="many" value="30"><span>30</span></label></div>
+            <span class="small dim">or</span><input type="number" id="m-num" min="1" max="30" step="1" inputmode="numeric" aria-label="Any number from 1 to 30"></div>
+            <p class="small dim" id="m-many-t"></p>
+          </fieldset>
+          <fieldset class="tight"><legend class="label">Speed</legend>
+            <div class="seg" id="m-pace"><label><input type="radio" name="pace" value="calm"><span>Calm</span></label><label><input type="radio" name="pace" value="auto"><span>Follow the track</span></label><label><input type="radio" name="pace" value="hard"><span>Busy</span></label></div>
+            <p class="small dim" id="m-pace-t"></p>
+          </fieldset>
         </div>
+        <fieldset class="tight" id="m-ways"><legend class="label">How the pictures change</legend>
+          <div class="opts"></div>
+          <p class="small dim" id="m-ways-t"></p>
+        </fieldset>
+      </div>
+      <label class="field card"><span>Words on the video</span><textarea id="c-hooks" placeholder="One line for each video. Leave empty for no words."></textarea><span class="small dim">Only what you type here. If there are more videos than lines, they take turns.</span></label>
+      <div class="tight" data-err id="m-go">
+        <div class="go"><button class="btn hot" id="go-one"><span></span><small></small></button></div>
       </div>
     </div>
   </section>
@@ -516,12 +646,141 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
       <div class="dock" id="r-dock"><div class="grow"><p class="label" id="r-count"></p><button class="link" id="r-partial"></button></div><a class="btn hot big" id="r-next" href="#review/post">Next: where and when</a></div>
     </div>
 
+    <div class="ed" id="r-edit" hidden>
+      <div class="ed-head">
+        <a class="btn quiet" id="ed-back" href="#review"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg><span></span></a>
+        <div class="ed-who"><button class="btn icon quiet" id="ed-prev" aria-label="Video before"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button><h1 id="ed-h" tabindex="-1"></h1><button class="btn icon quiet" id="ed-next" aria-label="Next video"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button></div>
+        <div class="ed-acts" data-err><button class="btn quiet" id="ed-undo"><svg class="i" aria-hidden="true"><use href="#i-undo"/></svg>Undo</button><button class="btn" id="ed-new"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>New version</button><button class="btn icon quiet" id="ed-del" title="Delete this video" aria-label="Delete this video"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button></div>
+      </div>
+
+      <div class="ed-view" data-err>
+        <div class="stamp"><div class="media" id="ed-media">
+          <video id="ed-video" playsinline preload="auto"></video>
+          <canvas id="ed-still" aria-hidden="true" hidden></canvas>
+          <button class="ed-big" id="ed-big" aria-label="Play"><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span></button>
+          <div class="ed-wait" id="ed-wait" hidden><p></p><div class="bar"><i></i></div><button class="btn" id="ed-again"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>New clips</button></div>
+          <div class="ed-pill" id="ed-pill" hidden><p></p><div class="bar"><i></i></div></div>
+        </div></div>
+      </div>
+
+      <div class="ed-body">
+        <p class="note" id="ed-lock" hidden><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span></span></p>
+
+        <div class="ed-pair">
+          <section class="card" id="ed-words" aria-labelledby="ed-words-h" data-err>
+            <div class="ed-top"><h2 id="ed-words-h">Words on the video</h2><button class="btn quiet ed-all" data-share="words"></button></div>
+            <textarea id="ed-hook" maxlength="140" rows="2" aria-label="Words on the video" placeholder="Leave empty for no words"></textarea>
+            <div class="ed-opts">
+              <div class="ed-chips" id="ed-style" role="radiogroup" aria-label="How the words look">
+                <label title="Outline"><input type="radio" name="ed-style" value="outline" aria-label="White with an outline"><span class="aa outline">Aa</span></label>
+                <label title="White box"><input type="radio" name="ed-style" value="white_box" aria-label="White box"><span class="aa white">Aa</span></label>
+                <label title="Black box"><input type="radio" name="ed-style" value="black_box" aria-label="Black box"><span class="aa black">Aa</span></label>
+                <label title="Very big"><input type="radio" name="ed-style" value="big_center" aria-label="Very big"><span class="aa huge">AA</span></label>
+              </div>
+              <div class="ed-chips" id="ed-pos" role="radiogroup" aria-label="Where the words are">
+                <label title="At the top"><input type="radio" name="ed-pos" value="top" aria-label="At the top"><span class="at"><i></i></span></label>
+                <label title="In the middle"><input type="radio" name="ed-pos" value="center" aria-label="In the middle"><span class="at"><i style="top:20px"></i></span></label>
+                <label title="At the bottom"><input type="radio" name="ed-pos" value="bottom" aria-label="At the bottom"><span class="at"><i style="top:28px"></i></span></label>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" id="ed-caption" aria-labelledby="ed-caption-h" data-err>
+            <div class="ed-top"><h2 id="ed-caption-h">Caption</h2><button class="btn quiet ed-all" data-share="caption"></button></div>
+            <div class="seg" id="ed-tabs" role="radiogroup" aria-label="Which caption" hidden></div>
+            <textarea id="ed-cap" rows="3" aria-label="Caption"></textarea>
+            <p class="small dim" id="ed-count" hidden></p>
+            <div class="ed-top ed-foot"><label class="sw" id="ed-same-l"><input type="checkbox" id="ed-same"><span>Same everywhere</span></label><button class="link small" id="ed-keep">Keep for next videos</button></div>
+          </section>
+        </div>
+
+        <section class="card tl" id="ed-cuts" aria-labelledby="ed-cuts-h" data-err hidden>
+          <h2 class="sr" id="ed-cuts-h">Pictures and speed</h2>
+          <div class="ed-top">
+            <button class="btn icon" id="ed-play" aria-label="Play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+            <span class="tl-time" id="ed-time"></span>
+            <span class="grow"></span>
+            <button class="btn icon quiet" id="ed-out" aria-label="Zoom out" title="Zoom out"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg></button><button class="btn icon quiet" id="ed-in" aria-label="Zoom in" title="Zoom in"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="tl-box" id="tl-box"><div class="tl-in" id="tl-in">
+            <canvas class="tl-wave" id="tl-wave" role="slider" tabindex="0" aria-label="Place in the video" aria-valuemin="0"></canvas>
+            <div class="tl-pics" id="tl-pics" role="listbox" aria-orientation="horizontal" aria-label="Pictures"></div>
+            <div class="tl-speed" id="tl-speed" role="group" aria-label="Speed of every 2 bars"></div>
+            <div class="tl-head" id="tl-head" aria-hidden="true"></div>
+          </div></div>
+
+          <div class="tl-tools" id="tl-whole">
+            <span class="label">Speed</span>
+            <div class="seg" id="ed-pace" role="radiogroup" aria-label="Speed of the whole video"><label><input type="radio" name="ed-pace" value="calm"><span>Calm</span></label><label><input type="radio" name="ed-pace" value="auto"><span>Follow the track</span></label><label><input type="radio" name="ed-pace" value="hard"><span>Busy</span></label></div>
+            <label class="row tl-flow" id="ed-flow-l"><span class="label">Shape</span><select id="ed-flow"></select></label>
+          </div>
+          <div class="tl-tools" id="tl-part" hidden>
+            <p class="label" id="tl-part-t" role="status"></p>
+            <div class="row"><button class="btn" id="tl-slower"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg>Slower</button><button class="btn" id="tl-busier"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Busier</button><button class="btn quiet" id="tl-track">Back to the track</button></div>
+            <button class="btn icon quiet tl-close" aria-label="Done with this part"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+          </div>
+          <div class="tl-tools" id="tl-pic" hidden>
+            <div class="tl-peek media" id="tl-peek" aria-hidden="true"></div>
+            <div class="tl-picin">
+              <div class="row"><button class="btn icon quiet" id="tl-before" aria-label="Picture before"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button><p class="label" id="tl-pic-t" role="status"></p><button class="btn icon quiet" id="tl-after" aria-label="Next picture"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button>
+                <button class="btn" id="tl-other"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>Other clip</button><button class="btn" id="tl-choose"><svg class="i" aria-hidden="true"><use href="#i-hand"/></svg>Choose clip</button></div>
+              <label class="tl-move" id="tl-move-l"><span>Move inside the clip</span><input type="range" id="tl-move" min="0" step="0.05"></label>
+              <div class="tl-into" id="tl-into-l"><span class="small dim">Comes in with</span><div class="seg" id="tl-into" role="radiogroup" aria-label="How this picture comes in"></div></div>
+            </div>
+            <button class="btn icon quiet tl-close" aria-label="Done with this picture"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+          </div>
+
+          <div class="tl-song">
+            <div class="tight"><p class="small"><b>Part of the song</b> <span class="dim" id="ed-part-t"></span></p><canvas id="ed-song" role="slider" tabindex="0" aria-label="Where the video starts in the song" aria-valuemin="0"></canvas></div>
+            <div class="seg" id="ed-len" role="radiogroup" aria-label="Length of the video"></div>
+          </div>
+        </section>
+        <p class="note" id="ed-nocuts" hidden><svg class="i" aria-hidden="true"><use href="#i-film"/></svg><span></span></p>
+
+        <div class="ed-pair">
+          <section class="card" id="ed-cover" aria-labelledby="ed-cover-h" data-err>
+            <div class="ed-top"><h2 id="ed-cover-h">Cover of the post</h2><button class="btn quiet ed-all" data-share="cover"></button></div>
+            <div class="seg cv-kind" id="cv-kind" role="radiogroup" aria-label="What the cover shows"><label><input type="radio" name="cv-kind" value="frame"><span>Video</span></label><label id="cv-art"><input type="radio" name="cv-kind" value="art"><span>Artwork</span></label><label class="cv-own"><input type="file" id="cv-file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" aria-label="Use my own picture"><span id="cv-own-t">My picture</span></label></div>
+            <div class="cv">
+              <div class="cv-pic media"><img id="cv-img" alt="The cover people see" hidden><canvas id="cv-now" aria-hidden="true" hidden></canvas></div>
+              <div class="tight">
+                <div class="cv-strip" id="cv-strip-l"><div class="cv-pics" id="cv-strip" aria-hidden="true"></div><input type="range" id="cv-at" min="0" step="1" aria-label="Which moment of the video"></div>
+                <p class="small dim" id="cv-say"></p>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" id="ed-yt" aria-labelledby="ed-yt-h" data-err>
+            <div class="ed-top"><h2 id="ed-yt-h" class="row"><svg class="p" aria-hidden="true"><use href="#p-youtube"/></svg>YouTube</h2><button class="btn quiet ed-all" data-share="caption"></button></div>
+            <label class="field"><span class="small dim">Title</span><input type="text" id="ed-title" maxlength="100" autocomplete="off"></label>
+            <div class="field"><span class="small dim" id="ed-tags-t">Tags</span>
+              <div class="tags" id="ed-tags"><label class="sr" for="ed-tag">Add a tag</label><input type="text" id="ed-tag" maxlength="2000" placeholder="Add a tag" autocomplete="off" enterkeyhint="done"></div>
+              <span class="small dim" id="ed-tags-n"></span></div>
+          </section>
+
+        </div>
+
+        <section class="card" id="ed-look" aria-labelledby="ed-look-h" data-err>
+          <div class="ed-top"><h2 id="ed-look-h">Look</h2><button class="btn quiet ed-all" data-share="look"></button></div>
+          <div class="ed-looks">
+            <div class="tight"><p class="small dim" id="ed-grade-t">Colour</p><div class="ed-chips" id="ed-grade" role="radiogroup" aria-labelledby="ed-grade-t"></div></div>
+            <div class="tight" id="ed-art-l"><p class="small dim" id="ed-art-t"></p><div class="ed-chips" id="ed-art" role="radiogroup" aria-labelledby="ed-art-t"></div></div>
+            <div class="tight"><p class="small dim" id="ed-trans-t">How pictures change, next to plain cuts</p><div class="ed-chips" id="ed-trans" role="group" aria-labelledby="ed-trans-t"></div></div>
+          </div>
+        </section>
+
+      </div>
+
+      <div class="dock" id="ed-dock" data-err><p class="label grow" id="ed-say" role="status"></p><button class="link" id="ed-part"></button><button class="btn quiet" id="ed-stay">Stay here</button><button class="btn quiet" id="ed-only">Post just this one</button><button class="btn hot big" id="ed-go"></button></div>
+    </div>
+
     <div class="stack" id="r-post">
       <a class="link row" href="#review" style="width:fit-content"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg>Back to the videos</a>
       <h1 id="post-h" tabindex="-1">Where and when</h1>
       <form class="post" id="p-form" novalidate>
         <div class="stack">
-          <fieldset class="card" id="p-where"><legend class="sr">Where</legend><h2 style="margin-bottom:8px">Where</h2><div id="p-plats"></div></fieldset>
+          <fieldset class="card" id="p-where"><legend class="sr">Where</legend><h2 style="margin-bottom:8px">Where</h2><div id="p-plats"></div>
+            <p class="small dim" id="p-kids" style="padding-top:12px" hidden>YouTube: marked as not made for kids. YouTube wants an answer on every video, and for kids turns the comments off.</p></fieldset>
           <fieldset class="card stack" id="p-when"><legend class="sr">When</legend><h2>When</h2>
             <div class="seg" id="p-nowseg"><label><input type="radio" name="when" value="now"><span>Right now</span></label><label><input type="radio" name="when" value="schedule"><span>Pick a day and time</span></label></div>
             <div class="stack" id="p-sched">
@@ -531,6 +790,8 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
             </div>
           </fieldset>
           <fieldset class="card stack" id="p-tt"><legend class="sr">TikTok</legend><h2 class="row"><svg class="p" aria-hidden="true"><use href="#p-tiktok"/></svg>TikTok</h2>
+            <div class="row between" id="tt-sum"><p id="tt-said"></p><button type="button" class="btn" id="tt-change" aria-label="Change the TikTok answers">Change</button></div>
+            <div class="stack" id="tt-form">
             <label class="field"><span>Who can see it?</span><select id="tt-privacy"></select></label>
             <div class="trio">
               <label class="sw"><span>Allow comments</span><input type="checkbox" id="tt-comment"></label>
@@ -540,6 +801,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
             <div>
               <label class="sw"><span>This promotes my own work<small>TikTok adds the label "Promotional content"</small></span><input type="checkbox" id="tt-own"></label>
               <label class="sw"><span>A brand paid me for this<small>TikTok adds the label "Paid partnership"</small></span><input type="checkbox" id="tt-paid"></label>
+            </div>
             </div>
           </fieldset>
         </div>
@@ -591,17 +853,9 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
   <div class="end"><button type="button" class="btn quiet" id="s-del" style="margin-right:auto"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Delete song</button><button type="button" class="btn" id="s-beat">Check the beat again</button><button class="btn hot">Save</button></div>
 </form></dialog>
 
-<dialog class="win" id="edit" aria-labelledby="ed-h"><div class="in" data-err>
-  <div class="headrow"><h2 id="ed-h"></h2><div class="row" style="gap:4px"><button class="btn icon quiet" id="ed-prev" aria-label="Video before"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button><button class="btn icon quiet" id="ed-next" aria-label="Next video"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button><button class="btn icon quiet" id="ed-x" aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div></div>
-  <p class="note" id="ed-lock" hidden><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span></span></p>
-  <div class="editor">
-    <div class="stamp"><div class="media" id="ed-media"></div></div>
-    <div class="stack two">
-      <label class="field"><span>Words on the video</span><textarea id="ed-hook" maxlength="140"></textarea><span class="small dim" id="ed-hint">New words means I make this video again.</span></label>
-      <div class="tight"><span class="label">Caption</span><div class="seg" id="ed-tabs" role="group" aria-label="Which caption"></div><div id="ed-caps"></div></div>
-    </div>
-  </div>
-  <div class="end"><button class="btn quiet" id="ed-del" style="margin-right:auto"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button><button class="btn" id="ed-only">Post just this one</button><button class="btn" id="ed-mix"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>New clips</button><button class="btn hot" id="ed-save">Save</button></div>
+<dialog class="win" id="ed-clips" aria-labelledby="ed-clips-h"><div class="in">
+  <div class="headrow"><h2 id="ed-clips-h">Which clip goes here?</h2><button class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="picks" id="ed-clips-grid"></div>
 </div></dialog>
 
 <dialog class="win" id="pick" aria-labelledby="pk-h"><div class="in" data-err>
@@ -863,7 +1117,7 @@ on('foot-quit', async () => {
 });
 
 /* ---------- Make ---------- */
-const M = saved('postman.make', { song: null, mode: 'folder', mix: false, picked: [], term: '', words: {} }); // words: what was typed for the videos, per song
+const M = saved('postman.make', { song: null, mode: 'folder', mix: false, picked: [], term: '', words: {}, count: 1, pace: 'auto', ways: null }); // words: what was typed for the videos, per song. ways: the transitions that are on, null = all
 const keepM = () => save('postman.make', M);
 let recheck = false, waitingCover = null;
 const picture = song => h('span', { class: 'art' }, icon('music'), song.has_cover && h('img', { src: `/api/songs/${song.id}/cover`, alt: '' }));
@@ -1004,20 +1258,24 @@ on('s-del', async () => {
 // The song and the clicks are started on the same audio clock, so a click can never drift from the grid it is checking.
 const beat = {
   song: null, a: null, sound: null, ctx: null, src: null, clicks: [], next: 0, from: 0, startAt: 0, at: 0, heard: 0, peaks: null, load: 0,
+  // The big wave shows `span` seconds from `left`. aim: where the 1 is being dragged to. past: for Undo. again: goes on playing when it is let go. drop: where the drop was found.
+  left: 0, span: 0, aim: null, past: [], again: false, drop: null, ones: [], sure: 0,
   open(song) {
-    this.a = song.analysis;
+    if (this.song !== song.id || performance.now() > this.sure) this.a = song.analysis; // news that was asked for just before a change still has the old lines
     if (this.song !== song.id) {
       this.close(); this.song = song.id; this.heard = 0; $('b-bpm').dirty = false;
       $('b-title').value = song.title || ''; $('b-artist').value = song.artist || '';
-      this.at = this.bestStart(); this.fetchSound(song);
+      this.past = []; this.drop = this.a.drops[0] ?? null; this.span = this.a.beat * ($('zoom').clientWidth < 520 ? 6 : 9);
+      this.goTo(this.bestStart()); this.fetchSound(song);
     }
     const a = this.a, unsure = !a.tempo_ok ? 'I was not sure about the tempo. Listen closely.' : !a.bar_ok ? 'I was not sure where beat 1 is. Listen closely.' : !a.drops.length || !a.drop_ok ? 'I was not sure where the drop is.' : '';
     txt($('b-lead'), `Press play. The high click should land on beat 1.${unsure && ' ' + unsure}`);
     if (document.activeElement !== $('b-bpm') && !$('b-bpm').dirty) $('b-bpm').value = Math.round(a.bpm * 100) / 100;
-    attr($('over'), 'aria-valuemax', Math.round(a.duration));
+    for (const id of ['zoom', 'over']) attr($(id), 'aria-valuemax', Math.round(a.duration));
+    show($('b-glow'), a.busy?.length);
     this.draw();
   },
-  close() { if (this.song === null) return; this.stop(); this.song = null; this.sound = this.peaks = null; this.load++; },
+  close() { if (this.song === null) return; this.again = false; this.aim = null; this.stop(); this.song = null; this.sound = this.peaks = null; this.load++; },
   bestStart() { const a = this.a, d = a.drops[0]; return d ? Math.max(0, d - 16 * a.beat) : a.first_downbeat; },
   async fetchSound(song) {
     const mine = ++this.load, play = $('b-play');
@@ -1034,6 +1292,19 @@ const beat = {
     if (mine === this.load) { play.removeAttribute('aria-busy'); txt(play.lastElementChild, 'Play'); this.draw(); }
   },
   get playing() { return !!this.src; },
+  get first() { return this.aim ?? this.a.first_downbeat; },
+  goTo(t) { this.at = Math.min(this.a.duration, Math.max(0, t)); this.left = this.at - this.span * LINE; },
+  // Makes the wave wider or narrower around a place in the picture (0..1). Without one, or while it plays, that is the white line.
+  zoom(by, where) {
+    const most = this.a.duration, span = Math.min(most, Math.max(0.04, this.span * by));
+    const f = where == null || this.playing ? (this.at - this.left) / this.span : where, t = this.left + f * this.span, room = span * 0.5 * (1 - span / most);
+    this.span = span;
+    this.left = this.playing ? t - f * span : Math.min(most + room - span, Math.max(-room, t - f * span)); // all of the song fits exactly at the end
+    if (!this.playing) this.at = Math.min(most, Math.max(0, this.left + span * 0.03, Math.min(this.left + span * 0.97, this.at))); // the white line never leaves the picture
+    this.draw();
+  },
+  hold() { if (this.playing) { this.again = true; this.stop(); } },
+  letGo() { if (this.again) { this.again = false; this.play(); } },
   // Where the ear is right now, not where the sound card is: the speakers lag a little behind.
   ear(perf = performance.now()) {
     if (!this.src) return this.at;
@@ -1047,7 +1318,8 @@ const beat = {
     c.resume();
     this.tick ||= [clickSound(c, 1250), clickSound(c, 2100)];
     if (from >= this.sound.duration - 0.2) from = this.bestStart();
-    this.from = this.at = from; this.startAt = c.currentTime + 0.12;
+    if (from !== this.at) this.goTo(from);
+    this.from = from; this.startAt = c.currentTime + 0.12;
     this.src = new AudioBufferSourceNode(c, { buffer: this.sound });
     this.src.connect(new GainNode(c, { gain: 0.6 })).connect(c.destination);
     this.src.onended = e => { if (e.target === this.src) this.stop(); };
@@ -1084,26 +1356,53 @@ const beat = {
   },
   frame() {
     if (!this.src) return;
-    this.at = this.ear(); this.draw();
+    const line = (this.at - this.left) / this.span;
+    this.at = this.ear();
+    // The wave slides past the white line. With reduced motion it stands still and turns a page at a time.
+    if (!calm.matches) this.left = this.at - this.span * (line + (LINE - line) * 0.12);
+    else if (this.at > this.left + this.span * 0.94) this.left = this.at - this.span * 0.06;
+    this.draw();
     this.raf = requestAnimationFrame(() => this.frame());
   },
   draw() {
     if (!this.a) return;
-    const { beat: len, first_downbeat: first } = this.a, n = Math.floor((this.at - first) / len + 1e-6);
+    const n = Math.floor((this.at - this.first) / this.a.beat + 1e-6);
     all('i', $('b-lights')).forEach((li, i) => li.classList.toggle('on', this.playing && ((n % 4) + 4) % 4 === i));
     const sure = this.heard + (this.playing ? this.at - this.from : 0) > 4; // listened a little: now "Sounds right" is the next thing to press
     $('b-yes').classList.toggle('hot', sure); $('b-play').classList.toggle('hot', !sure);
-    txt($('b-tap'), this.playing ? 'Tap here on beat 1' : 'Tap where beat 1 is');
+    $('b-undo').disabled = !this.past.length;
     drawZoom(this); drawWhole(this);
-    attr($('over'), 'aria-valuenow', Math.round(this.at)); attr($('over'), 'aria-valuetext', clock(this.at));
+    for (const id of ['zoom', 'over']) { attr($(id), 'aria-valuenow', Math.round(this.at)); attr($(id), 'aria-valuetext', clock(this.at)); }
   },
-  change(btn, body, done) { return run(btn, () => this.send(body, done)); },
+  change(btn, body, done) { return run(btn, () => this.step(() => this.send(body), done)); },
+  // Remembers where the 1 and the drop were, so Undo can put them back.
+  async step(work, done) {
+    const was = { first: this.a.first_downbeat, drop: this.drop, had: this.a.drops[0] };
+    try { await work(); }
+    finally { if (this.off(was.first) || was.drop !== null && this.a.drops[0] !== was.had) this.past.push(was); this.draw(); } // a first drop can only be moved, not taken away
+    done?.();
+  },
+  // Puts beat 1 exactly there. The drop stays where it was found in the song.
+  async place(t, drop = this.drop) {
+    this.aim = t; // shown right away, and until all of it has arrived
+    try {
+      await this.send({ downbeat: t });
+      // The program picks the nearest beat it has measured. That suits a finger tapping along, but here every millisecond is meant: slide the rest.
+      const rest = this.off(t);
+      if (rest) await this.send({ nudge: rest / this.a.beat });
+      await this.keepDrop(drop);
+    } finally { this.aim = null; this.draw(); }
+  },
+  // Sliding the lines takes the drop along, so after a few of those it can be a bar away from its place in the song.
+  async keepDrop(drop) { if (drop !== null && Math.abs((this.a.drops[0] ?? drop) - drop) > this.a.beat * 2.2) await this.send({ drop }); },
+  // Seconds from the nearest 1 to t. Half a millisecond is nothing.
+  off(t) { const bar = this.a.beat * 4, d = t - this.a.first_downbeat, off = d - Math.round(d / bar) * bar; return Math.abs(off) > 0.0005 ? off : 0; },
   async send(body, done) {
     const song = await call('POST', `/api/songs/${this.song}/beat`, body);
     if (song?.analysis) { S.songs = S.songs.map(s => s.id === song.id ? song : s); lastText = ''; }
     else await refresh();
     const now = songOf(this.song);
-    if (now?.analysis) { this.a = now.analysis; this.regrid(); }
+    if (now?.analysis) { this.a = now.analysis; this.sure = performance.now() + 1000; this.regrid(); }
     done?.(); paint();
   },
 };
@@ -1112,13 +1411,33 @@ function clickSound(ctx, hz) {
   for (let i = 0; i < d.length; i++) { const t = i / ctx.sampleRate; d[i] = Math.sin(2 * Math.PI * hz * t + 0.9) * Math.exp(-t * 130); }
   return b;
 }
+const LINE = 0.35; // where the white line stands in the big wave, 0..1
 const HOP = 128; // samples per peak, about 3 ms
 function peaksOf(sound) {
-  const d = sound.getChannelData(0), out = new Float32Array(Math.ceil(d.length / HOP));
+  const d = sound.getChannelData(0), n = Math.ceil(d.length / HOP), v = new Float32Array(n), lo = new Float32Array(n), hi = new Float32Array(n);
   let top = 0.01;
-  for (let i = 0; i < out.length; i++) { let m = 0; for (let j = i * HOP, e = Math.min(d.length, j + HOP); j < e; j++) { const x = Math.abs(d[j]); if (x > m) m = x; } out[i] = m; if (m > top) top = m; }
-  for (let i = 0; i < out.length; i++) out[i] /= top;
-  return { v: out, rate: sound.sampleRate / HOP };
+  for (let i = 0; i < n; i++) {
+    let a = 0, b = 0;
+    for (let j = i * HOP, e = Math.min(d.length, j + HOP); j < e; j++) { if (d[j] < a) a = d[j]; else if (d[j] > b) b = d[j]; }
+    lo[i] = a; hi[i] = b; top = Math.max(top, -a, b);
+  }
+  for (let i = 0; i < n; i++) { lo[i] /= top; hi[i] /= top; v[i] = Math.max(-lo[i], hi[i]); }
+  return { v, lo, hi, top, raw: d, rate: sound.sampleRate / HOP };
+}
+// The start of the loudest hit that is at most `within` seconds away, or null. Bass is left out: it swells, drums jump.
+function hitNear({ raw: d, rate }, t, within) {
+  const sr = rate * HOP, step = Math.round(sr / 2000), at = Math.round(t * sr / step), reach = Math.ceil(within * sr / step), pad = Math.round(0.4 * sr / step);
+  const jump = i => i > 0 && i < d.length ? (d[i] - d[i - 1]) ** 2 : 0, from = at - pad, sum = new Float64Array(2 * pad + 1); // half milliseconds, added up
+  for (let k = 0; k < 2 * pad; k++) { let e = 0; for (let i = (from + k) * step, z = i + step; i < z; i++) e += jump(i); sum[k + 1] = sum[k] + e; }
+  const mean = (a, b) => (sum[Math.min(2 * pad, b)] - sum[Math.max(0, a)]) / (b - a), rise = k => mean(k, k + 10) / (mean(k - 20, k) + floor);
+  let loud = 0; for (let k = 0; k <= 2 * pad - 10; k += 5) loud = Math.max(loud, mean(k, k + 10));
+  const floor = loud * 0.005; let best = 4, found = null; // four times as loud as just before
+  for (let k = pad - reach; k <= pad + reach; k++) if (mean(k, k + 10) > loud * 0.06 && rise(k) > best) { best = rise(k); found = k; }
+  if (found === null || !loud) return null;
+  const a = (from + found - 2) * step, b = (from + found + 8) * step; let most = 0;
+  for (let i = a; i < b; i++) most = Math.max(most, jump(i));
+  for (let i = a; i < b; i++) if (jump(i) > most * 0.04) return Math.abs(i / sr - t) <= within ? i / sr : null;
+  return null;
 }
 function canvas(el) {
   const r = devicePixelRatio || 1, w = el.clientWidth, H = el.clientHeight;
@@ -1131,40 +1450,59 @@ function flag(g, x, w, text) {
   g.font = '700 12px system-ui'; const tw = g.measureText(text).width + 12, left = Math.min(x, w - tw);
   g.fillStyle = HOT; g.fillRect(left, 0, tw, 20); g.fillStyle = '#0f1014'; g.fillText(text, left + 6, 14);
 }
+function drawWave(b, g, w, mid, high) {
+  const { raw, lo, hi, top, rate } = b.peaks, cols = Math.round(w * (devicePixelRatio || 1)), each = b.span * rate * HOP / cols, close = each < HOP * 2;
+  const from = close ? raw : hi, under = close ? raw : lo, size = close ? each : each / HOP, gain = close ? high / top : high;
+  // One column for each dot of the screen, counted from the start of the song: that way the picture slides along in one piece and does not flicker.
+  const k0 = Math.floor(b.left / b.span * cols), x = k => ((k + 0.5) * b.span / cols - b.left) / b.span * w, low = [];
+  g.beginPath(); g.moveTo(x(k0), mid);
+  for (let k = k0; k <= k0 + cols + 1; k++) {
+    let p = 0, q = 0;
+    for (let i = Math.max(0, Math.floor(k * size)), e = Math.min(from.length, Math.max(Math.ceil((k + 1) * size), Math.floor(k * size) + 1)); i < e; i++) { if (from[i] > p) p = from[i]; if (under[i] < q) q = under[i]; }
+    const on = k >= 0 && k * size < from.length ? 0.6 : 0;
+    g.lineTo(x(k), mid - p * gain - on); low.push(mid - q * gain + on);
+  }
+  for (let i = low.length - 1; i >= 0; i--) g.lineTo(x(k0 + i), low[i]);
+  g.fill();
+}
 function drawZoom(b) {
   const { g, w, H } = canvas($('zoom')); if (!w) return;
-  const a = b.a, span = a.beat * (w < 520 ? 6 : 9), mid = H / 2 + 8;
-  // Normally the wave slides past a fixed line. With reduced motion the picture stands still and turns a page at a time.
-  const left = calm.matches ? a.first_downbeat + Math.floor((b.at - a.first_downbeat) / (a.beat * 4)) * a.beat * 4 - a.beat / 2 : b.at - span * 0.35;
-  const x = t => (t - left) / span * w;
-  if (b.peaks) {
-    const { v, rate } = b.peaks; g.fillStyle = BONE; g.globalAlpha = 0.62;
-    for (let px = 0; px < w; px += 2) {
-      let m = 0; for (let i = Math.max(0, Math.floor((left + px / w * span) * rate)), e = (left + (px + 2) / w * span) * rate; i < e; i++) if (v[i] > m) m = v[i];
-      const y = m * (H / 2 - 16); if (left + px / w * span >= 0) g.fillRect(px, mid - y, 1.5, Math.max(1, y * 2));
-    }
-    g.globalAlpha = 1;
+  const a = b.a, { left, span, first } = b, right = left + span, x = t => (t - left) / span * w, beatW = a.beat / span * w, bar = a.beat * 4;
+  if (b.peaks) { g.fillStyle = '#9d9b98'; drawWave(b, g, w, H / 2, H / 2 - 22); }
+  if (beatW > 11) for (let n = Math.ceil((left - first) / a.beat); first + n * a.beat < right; n++) if (n % 4) { g.fillStyle = '#7f8595'; g.fillRect(x(first + n * a.beat) - 0.75, 22, 1.5, H - 44); }
+  let every = 1; while (every * beatW * 4 < 90) every *= 2; // from far away only every 2nd, 4th, 8th 1
+  b.ones = [];
+  for (let n = Math.ceil((left - first - bar) / bar / every) * every; first + n * bar < right + bar; n += every) {
+    const t = first + n * bar, px = x(t); if (t < -0.02 || t > a.duration) continue;
+    g.fillStyle = HOT; g.fillRect(px - 1.5, 0, 3, H - 10);
+    // The handle: this is what can be dragged.
+    g.beginPath(); g.roundRect(px - 17, H - 30, 34, 26, 8); g.fill();
+    g.fillStyle = '#0f1014'; g.font = '800 15px system-ui'; g.textAlign = 'center'; g.fillText('1', px, H - 11.5); g.textAlign = 'start';
+    g.fillRect(px - 11.5, H - 22, 1.5, 10); g.fillRect(px + 10, H - 22, 1.5, 10);
+    b.ones.push({ x: px, t });
   }
-  for (let n = Math.ceil((left - a.first_downbeat) / a.beat); a.first_downbeat + n * a.beat < left + span; n++) {
-    const px = x(a.first_downbeat + n * a.beat), one = n % 4 === 0;
-    g.fillStyle = one ? HOT : GREY; g.fillRect(px - (one ? 1.5 : 0.75), one ? 0 : 24, one ? 3 : 1.5, H);
-    if (one && n >= 0) { g.font = '700 13px system-ui'; g.fillText('1', px + 7, H - 8); }
-  }
-  for (const d of a.drops) if (d > left - span && d < left + span) flag(g, x(d), w * 9, 'DROP');
-  g.fillStyle = BONE; const p = x(b.at); g.fillRect(p - 1, 0, 2, H); g.beginPath(); g.moveTo(p - 7, 0); g.lineTo(p + 7, 0); g.lineTo(p, 10); g.fill();
+  // While the 1 is on its way, the drop goes to the bar line it would get.
+  const line = d => b.aim === null ? d : first + Math.round((d + 0.01 - first) / bar) * bar;
+  for (const d of a.drops) if (line(d) > left - span && line(d) < right) flag(g, x(line(d)), w * 9, 'DROP');
+  g.fillStyle = '#fff'; const p = x(b.at); g.fillRect(p - 1, 0, 2, H - 32); g.beginPath(); g.moveTo(p - 8, 0); g.lineTo(p + 8, 0); g.lineTo(p, 12); g.fill();
 }
 function drawWhole(b) {
   const { g, w, H } = canvas($('over')); if (!w) return;
   const a = b.a, x = t => t / a.duration * w, wave = a.waveform || [], mid = H / 2 + 6;
-  for (let t = a.first_downbeat; t < a.duration; t += a.beat * 32) { g.fillStyle = '#3b3f4b'; g.fillRect(x(t), 0, 1, H); } // a line every 8 bars
+  (a.busy || []).forEach((v, i) => { // softly behind the wave: where a lot is going on
+    const at = n => Math.round(x(a.first_downbeat + n * a.beat * 2)); g.fillStyle = `rgb(255 208 46 / ${(v * v * 0.24).toFixed(3)})`; g.fillRect(at(i), 0, at(i + 1) - at(i), H);
+  });
+  for (let t = b.first; t < a.duration; t += a.beat * 32) { g.fillStyle = '#3b3f4b'; g.fillRect(x(t), 0, 1, H); } // a line every 8 bars
   for (let px = 0; px < w; px += 3) {
     const y = Math.max(1, (wave[Math.floor(px / w * wave.length)] || 0) * (H / 2 - 12));
-    g.fillStyle = x(b.at) > px ? HOT : GREY; g.fillRect(px, mid - y, 2, y * 2);
+    g.fillStyle = x(b.at) > px ? HOT : '#878c9b'; g.fillRect(px, mid - y, 2, y * 2);
   }
   a.drops.forEach((d, i) => { g.fillStyle = HOT; g.fillRect(x(d) - 1, 0, 2, H); if (!i) flag(g, x(d), w, 'DROP'); });
-  g.fillStyle = BONE; g.fillRect(x(b.at) - 1.5, 0, 3, H);
+  const l = Math.max(0, x(b.left)), r = Math.min(w, x(b.left + b.span)); // what the big wave shows
+  g.strokeStyle = '#f5f1e6b0'; g.lineWidth = 1.5; g.beginPath(); g.roundRect(l + 1, 1, Math.max(4, r - l - 2), H - 2, 6); g.stroke();
+  g.fillStyle = '#fff'; g.fillRect(x(b.at) - 1.5, 0, 3, H);
 }
-const seek = t => { t = Math.min(beat.a.duration - 0.3, Math.max(0, t)); if (beat.playing) beat.play(t); else { beat.at = t; beat.draw(); } };
+const seek = t => { t = Math.min(beat.a.duration - 0.3, Math.max(0, t)); if (beat.playing) beat.play(t); else { beat.goTo(t); beat.draw(); } };
 $('b-play').onclick = () => { if (beat.playing) beat.stop(); else beat.play(); };
 on('b-yes', async () => {
   const song = songOf(beat.song), title = $('b-title').value.trim(), artist = $('b-artist').value.trim();
@@ -1172,25 +1510,110 @@ on('b-yes', async () => {
   if (title !== song.title || artist !== (song.artist || '')) await call('PATCH', `/api/songs/${song.id}`, { title, artist });
   await beat.send({ confirm: true }, () => { recheck = false; toast('Beat locked in'); scrollTo(0, 0); });
 });
-for (const b of all('[data-nudge]')) b.onclick = () => beat.change(b, { nudge: Number(b.dataset.nudge) });
+for (const b of all('[data-nudge]')) b.onclick = () => run(b, () => beat.step(async () => { await beat.send({ nudge: Number(b.dataset.nudge) }); await beat.keepDrop(beat.drop); }));
 // Take the time of the finger going down, not of the click that follows it.
 let pressed = 0;
 $('b-tap').addEventListener('pointerdown', e => { pressed = e.timeStamp; });
 $('b-tap').onclick = e => tapOne(e.currentTarget, performance.now() - pressed < 700 ? pressed : e.timeStamp);
 function tapOne(btn, when) {
-  if (!beat.playing) return beat.play();
-  beat.change(btn, { downbeat: beat.ear(when) }, () => toast('Beat 1 moved'));
+  const said = () => toast('Beat 1 moved');
+  if (beat.playing) { // tapped along: the nearest measured beat is meant, or without those the nearest hit
+    const t = beat.ear(when); return beat.change(btn, { downbeat: beat.a.tempo_ok ? t : hitNear(beat.peaks, t, 0.05) ?? t }, said);
+  }
+  const t = onHit(beat.at), step = t - beat.at;
+  return run(btn, () => beat.step(() => beat.place(t), () => { beat.at += step; beat.left += step; said(); }));
 }
-$('b-drop').onclick = e => beat.change(e.currentTarget, { drop: beat.ear() }, () => toast('Drop marked'));
+$('b-drop').onclick = e => beat.change(e.currentTarget, { drop: beat.ear() }, () => { beat.drop = beat.a.drops[0] ?? null; toast('Drop marked'); });
+on('b-undo', async () => {
+  const was = beat.past.at(-1);
+  await beat.place(was.first, was.drop);
+  beat.drop = was.drop; beat.past.pop(); beat.draw();
+});
 $('b-bpm').oninput = e => { e.target.dirty = true; };
 $('b-tempo').addEventListener('submit', e => {
   e.preventDefault();
   const bpm = Number($('b-bpm').value), btn = $('b-tempo').querySelector('button');
   if (!(bpm >= 40 && bpm <= 300)) return complain(btn, 'Type a tempo between 40 and 300.');
-  beat.change(btn, { bpm }, () => { $('b-bpm').dirty = false; $('b-bpm').blur(); toast(`Tempo set to ${bpm}`); });
+  beat.change(btn, { bpm }, () => { beat.past = []; beat.drop = beat.a.drops[0] ?? null; $('b-bpm').dirty = false; $('b-bpm').blur(); toast(`Tempo set to ${bpm}`); }); // it listened again, so there is nothing to go back to
 });
-$('over').addEventListener('pointerdown', e => { const r = e.currentTarget.getBoundingClientRect(); seek((e.clientX - r.left) / r.width * beat.a.duration); });
+const across = e => { const r = e.currentTarget.getBoundingClientRect(); return (e.clientX - r.left) / r.width; }; // 0 at the left edge, 1 at the right
+$('over').addEventListener('pointerdown', e => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); seek(across(e) * beat.a.duration); });
+$('over').addEventListener('pointermove', e => { if (!e.currentTarget.hasPointerCapture(e.pointerId)) return; beat.hold(); seek(across(e) * beat.a.duration); });
+for (const type of ['pointerup', 'pointercancel']) $('over').addEventListener(type, () => beat.letGo());
 $('over').addEventListener('keydown', e => { const d = { ArrowLeft: -4, ArrowRight: 4 }[e.key]; if (d) { e.preventDefault(); seek(beat.at + d * beat.a.beat); } });
+
+// The big wave is held like a record: it goes where the hand goes, and the sound waits until it is let go.
+const hands = new Map(); // the mouse, or every finger: where it is, 0..1
+let held = null; // what they hold: the wave, a 1 (`one` is its time), or two fingers that zoom
+// The hit under a place, if there is one within ten dots of the screen. Close up that is less than a millisecond, so nothing pulls any more.
+const onHit = t => (beat.peaks && hitNear(beat.peaks, t, Math.min(0.06, beat.span / $('zoom').clientWidth * 10))) ?? t;
+const oneAt = e => { const r = $('zoom').getBoundingClientRect(), x = e.clientX - r.left, near = beat.ones.filter(o => Math.abs(o.x - x) <= 22); return e.clientY > r.bottom - 38 && beat.aim === null ? near.sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x))[0]?.t : undefined; };
+function moveBig(e) {
+  const at = across(e), big = e.currentTarget;
+  if (!hands.has(e.pointerId)) { big.style.cursor = oneAt(e) === undefined ? '' : 'ew-resize'; return; }
+  hands.set(e.pointerId, at);
+  if (!held) return;
+  if (held.apart) {
+    const [a, b] = [...hands.values()], mid = (a + b) / 2;
+    beat.zoom(held.span * held.apart / Math.max(0.02, Math.abs(a - b)) / beat.span, mid);
+    return;
+  }
+  if (!held.moved) {
+    if (Math.abs(at - held.x) * big.clientWidth < 3) return;
+    held.moved = true;
+  }
+  const by = (at - held.x) * beat.span;
+  if (held.one !== undefined) { const t = held.one + by; beat.aim = e.altKey ? t : onHit(t); }
+  else { beat.at = Math.min(beat.a.duration, Math.max(0, held.at - by)); beat.left = held.left + beat.at - held.at; }
+  beat.draw();
+}
+function dropBig(e) {
+  const was = held, at = hands.get(e.pointerId);
+  hands.delete(e.pointerId);
+  if (!was || at === undefined) return;
+  held = null;
+  if (was.apart) return beat.letGo();
+  if (was.moved && beat.aim !== null && e.type === 'pointerup') return run($('zoom'), async () => {
+    try { await beat.step(() => beat.place(beat.aim), () => toast('Beat 1 moved')); } finally { beat.letGo(); }
+  });
+  beat.aim = null;
+  // Pressed without dragging: the white line goes there.
+  if (!was.moved && was.one === undefined && e.type === 'pointerup') beat.at = Math.min(beat.a.duration, Math.max(0, beat.left + at * beat.span));
+  beat.draw(); beat.letGo();
+}
+$('zoom').addEventListener('pointerdown', e => {
+  if (e.button || !beat.song) return;
+  e.currentTarget.setPointerCapture(e.pointerId); hands.set(e.pointerId, across(e)); beat.hold();
+  const [a, b] = [...hands.values()];
+  if (hands.size === 2) { beat.aim = null; held = { apart: Math.max(0.02, Math.abs(a - b)), span: beat.span }; }
+  else if (hands.size === 1) held = { x: a, one: oneAt(e), at: beat.at, left: beat.left, moved: false };
+});
+$('zoom').addEventListener('pointermove', moveBig);
+$('zoom').addEventListener('pointerup', dropBig); $('zoom').addEventListener('pointercancel', dropBig);
+let rolled = 0, rollTimer;
+$('zoom').addEventListener('wheel', e => {
+  const unit = e.deltaMode ? 16 : 1, dy = e.deltaY * unit, dx = e.shiftKey && !e.deltaX ? dy : e.deltaX * unit;
+  if (e.ctrlKey || e.metaKey) { e.preventDefault(); beat.zoom(Math.exp(Math.max(-30, Math.min(30, dy)) * 0.01), across(e)); return; } // a pinch on the trackpad comes in like this too
+  // Up and down belongs to the page, unless two fingers are on their way sideways already.
+  if (Math.abs(dx) <= Math.abs(dy) && !e.shiftKey && e.timeStamp - rolled > 150) return;
+  e.preventDefault(); rolled = e.timeStamp; beat.hold();
+  const was = beat.at; beat.at = Math.min(beat.a.duration, Math.max(0, was + dx / e.currentTarget.clientWidth * beat.span)); beat.left += beat.at - was; beat.draw();
+  clearTimeout(rollTimer); rollTimer = setTimeout(() => beat.letGo(), 250);
+}, { passive: false });
+// Safari's engine, so the window of the Mac app, has its own word for a pinch on the trackpad.
+let pinched = null;
+$('zoom').addEventListener('gesturestart', e => { e.preventDefault(); pinched = hands.size ? null : { span: beat.span, at: across(e) }; });
+$('zoom').addEventListener('gesturechange', e => { e.preventDefault(); if (pinched) beat.zoom(pinched.span / e.scale / beat.span, pinched.at); });
+$('zoom').addEventListener('gestureend', e => { e.preventDefault(); pinched = null; });
+$('zoom').addEventListener('keydown', e => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key], by = { '+': 0.5, '=': 0.5, '-': 2 }[e.key];
+  if (e.metaKey || e.ctrlKey || !step && !by && e.key !== 'Enter') return;
+  e.preventDefault();
+  if (by) beat.zoom(by);
+  else if (e.key === 'Enter') tapOne($('b-tap'), e.timeStamp);
+  else { const t = Math.min(beat.a.duration - 0.3, Math.max(0, beat.at + step * (e.shiftKey ? beat.a.beat : beat.span / 40))), left = beat.left + t - beat.at; if (beat.playing) beat.play(t); else { beat.at = t; beat.left = left; beat.draw(); } }
+});
+$('b-in').onclick = () => beat.zoom(0.5); $('b-out').onclick = () => beat.zoom(2);
 new ResizeObserver(() => beat.song && beat.draw()).observe($('m-beat'));
 addEventListener('keydown', e => { // space plays, but never steals the key from a button or a text box
   if (e.key === ' ' && beat.song && !$('m-beat').hidden && !$('make').hidden && !document.querySelector('dialog[open]') && !e.target.closest('button, input, textarea, select, a, summary')) { e.preventDefault(); $('b-play').click(); }
@@ -1215,10 +1638,35 @@ function paintClips() {
   if (document.activeElement !== $('c-term')) $('c-term').value = M.term;
   const words = $('c-hooks');
   if (words.song !== M.song || document.activeElement !== words) { words.song = M.song; words.value = M.words[M.song] || ''; }
+  paintLook();
   const bad = c.problems || [];
   show($('c-prob'), bad.length && M.mode !== 'stock'); txt($('c-prob').firstElementChild, `${plural(bad.length, "file")} I can't use`);
   sync($('c-prob').lastElementChild, bad, p => p.name + p.why, p => h('li', {}, h('b', {}, p.name), ` ${p.why}`));
 }
+// Each switch on the page is one or more transitions of the video maker. A plain cut is always allowed.
+const WAYS = { zoom: ['Zoom punches', 'zoom'], hits: ['Flash and glitch', 'flash', 'glitch', 'shake'], whip: ['Whips', 'whip'], fade: ['Smooth fades', 'fade'] };
+const PACES = { calm: 'Slower pictures all the way.', auto: 'Fast where the song is busy, slower where it chills out.', hard: 'Faster pictures all the way.' };
+const MOST = 30; // videos at once
+const waysOn = () => Object.keys(WAYS).filter(k => !M.ways || M.ways.includes(k));
+$('m-ways').querySelector('.opts').append(...Object.entries(WAYS).map(([k, [name]]) => h('label', {}, h('input', { type: 'checkbox', value: k, onchange: e => { M.ways = Object.keys(WAYS).filter(x => x === k ? e.target.checked : waysOn().includes(x)); keepM(); paint(); } }), h('span', {}, icon('check'), name))));
+function paintLook() {
+  // What the last videos were made with, also when this browser does not remember it. What is pressed here after that counts.
+  const look = S.settings.look, key = JSON.stringify(look);
+  if (look && M.look !== key) { M.look = key; if (PACES[look.pace]) M.pace = look.pace; if (look.transitions) M.ways = Object.keys(WAYS).filter(k => WAYS[k].slice(1).some(t => look.transitions.includes(t))); keepM(); }
+  const n = M.count, ways = waysOn();
+  for (const r of all('[name=many]')) r.checked = Number(r.value) === n;
+  if (document.activeElement !== $('m-num')) $('m-num').value = n;
+  txt($('m-many-t'), n === 1 ? 'Just one.' : `One a day, enough for ${n} days.`);
+  for (const r of all('[name=pace]')) r.checked = r.value === M.pace;
+  txt($('m-pace-t'), PACES[M.pace]);
+  for (const b of all('input', $('m-ways'))) b.checked = ways.includes(b.value);
+  txt($('m-ways-t'), ways.length ? 'Plain cuts are always in there too.' : 'Only plain cuts.');
+  txt($('go-one').firstChild, `Make ${plural(n, 'video')}`); txt($('go-one').lastChild, n === 1 ? 'You see it first. Nothing goes out by itself.' : 'You see them first. Nothing goes out by itself.');
+}
+for (const r of all('[name=many]')) r.onchange = () => { M.count = Number(r.value); keepM(); paint(); };
+for (const r of all('[name=pace]')) r.onchange = () => { M.pace = r.value; keepM(); paint(); };
+$('m-num').oninput = e => { const n = Math.round(Number(e.target.value)); if (n >= 1) { M.count = Math.min(MOST, n); keepM(); paint(); } };
+$('m-num').onchange = e => { e.target.value = M.count; };
 for (const r of all('input[name=mode]')) r.onchange = () => { M.mode = r.value; keepM(); clearError($('go-one')); paint(); };
 $('c-mix').onchange = e => { M.mix = e.target.checked; keepM(); paint(); };
 $('c-term').oninput = e => { M.term = e.target.value; keepM(); };
@@ -1276,16 +1724,15 @@ async function makeVideos(count) {
   if (mode === 'pick' && !clips.picked.size) throw new Error('Choose at least one clip first.');
   if (mode === 'folder' && !c.count) throw new Error(c.reading ? 'I am still reading your clips. Try again in a moment.' : 'Your clips folder is empty. Add some clips first.');
   if ((mode === 'stock' || mode === 'mix') && !S.keys.pixabay) throw new Error('Stock clips need a free key first. Press "Set it up".');
-  const hooks = (M.words[M.song] || '').split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [] };
+  const hooks = (M.words[M.song] || '').split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [], pace: M.pace, transitions: ['cut', ...waysOn().flatMap(k => WAYS[k].slice(1))] };
   if ((mode === 'stock' || mode === 'mix') && M.term.trim()) body.stock_term = M.term.trim();
   if (hooks.length) body.hooks = hooks;
   const { video_ids } = await call('POST', '/api/batches', body);
   clearError($('c-up')); await refresh();
   R.batch = videoOf(video_ids[0])?.batch_id ?? null; P.only = null; P.mine = false;
-  go('review');
+  go(`review/edit/${video_ids[0]}`);
 }
-on('go-one', () => makeVideos(1));
-on('go-month', () => makeVideos(28));
+on('go-one', () => makeVideos(M.count));
 
 /* ---------- Review ---------- */
 const R = { batch: null, seen: new Set() };
@@ -1301,12 +1748,13 @@ const seenKey = v => `${v.id} ${version(v)}`;
 const wasSeen = v => R.seen.has(seenKey(v));
 const watching = (v, el) => { if (el.currentTime / el.duration > 0.6 && !wasSeen(v)) { R.seen.add(seenKey(v)); paint(); } };
 const percent = p => Math.max(4, Math.min(100, (p > 1 ? p : (p || 0) * 100)));
-const thumbUrl = v => `/api/videos/${v.id}/thumb?v=${version(v)}`;
+const coverTicks = new Map(); // the thumb shows the cover, and that can change without a new version of the file
+const thumbUrl = v => `/api/videos/${v.id}/thumb?v=${version(v)}${coverTicks.has(v.id) ? '.' + coverTicks.get(v.id) : ''}`;
 
 let playing = null; // the one video that is allowed to play
 function stopVideos() {
   if (playing) { playing.el.pause(); playing.el.remove(); playing.card.removeAttribute('data-on'); playing.card.querySelector('.line').style.width = '0'; playing.card.querySelector('.play use').setAttribute('href', '#i-play'); playing = null; }
-  $('ed-media').querySelector('video')?.pause();
+  $('ed-video').pause();
 }
 function playCard(card, id) {
   if (playing?.id === id) {
@@ -1348,7 +1796,7 @@ function patchCard(card, v, no) {
   txt(wait.firstElementChild, { queued: 'Up next', rendering: 'Making it', failed: "This one didn't work" }[v.status]);
   wait.querySelector('i').style.width = percent(v.progress) + '%';
   show(card.querySelector('.seen'), wasSeen(v)); txt(card.querySelector('.no'), no);
-  attr(edit, 'aria-label', `Edit video ${no}`); show(edit, ready); txt(edit, onCalendar(v) ? 'Open' : 'Edit'); show(mix, !making(v) && !onCalendar(v));
+  attr(edit, 'aria-label', `Edit video ${no}`); txt(edit, onCalendar(v) ? 'Open' : 'Edit'); show(mix, !making(v) && !onCalendar(v));
   if (v.status === 'failed') { if (card.dataset.why !== v.error) { card.dataset.why = v.error || ''; clearError(play).append(errorLine(v.error || 'Press New clips to try again.')); } }
   else if ('why' in card.dataset) { delete card.dataset.why; clearError(play); }
 }
@@ -1362,7 +1810,14 @@ async function removeVideo(id) {
 const todo = () => (P.only ? P.only.map(videoOf) : thisBatch()?.videos || []).filter(v => v?.status === 'ready' && !onCalendar(v));
 
 paintView.review = () => {
-  const b = thisBatch(), posting = route().extra === 'post';
+  editor.notice();
+  const b = thisBatch(), posting = route().extra === 'post', one = editing();
+  if (!route().extra && b && b.id === editor.fresh) { // just made: straight to the first one, nobody has to look for it
+    editor.fresh = null; editor.back = 'review';
+    return location.replace('#review/edit/' + encodeURIComponent(b.videos[0].id));
+  }
+  show($('r-edit'), one !== null);
+  if (one !== null) { show($('r-list'), false); show($('r-post'), false); if (!videoOf(one)) go('review'); return; }
   if (posting && b && !todo().length) { P.only = null; if (!todo().length) return go('review'); }
   show($('r-list'), !posting); show($('r-post'), posting && b);
   if (posting) return b ? paintPost() : go('review');
@@ -1395,84 +1850,596 @@ $('r-batch').onchange = e => { R.batch = batches().find(b => String(b.id) === e.
 $('r-partial').onclick = () => { P.only = null; go('review/post'); };
 $('r-next').onclick = () => { P.only = null; };
 
-/* ---------- edit one video ---------- */
+/* ---------- the editor: one video, on a page of its own ---------- */
+// Cuts, words on the video and look go through a draft that the program keeps: every change gives a new preview within seconds, and
+// going on makes it the real video. Caption, tags and cover count as soon as they are typed or picked.
+const LEVELS = ['Very slow', 'Slow', 'Medium', 'Fast', 'Wild'];
+const COMES_IN = { cut: 'Cut', zoom: 'Zoom', flash: 'Flash', glitch: 'Glitch', shake: 'Shake', whip: 'Whip', fade: 'Fade' };
+const CHANGES = { 'Zoom punches': ['zoom'], 'Flash and glitch': ['flash', 'glitch', 'shake'], Whips: ['whip'], 'Smooth fades': ['fade'] };
+const COLOURS = { none: ['As filmed', '#8d8f98'], punch: ['Punchy', '#ff5a36'], warm: ['Warm', '#f2a950'], cold: ['Cold', '#6fa8e8'], mono: ['Black and white', '#e8e8e8'] };
+const ARTWORK = { none: 'None', corner: 'Small', center: 'Big', poster: 'Tilted', endcard: 'Last 2 bars' };
+const CAPTION_MOST = { tiktok: 2200, instagram: 2200, youtube: 5000, facebook: 5000 }, TAGS_MOST = 500;
+const FPS = 30;
+const editing = () => { const [view, extra, id] = location.hash.slice(1).split('/'); return view === 'review' && extra === 'edit' ? decodeURIComponent(id || '') : null; };
+const planned = v => Object.keys(v?.captions || {}).length > 0; // before that there is nothing to change yet
+const setOf = id => batches().find(b => b.videos.some(v => v.id === id))?.videos || [];
+const howLong = beats => ({ 8: '2 bars', 4: '1 bar', 2: 'half a bar', 1: '1 beat', 0.5: 'half a beat' })[beats] || plural(Math.round(beats * 100) / 100, 'beat');
+// YouTube counts a tag with a space in it as 2 more, and the comma between two tags as 1.
+const tagSize = tags => tags.reduce((n, t) => n + t.length + (t.includes(' ') ? 2 : 0), Math.max(0, tags.length - 1));
+const pick = (name, value) => { for (const r of all(`input[name="${name}"]`)) if (r.checked !== (r.value === value)) r.checked = r.value === value; };
+const radios = (box, name, options, onpick) => box.replaceChildren(...options.map(([value, ...kids]) => h('label', {}, h('input', { type: 'radio', name, value, onchange: e => onpick(value, e.target) }), h('span', {}, kids))));
+
+// A box as high as its text, so nothing of a caption is hidden. Measured again only when the text or the width is another one.
+function grow(el) {
+  const now = `${el.value}|${el.clientWidth}`; if (el.grown === now || !el.clientWidth) return; el.grown = now;
+  el.style.height = 'auto'; const need = el.scrollHeight + el.offsetHeight - el.clientHeight; el.style.height = need > el.offsetHeight + 2 ? Math.min(need, 230) + 'px' : '';
+}
+
 const editor = {
-  id: null, tab: null, was: null,
-  open(id) { stopVideos(); this.id = id; this.media = null; clearError($('ed-save')); this.fill(); this.paint(); if (!$('edit').open) $('edit').showModal(); },
-  fill() {
-    const v = videoOf(this.id), caps = PLATFORMS.filter(p => v.captions?.[p]);
-    this.was = { hook: v.hook || '', captions: structuredClone(v.captions || {}) };
-    $('ed-hook').value = this.was.hook;
-    if (!caps.includes(this.tab)) this.tab = caps[0];
-    show($('ed-tabs').parentElement, caps.length);
-    $('ed-tabs').replaceChildren(...caps.map(p => h('label', {}, h('input', { type: 'radio', name: 'cap', '.checked': p === this.tab, 'aria-label': NAMES[p], onchange: () => { this.tab = p; this.tabs(); } }), h('span', { title: NAMES[p] }, logo(p)))));
-    $('ed-caps').replaceChildren(...caps.map(p => h('div', { class: 'tight', 'data-p': p },
-      p === 'youtube' && h('label', { class: 'field' }, h('span', { class: 'small dim' }, 'YouTube title'), h('input', { type: 'text', maxlength: 100, 'data-k': 'title', '.value': v.captions[p].title || '' })),
-      h('textarea', { 'aria-label': `${NAMES[p]} caption`, maxlength: p === 'youtube' ? 5000 : 2200, 'data-k': 'caption', '.value': v.captions[p].caption || '', rows: 6 }))));
-    this.tabs();
+  desks: new Map(), // what is open or half done, per video: leaving the page loses nothing
+  d: null, back: 'review', going: null, line: Promise.resolve(), known: null, fresh: null,
+
+  open(id) { this.back = route().view === 'calendar' ? 'calendar' : 'review'; go('review/edit/' + encodeURIComponent(id)); },
+  desk(id) {
+    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, sel: null, zoom: innerWidth < 600 ? 2 : 1, at: 0, turn: 0, loaded: -1, sending: 0, played: 0, retry: 0, tick: 0, touched: new Set(), shared: new Set(), dirty: new Set(), text: {}, same: true, title: '', tags: [], hook: '', kept: false, saved: false });
+    return this.desks.get(id);
   },
-  tabs() { for (const d of $('ed-caps').children) show(d, d.dataset.p === this.tab); },
-  changes() {
-    const out = {}, hook = $('ed-hook').value.trim(); if (!this.id) return out;
-    if (hook !== this.was.hook) out.hook = hook;
-    for (const f of all('[data-k]', $('ed-caps'))) { const p = f.closest('[data-p]').dataset.p, k = f.dataset.k; if (f.value !== (this.was.captions[p][k] || '')) ((out.captions ||= {})[p] ||= { ...this.was.captions[p] })[k] = f.value; }
-    return out;
+  enter(v) {
+    const d = this.d = this.desk(v.id);
+    Object.assign(d, { stamp: '', sel: null, source: null, at: 0, drawn: '' });
+    all('.err', $('r-edit')).forEach(e => e.remove());
+    this.tab = this.tab || PLATFORMS[0]; $('ed-tag').value = '';
+    const el = $('ed-video'); el.pause(); el.removeAttribute('src'); el.removeAttribute('poster'); el.load(); show($('ed-still'), false);
+    if (this.back === 'review') R.batch = v.batch_id;
   },
-  dirty() { return Object.keys(this.changes()).length > 0; },
-  async save() {
-    const { captions, hook } = this.changes(), url = `/api/videos/${this.id}`;
-    if (captions) { await call('PATCH', url, { captions }); Object.assign(this.was.captions, captions); }
-    if (hook != null) await call('PATCH', url, { hook });
-    if (captions || hook != null) { this.was.hook = $('ed-hook').value.trim(); await refresh(); toast(hook != null ? 'Saved. Making it again.' : 'Saved'); }
+  leave() {
+    const d = this.d; this.d = null; this.going = null; $('ed-video').pause(); clearTimeout(this.timer);
+    this.keep(d).then(again => again && toast("Saved. I'm making the full version now."), e => toast(`Not saved yet: ${e.message}`));
   },
-  async leave() { // never throw away typed words without asking
-    if (this.dirty() && await ask({ title: 'Save your changes?', text: 'You changed some words.', yes: 'Save', no: "Don't save", bad: false })) await this.save();
+
+  /* ----- to the program ----- */
+  write(work) { const next = this.line.then(work); this.line = next.catch(() => {}); return next; }, // one after the other, in the order they were pressed
+  take(video) { if (video?.id) { S.videos = S.videos.map(v => v.id === video.id ? video : v); lastText = ''; } },
+  // What was pressed stays as pressed until the answer is here, so nothing jumps back in between.
+  async change(d, body) {
+    this.going = null; d.sending++; d.turn++; d.played = 0; d.saved = false; this.paint();
+    try { d.view = await this.write(() => call('POST', `/api/videos/${d.id}/edit`, body)); }
+    catch (e) { d.loaded = d.loaded === d.turn - 1 ? d.turn : d.loaded; throw e; } // nothing changed: the preview that is here still counts
+    finally { d.sending--; this.paint(); this.look(d); }
   },
-  shown() { return batches().find(x => x.videos.some(v => v.id === this.id))?.videos || []; },
-  async step(d) { const list = this.shown(), next = list[list.findIndex(v => v.id === this.id) + d]; if (next) { await this.leave(); this.open(next.id); } },
+  // For everything that is no button: the same, with the refusal shown in the same card.
+  async set(from, body, what) {
+    const d = this.d; clearError(from); if (what) this.touch(d, what);
+    try { await this.change(d, body); } catch (e) { complain(from, e.message, e.status); }
+  },
+  touch(d, what) { d.touched.add(what); d.shared.delete(what); if (what === 'caption') d.kept = false; },
+  async load(d) {
+    const { turn } = d;
+    try { const view = await call('GET', `/api/videos/${d.id}/edit`); if (turn !== d.turn || d.sending) return; d.view = view; d.why = ''; }
+    catch (e) { if (turn === d.turn) { d.view = null; d.why = e.message; } }
+    if (d === this.d) { this.paint(); this.look(d); }
+  },
+  // While a preview is being made: ask how far it is, then fetch it whole, so that it plays on even when the program throws it away.
+  look(d) {
+    clearTimeout(this.timer); const { view, turn } = d; if (d !== this.d || d.sending || !view) return;
+    const still = () => d === this.d && turn === d.turn && !d.sending;
+    if (view.state === 'making') this.timer = setTimeout(async () => {
+      try { const now = await call('GET', `/api/videos/${d.id}/edit`); if (!still()) return; d.view = now; this.paint(); } catch { /* the next look will tell */ }
+      if (still()) this.look(d);
+    }, 350);
+    else if (view.state === 'ready' && view.changed && d.loaded !== turn) (async () => {
+      try {
+        const res = await fetch(`/api/videos/${d.id}/edit/file?n=${view.n}`); if (!res.ok) throw new Error();
+        const file = await res.blob(); if (!still()) return;
+        const old = d.blob; d.blob = URL.createObjectURL(file); d.loaded = turn; this.paint(); if (old) URL.revokeObjectURL(old);
+      } catch { if (still()) this.timer = setTimeout(() => this.load(d), 1500); }
+    })();
+  },
+  words(d) {
+    const youtube = { tags: d.tags, ...d.title.trim() && { title: d.title.trim() } };
+    return d.same ? { captions: { all: { caption: d.text[PLATFORMS[0]] || '' }, youtube }, same: true }
+      : { captions: Object.fromEntries(PLATFORMS.map(p => [p, { caption: d.text[p] || '', ...p === 'youtube' && youtube }])), same: false };
+  },
+  async sendWords(d, keep = false) {
+    clearTimeout(d.soon); d.soon = null;
+    const mine = ['caption', 'title', 'tags'].filter(k => d.dirty.has(k)); if (!mine.length && !keep || !planned(videoOf(d.id))) return;
+    for (const k of mine) d.dirty.delete(k);
+    d.saving = (d.saving || 0) + 1; this.say();
+    try { this.take(await this.write(() => call('PATCH', `/api/videos/${d.id}`, { ...this.words(d), keep }))); d.saved = true; if (d === this.d) clearError($('ed-cap')); }
+    catch (e) { for (const k of mine) d.dirty.add(k); d.retry = e.status ? Infinity : Date.now() + 3000; throw e; }
+    finally { d.saving--; this.paint(); }
+  },
+  async sendHook(d) {
+    clearTimeout(d.soonHook); d.soonHook = null; if (!d.dirty.has('hook') || !planned(videoOf(d.id))) return;
+    d.dirty.delete('hook');
+    if (d.view && d.hook.trim() === d.view.hook.text) return;
+    try { await this.change(d, { hook: { text: d.hook.trim() } }); } catch (e) { d.dirty.add('hook'); d.retry = e.status ? Infinity : Date.now() + 3000; throw e; }
+  },
+  typed(what, d = this.d) {
+    d.dirty.add(what); d.retry = 0; this.touch(d, what === 'hook' ? 'words' : 'caption');
+    const [timer, send, from, wait] = what === 'hook' ? ['soonHook', 'sendHook', 'ed-hook', 900] : ['soon', 'sendWords', what === 'caption' ? 'ed-cap' : 'ed-title', 700];
+    clearTimeout(d[timer]); d[timer] = setTimeout(() => this[send](d).catch(e => this.tell(d, from, e)), wait);
+    this.paint();
+  },
+  tell(d, from, e) { if (d === this.d) complain($(from), e.message, e.status); else toast(`Not saved yet: ${e.message}`); },
+  // Everything typed or changed becomes part of the video. Says whether it is made again.
+  async keep(d) {
+    await this.sendHook(d); await this.sendWords(d); await this.line;
+    if (!d.view?.changed) return false;
+    const watched = d.watched === d.turn; let v; d.saving = (d.saving || 0) + 1; this.say();
+    try { v = await this.write(() => call('POST', `/api/videos/${d.id}/edit/save`)); } finally { d.saving--; this.say(); }
+    this.take(v); if (watched && v?.id) R.seen.add(seenKey(v)); // the preview was watched, and this is the same video
+    d.view = { ...d.view, n: 0, changed: false, can_undo: false, state: 'same' }; d.saved = true; this.paint(); refresh();
+    return true;
+  },
+  // Words typed while the video was still being planned, or while the program was closed for a moment.
+  settle() {
+    for (const d of this.desks.values()) {
+      if (!d.dirty.size || d.soon || d.soonHook || d.sending || d.saving || Date.now() < d.retry || !planned(videoOf(d.id))) continue;
+      if (d === this.d) { this.sendHook(d).catch(e => this.tell(d, 'ed-hook', e)); this.sendWords(d).catch(e => this.tell(d, 'ed-cap', e)); } else this.keep(d).catch(() => {});
+    }
+  },
+
+  /* ----- going on ----- */
+  async next(only) { const d = this.d; await this.keep(d); if (d !== this.d) return; this.going = { only: only && [d.id] }; this.onward(); this.paint(); },
+  ahead(d, only) { return (only ? only.map(videoOf) : setOf(d.id)).filter(v => v && !onCalendar(v)); },
+  onward() { // when everything is ready, now or in a minute
+    if (!this.going || !this.d) return;
+    const { only } = this.going, d = this.d, list = this.ahead(d, only), ready = list.filter(v => v.status === 'ready');
+    if (list.some(making)) return;
+    this.going = null; if (!ready.length) return;
+    if (ready.length < list.length) toast(`${plural(list.length - ready.length, 'video')} didn't work. You find ${list.length - ready.length === 1 ? 'it' : 'them'} in Review.`);
+    R.batch = videoOf(d.id).batch_id; P.only = only || null; go('review/post');
+  },
+  step(by) { const list = setOf(this.d.id), v = list[list.findIndex(x => x.id === this.d.id) + by]; if (v) go('review/edit/' + encodeURIComponent(v.id)); },
+  async share(btn) {
+    const d = this.d, what = btn.dataset.share, others = this.ahead(d).filter(v => v.id !== d.id), n = others.length + 1, mine = d.hook.trim();
+    const own = what === 'words' ? others.filter(v => v.hook && v.hook !== mine).length : 0;
+    if (own && !await ask({ title: `The same words on all ${n}?`, text: `${plural(own, 'other video')} ${own === 1 ? 'has' : 'have'} words of ${own === 1 ? 'its' : 'their'} own. These take their place.`, yes: `Use for all ${n}`, bad: false })) return;
+    await this.keep(d); // the others get what is on the page, not what was there before
+    const { changed } = await call('POST', `/api/videos/${d.id}/share`, { video_ids: others.map(v => v.id), what: [what] }) || {};
+    d.touched.delete(what); d.shared.add(what); await refresh();
+    const many = plural(changed ?? others.length, 'more video');
+    toast(changed === 0 ? 'They all had it already' : { caption: `Caption, title and tags are on ${many} now`, cover: `${many} got this kind of cover`, words: `${many} got these words. I'm making them again.`, look: `${many} got this look. I'm making them again.` }[what]);
+  },
+
+  /* ----- the picture ----- */
+  get playing() { return !$('ed-video').paused && !$('ed-video').ended; },
+  toggle() {
+    const el = $('ed-video'); if (!this.d?.source) return;
+    if (this.playing) return el.pause();
+    if (el.duration && el.currentTime > el.duration - 0.1) el.currentTime = 0;
+    clearError($('ed-big')); el.play().catch(() => {});
+  },
+  seek(t) {
+    const d = this.d, el = $('ed-video'); if (!d) return;
+    d.at = Math.max(0, Math.min(t, this.seconds(d) - 0.03));
+    if (el.readyState && !el.seeking) el.currentTime = d.at; else d.want = d.at; // while it is still looking up one place, only the latest wish counts
+    this.head();
+  },
+  seconds(d) { return d.view ? d.view.frames / FPS : videoOf(d.id)?.duration || $('ed-video').duration || 1; },
+  // One player for the saved video and every preview. The last picture stays up until the new one is there: no black gap.
+  source(d, key, url, poster) {
+    if (d.source === key) return;
+    const el = $('ed-video'), on = this.playing, still = $('ed-still'); d.source = key;
+    if (el.videoWidth && el.readyState > 1) { still.width = el.videoWidth; still.height = el.videoHeight; still.getContext('2d').drawImage(el, 0, 0); show(still, true); }
+    if (!url) { el.removeAttribute('src'); el.load(); show(still, false); return; }
+    if (poster && !d.at) el.poster = poster; else el.removeAttribute('poster');
+    el.src = url;
+    el.onloadeddata = () => { if (d.at) el.currentTime = Math.min(d.at, el.duration - 0.05); else show(still, false); if (on) el.play().catch(() => {}); };
+  },
+  head() { // the line that shows where you are
+    const d = this.d; if (!d?.view) return;
+    const w = $('tl-in').clientWidth, frame = d.at * FPS, x = Math.min(1, frame / d.view.frames) * w, box = $('tl-box');
+    $('tl-head').style.transform = `translateX(${x}px)`;
+    txt($('ed-time'), `${clock(d.at)} / ${clock(this.seconds(d))}`); attr($('tl-wave'), 'aria-valuenow', Math.round(d.at)); attr($('tl-wave'), 'aria-valuetext', `${clock(d.at)} of ${clock(this.seconds(d))}`);
+    const now = d.view.sections.findLastIndex(s => s.at <= frame); all('.tl-part', $('tl-speed')).forEach((el, i) => attr(el, 'data-now', i === now));
+    if (this.playing && d.zoom > 1 && (x < box.scrollLeft || x > box.scrollLeft + box.clientWidth - 24)) box.scrollLeft = x - 24;
+  },
+  run() { const d = this.d; if (!d || !this.playing) return; d.at = $('ed-video').currentTime; this.head(); this.raf = requestAnimationFrame(() => this.run()); },
+
+  /* ----- painting ----- */
+  notice() { // a newest set that was not here before was made just now: Review opens it by itself
+    const sets = batches(), newest = sets[0];
+    if (this.known && newest && !this.known.has(newest.id)) this.fresh = newest.id;
+    this.known = new Set(sets.map(b => b.id));
+  },
   paint() {
-    if (!this.id) return;
-    const v = videoOf(this.id), list = this.shown(), i = list.indexOf(v);
-    if (!v) { this.id = null; $('edit').close(); return; }
-    // New words arrived from the other side (after New clips, say): show them, unless the person is typing.
-    if (!this.dirty() && JSON.stringify([v.hook || '', v.captions || {}]) !== JSON.stringify([this.was.hook, this.was.captions])) this.fill();
+    this.notice();
+    const id = editing(), v = id && videoOf(id);
+    if (this.d && this.d.id !== id) this.leave();
+    this.settle();
+    if (!v) return;
+    if (!this.d) this.enter(v);
+    const d = this.d, locked = onCalendar(v), list = setOf(id), i = list.indexOf(v), stamp = `${v.status} ${version(v)} ${planned(v)}`;
+    if (d.stamp !== stamp) { d.stamp = stamp; if (!d.sending) this.load(d); }
+    this.takeWords(d, v);
+
+    txt($('ed-back').lastElementChild, this.back === 'calendar' ? 'Calendar' : list.length > 1 ? 'All videos' : 'Review'); attr($('ed-back'), 'href', '#' + this.back);
     txt($('ed-h'), list.length > 1 ? `Video ${i + 1} of ${list.length}` : 'Your video');
     show($('ed-prev'), list.length > 1); show($('ed-next'), list.length > 1); $('ed-prev').disabled = i <= 0; $('ed-next').disabled = i >= list.length - 1;
-    const key = v.status === 'ready' ? version(v) : v.status + v.error;
-    if (this.media !== key) {
-      this.media = key;
-      $('ed-media').replaceChildren(v.status === 'ready'
-        ? h('video', { src: `/api/videos/${v.id}/file?v=${version(v)}`, poster: thumbUrl(v), controls: true, playsinline: true, preload: 'metadata', onplay: () => playing && stopVideos(), ontimeupdate: e => watching(v, e.target) })
-        : h('div', { class: 'vid', style: 'position:absolute;inset:0' }, h('div', { class: 'wait' }, h('span', {}, v.status === 'failed' ? v.error || "This one didn't work" : v.status === 'queued' ? 'Up next' : 'Making it'), h('div', { class: 'bar', hidden: v.status !== 'rendering' }, h('i')))));
+    show($('ed-undo'), !locked && d.view); $('ed-undo').disabled = !d.view?.can_undo; show($('ed-new'), !locked && d.view);
+    const live = S.posts.filter(p => p.video_id === v.id && post.active(p)), out = live.filter(p => p.status === 'posted'); // what was approved is what goes out
+    show($('ed-lock'), locked); txt($('ed-lock').lastElementChild, out.length ? `Already out on ${names(out)}, so it can't change any more.` : live.every(post.movable) ? 'On the calendar. Cancel its posts there to change it.' : "On the calendar, so it can't change right now.");
+    for (const el of all('.ed-opts, #ed-same-l, #tl-speed, .tl-song > *, .cv-kind, .cv-strip, #ed-look > :not(.ed-top)', $('r-edit'))) if (el.inert !== locked) el.inert = locked;
+    this.paintPicture(d, v);
+    this.paintWords(d, locked);
+    if (!d.sending) { this.paintCuts(d, v, locked); this.paintLook(d, v, locked); }
+    this.paintCover(d, v);
+    const many = locked ? 0 : this.ahead(d).length;
+    for (const b of all('[data-share]')) {
+      const what = b.dataset.share, done = d.shared.has(what);
+      show(b, many > 1 && planned(v)); attr(b, 'data-new', d.touched.has(what)); attr(b, 'data-done', done); txt(b, done ? `On all ${many}` : `Use for all ${many}`);
     }
-    const bar = $('ed-media').querySelector('.bar i'); if (bar) bar.style.width = percent(v.progress) + '%';
-    const locked = onCalendar(v); // what was approved is what goes out
-    const live = S.posts.filter(p => p.video_id === v.id && post.active(p)), out = live.filter(p => p.status === 'posted');
-    txt($('ed-lock').lastElementChild, out.length ? `Already out on ${names(out)}, so it can't change any more.` : live.every(post.movable) ? 'On the calendar. Cancel its posts there to change it.' : "On the calendar, so it can't change right now.");
-    show($('ed-lock'), locked); show($('ed-hint'), !locked); show($('ed-save'), !locked);
-    for (const f of [$('ed-hook'), ...all('[data-k]', $('ed-caps'))]) f.readOnly = locked;
-    show($('ed-only'), v.status === 'ready' && !locked && list.length > 1); show($('ed-mix'), !making(v) && !locked);
+    this.say(); this.onward();
+  },
+  say() { // the row at the bottom
+    const d = this.d, v = d && videoOf(d.id); if (!v) return;
+    const locked = onCalendar(v), list = this.ahead(d), wait = list.filter(making), ready = list.filter(x => x.status === 'ready'), going = !!this.going, many = setOf(d.id).length > 1;
+    const words = going ? (wait.length === 1 ? "Making the full version. I'll go on by myself." : `Making ${wait.length} videos. I'll go on by myself.`)
+      : d.dirty.size && d.retry === Infinity ? 'Not saved yet' : d.saving || d.soon ? 'Saving'
+        : v.status === 'failed' ? "This one didn't work" : making(v) && !d.source ? (many ? `${ready.length} of ${list.length} ready. You can type already.` : 'Making your video. You can type already.')
+          : d.view?.changed || d.sending || d.soonHook ? 'Changed. It saves by itself when you go on.' : locked ? (list.length ? `${plural(list.length, 'more video')} ${list.length === 1 ? "isn't" : "aren't"} on the calendar yet` : '') : d.saved ? 'Saved' : wait.length ? `${ready.length} of ${list.length} ready` : 'Happy with it? Press Next.';
+    txt($('ed-say'), words);
+    const nextUp = list.length > 0; // nothing left to post in this set: then the calendar is next
+    show($('ed-only'), !locked && many && list.length > 1 && !going); $('ed-only').disabled = !d.source; show($('ed-stay'), going);
+    show($('ed-part'), going && !this.going.only && ready.length && wait.length); txt($('ed-part'), `Carry on with the ${ready.length} that ${ready.length === 1 ? 'is' : 'are'} ready`);
+    const btn = $('ed-go'); btn.disabled = nextUp && !d.source && !ready.length;
+    if (btn.busy !== going) { btn.busy = going; attr(btn, 'aria-busy', going && 'true'); }
+    txt(btn, !nextUp ? 'See the calendar' : going ? 'Almost there' : 'Next: where and when');
+  },
+  paintPicture(d, v) {
+    const ready = v.status === 'ready', draft = d.view?.changed, wait = $('ed-wait'), pill = $('ed-pill');
+    const file = () => this.source(d, `file ${version(v)}`, `/api/videos/${v.id}/file?v=${version(v)}`, thumbUrl(v)), swapping = d.source?.startsWith('blob') && this.playing; // the full version can wait until it stops
+    if (ready && !draft && !d.sending) { if (!swapping) { file(); if (d.blob) { URL.revokeObjectURL(d.blob); d.blob = null; d.loaded = -1; } } }
+    else if (d.blob && (draft || d.sending || d.loaded === d.turn)) this.source(d, `blob ${d.loaded}`, d.blob);
+    else if (ready) file();
+    else if (!d.source || v.status === 'failed') this.source(d, null); // else the old picture stays up while the new one is being made
+    const none = !d.source, failed = v.status === 'failed';
+    show(wait, none || failed); show($('ed-big'), !none && !failed); $('ed-play').disabled = none || failed;
+    txt(wait.firstElementChild, failed ? v.error || "This one didn't work." : v.status === 'rendering' ? 'Making it' : !planned(v) && S.jobs.message || 'Up next');
+    show(wait.children[1], !failed); wait.children[1].classList.toggle('idle', v.status !== 'rendering'); wait.querySelector('i').style.width = v.status === 'rendering' ? percent(v.progress) + '%' : '';
+    show($('ed-again'), failed);
+    const broken = draft && !d.sending && d.view.state === 'failed', busy = d.sending || draft && (d.view.state === 'making' || d.loaded !== d.turn), full = !busy && making(v);
+    show(pill, !none && !failed && (broken || busy || full)); attr(pill, 'data-bad', broken);
+    txt(pill.firstElementChild, broken ? d.view.error || "That change didn't work. Press Undo." : busy ? 'Updating' : 'Making the full version');
+    show(pill.lastElementChild, !broken); pill.querySelector('i').style.width = percent(busy ? (d.sending ? 0 : d.view.progress) : v.progress) + '%';
+  },
+  takeWords(d, v) { // news from the program, except for what is being typed
+    const c = v.captions || {}, here = el => document.activeElement === $(el), mine = k => d.dirty.has(k);
+    if (!mine('hook') && !here('ed-hook') && !d.sending) d.hook = d.view ? d.view.hook.text || '' : v.hook || '';
+    if (!planned(v)) { if (!mine('caption')) d.same = S.settings?.same_caption !== false; return; }
+    if (!mine('caption') && !here('ed-cap') && !d.saving) {
+      for (const p of PLATFORMS) d.text[p] = c[p]?.caption || '';
+      d.same = S.settings?.same_caption !== false && new Set(Object.values(d.text)).size === 1; // never say "the same" when it is not
+    }
+    if (!mine('title') && !here('ed-title') && !d.saving) d.title = c.youtube?.title || '';
+    if (!mine('tags') && !d.saving) d.tags = [...c.youtube?.tags || []];
+  },
+  paintWords(d, locked) {
+    const put = (id, value) => { const el = $(id); if (el.value !== value) el.value = value; if (el.readOnly !== locked) el.readOnly = locked; };
+    const place = d.same ? PLATFORMS[0] : this.tab, most = d.same ? Math.min(...Object.values(CAPTION_MOST)) : CAPTION_MOST[place], text = d.text[place] || '';
+    put('ed-hook', d.hook); put('ed-cap', text); put('ed-title', d.title); put('ed-tag', $('ed-tag').value);
+    if (!$('ed-tabs').firstChild) $('ed-tabs').append(...PLATFORMS.map(p => h('label', { title: NAMES[p] }, h('input', { type: 'radio', name: 'ed-tab', value: p, 'aria-label': NAMES[p], onchange: () => { this.tab = p; this.paint(); } }), h('span', {}, logo(p)))));
+    grow($('ed-hook')); grow($('ed-cap'));
+    show($('ed-tabs'), !d.same); pick('ed-tab', this.tab); attr($('ed-cap'), 'aria-label', d.same ? 'Caption for every place' : `Caption on ${NAMES[place]}`);
+    $('ed-same').checked = d.same; $('ed-cap').placeholder = planned(videoOf(d.id)) ? 'No caption' : 'Type it now, or wait for the usual one';
+    show($('ed-count'), text.length > most * 0.9); txt($('ed-count'), `${text.length} of ${most} characters`); $('ed-cap').maxLength = most;
+    show($('ed-keep'), !locked && planned(videoOf(d.id))); txt($('ed-keep'), d.kept ? 'Kept for next videos' : 'Keep for next videos'); $('ed-keep').disabled = d.kept;
+    show($('ed-yt'), planned(videoOf(d.id))); attr($('ed-tags'), 'data-off', locked); show($('ed-tag'), !locked);
+    sync($('ed-tags'), d.tags, t => t, t => h('span', { class: 'tag' }, h('span', { title: t }, t), h('button', { type: 'button', 'aria-label': `Take off ${t}`, onclick: () => { const at = this.d.tags.indexOf(t); this.d.tags.splice(at, 1); this.typed('tags'); (all('.tag button', $('ed-tags'))[at] || $('ed-tag')).focus(); } }, icon('x'))), el => show(el.lastChild, !locked));
+    const size = tagSize(d.tags); txt($('ed-tags-n'), locked ? d.tags.length ? '' : 'No tags' : !d.tags.length ? 'Type a tag and press Enter.' : size > TAGS_MOST * 0.8 ? `${size} of ${TAGS_MOST} characters` : 'The app fills these in from your song. Take off what you do not want.');
+  },
+  paintLook(d, v, locked) {
+    const { view } = d; show($('ed-look'), view); show(document.querySelector('.ed-opts'), view); if (!view) return;
+    pick('ed-style', view.hook.style); pick('ed-pos', view.hook.pos); pick('ed-pace', view.pace || 'auto'); pick('ed-grade', view.grade || 'none'); pick('ed-art', view.cover || 'none');
+    show($('ed-art'), view.has_art); txt($('ed-art-t'), view.has_art ? 'Your artwork. Small stays on, the others come near the end' : 'This song has no artwork. You can add it on the Make page, next to the song.');
+    for (const box of all('input', $('ed-trans'))) box.checked = CHANGES[box.value].some(t => (view.transitions || []).includes(t));
+  },
+  paintCuts(d, v, locked) {
+    const { view } = d, song = songOf(v.song_id), n = view?.segments.length;
+    show($('ed-cuts'), view); show($('ed-nocuts'), !view && v.status !== 'failed');
+    txt($('ed-nocuts').lastElementChild, making(v) && !planned(v) || !d.why ? 'The pictures and their speed show up here in a moment.' : d.why); if (!view) return;
+    if (d.sel && (locked || d.sel.i >= (d.sel.kind === 'pic' ? n : view.sections.length))) d.sel = null;
+    const { sel } = d, chosen = kind => sel?.kind === kind ? sel.i : -1, bar = view.beat * 4 * FPS, share = x => x / view.frames * 100 + '%';
+    $('tl-in').style.width = d.zoom * 100 + '%'; $('ed-out').disabled = d.zoom <= 1; $('ed-in').disabled = d.zoom >= 6;
+    sync($('tl-pics'), view.segments.map((s, i) => ({ ...s, i })), s => s.i, s => h('div', { class: 'tl-pic', role: 'option', 'data-i': s.i }, h('img', { alt: '', draggable: 'false', onerror: e => { e.target.style.visibility = 'hidden'; } })), (el, s) => {
+      const into = s.i ? s.into || 'cut' : 'cut', src = `/api/clips/${s.clip_id}/thumb`, label = `Picture ${s.i + 1} of ${n}, ${howLong(s.beats)}${into === 'cut' ? '' : ', comes in with ' + COMES_IN[into].toLowerCase()}`;
+      el.style.left = share(s.at); el.style.width = `calc(${share(s.frames)} - 2px)`; attr(el, 'data-into', into !== 'cut' && into); attr(el, 'aria-label', label); attr(el, 'title', label);
+      attr(el, 'aria-selected', s.i === chosen('pic') ? 'true' : 'false'); attr(el, 'tabindex', s.i === Math.max(0, chosen('pic')) ? 0 : -1);
+      if (el.firstChild.getAttribute('src') !== src) { el.firstChild.style.visibility = ''; el.firstChild.src = src; }
+    });
+    sync($('tl-speed'), view.sections.map((s, i) => ({ ...s, i })), s => s.i, s => this.makePart(s.i), (el, s) => {
+      el.style.left = share(s.at); el.style.width = `calc(${share(s.frames)} - 4px)`; attr(el, 'data-own', s.own); attr(el, 'data-sel', s.i === chosen('part'));
+      all('i', el).forEach((r, k) => r.classList.toggle('lit', 4 - k <= s.level)); txt(el.lastChild, LEVELS[s.level]);
+      attr(el, 'aria-label', `Speed of ${this.barsOf(view, s)}`); attr(el, 'aria-valuenow', s.level); attr(el, 'aria-valuetext', LEVELS[s.level] + (s.own ? ', set by you' : ', follows the track'));
+    });
+    show($('tl-whole'), !sel && !locked); show($('tl-part'), sel?.kind === 'part'); show($('tl-pic'), sel?.kind === 'pic');
+    const flows = Object.entries(view.flows || {}); if (!(view.flow in (view.flows || {}))) flows.unshift(['', 'As it is']);
+    show($('ed-flow-l'), flows.length > 1); sync($('ed-flow'), flows, f => f[0], f => h('option', { value: f[0] }), (o, f) => txt(o, f[1])); if ($('ed-flow').value !== view.flow) $('ed-flow').value = view.flow in (view.flows || {}) ? view.flow : '';
+    if (sel?.kind === 'part') {
+      const s = view.sections[sel.i]; txt($('tl-part-t'), `${this.barsOf(view, s).replace(/^b/, 'B')}: ${LEVELS[s.level]}`);
+      $('tl-slower').disabled = s.level <= 0; $('tl-busier').disabled = s.level >= 4; show($('tl-track'), s.own);
+    }
+    if (sel?.kind === 'pic') this.paintPic(d, view.segments[sel.i], sel.i, n); else { $('tl-peek').replaceChildren(); $('tl-peek').key = ''; }
+    const a = song?.analysis; show(document.querySelector('.tl-song'), a?.duration);
+    const length = view.lengths || [], mark = `${length} ${view.beat}`; if ($('ed-len').key !== mark) {
+      $('ed-len').key = mark; const say = { 2: ['Short', 'Long'], 3: ['Short', 'Medium', 'Long'] }[length.length];
+      radios($('ed-len'), 'ed-len', length.map((bars, i) => [String(bars), ...say ? [say[i]] : [], h('small', {}, `${Math.round(bars * view.beat * 4)} s`)]), (bars, el) => { this.d.sel = null; this.set(el, { bars: Number(bars) }); });
+    }
+    show($('ed-len'), length.length > 1); pick('ed-len', String(view.bars));
+    this.draw(); this.head();
+  },
+  barsOf(view, s) { const bar = view.beat * 4 * FPS, first = Math.round(s.at / bar) + 1, last = Math.round((s.at + s.frames) / bar); return last > first ? `bars ${first} and ${last}` : `bar ${first}`; },
+  paintPic(d, s, i, n) {
+    const peek = $('tl-peek'), key = `${s.clip_id} ${i}`, room = Math.max(0, (s.clip_seconds || 0) - s.frames / FPS), slide = $('tl-move');
+    txt($('tl-pic-t'), `Picture ${i + 1} of ${n}`); $('tl-before').disabled = i === 0; $('tl-after').disabled = i === n - 1;
+    if (peek.key !== key) { // the clip itself, so that moving inside it can be seen at once
+      peek.key = key; const film = h('video', { src: `/api/clips/${s.clip_id}/file`, '.muted': true, playsinline: true, preload: 'auto', onloadedmetadata: e => { e.target.currentTime = Number(slide.value); }, onerror: e => e.target.remove() });
+      peek.replaceChildren(h('img', { src: `/api/clips/${s.clip_id}/thumb`, alt: '', onerror: e => { e.target.style.visibility = 'hidden'; } }), film);
+    }
+    slide.disabled = room < 0.1; slide.max = room.toFixed(2); if (!d.soonMove) slide.value = s.src_start;
+    attr(slide, 'aria-valuetext', `${Number(slide.value).toFixed(1)} seconds into the clip`); attr($('tl-move-l'), 'title', room < 0.1 && 'This clip is not longer than the picture');
+    show($('tl-into-l'), i > 0); if (!$('tl-into').firstChild) radios($('tl-into'), 'tl-into', Object.entries(COMES_IN), (into, el) => this.set(el, { segment: this.d.sel.i, into }));
+    pick('tl-into', s.into || 'cut');
+  },
+  makePart(i) { // a column like on a mixer: press or drag it to a height, or use the arrow keys
+    const at = (el, e) => { const r = el.firstChild.getBoundingClientRect(); return Math.max(0, Math.min(4, 4 - Math.floor((e.clientY - r.top) / r.height * 5))); };
+    let was = null;
+    const el = h('div', { class: 'tl-part', role: 'slider', tabindex: 0, 'aria-orientation': 'vertical', 'aria-valuemin': 0, 'aria-valuemax': 4,
+      onpointerdown: e => { if (e.button) return; e.preventDefault(); el.focus({ preventScroll: true }); el.setPointerCapture(e.pointerId); was = { ...this.d.view.sections[i] }; this.lean(i, at(el, e)); },
+      onpointermove: e => was && this.lean(i, at(el, e)),
+      onpointercancel: () => { if (was) { Object.assign(this.d.view.sections[i], was); was = null; this.paint(); } },
+      onpointerup: () => { if (!was) return; const { level, own } = this.d.view.sections[i], old = was; was = null; if (level !== old.level) this.level(i, level, old); else if (own !== old.own) { this.d.view.sections[i].own = old.own; this.paint(); } },
+      onkeydown: e => { const s = this.d.view.sections[i], to = { ArrowUp: s.level + 1, ArrowRight: s.level + 1, ArrowDown: s.level - 1, ArrowLeft: s.level - 1, Home: 0, End: 4 }[e.key]; if (to == null) return; e.preventDefault(); if (to >= 0 && to <= 4 && to !== s.level) { const old = { ...s }; this.lean(i, to); this.level(i, to, old); } } },
+    h('div', { class: 'rungs' }, LEVELS.map(() => h('i'))), h('b'));
+    return el;
+  },
+  lean(i, level) { const s = this.d.view.sections[i]; this.d.sel = { kind: 'part', i }; if (s.level !== level) { s.level = level; s.own = true; } this.paint(); },
+  async level(i, level, old) { const d = this.d; clearError($('tl-speed')); try { await this.change(d, { section: i, level }); } catch (e) { Object.assign(d.view.sections[i], old); this.paint(); complain($('tl-speed'), e.message, e.status); } },
+  select(sel) { const d = this.d; d.sel = onCalendar(videoOf(d.id)) ? null : sel; this.paint(); },
+  choose(i) { const s = this.d.view.segments[i]; if (!s) return; this.select({ kind: 'pic', i }); this.seek(s.at / FPS + 0.02); const el = $('tl-pics').children[i]; el.focus({ preventScroll: true }); if (this.d.zoom > 1) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); },
+  zoom(by, x = 0.5) { // x: the place that stays where it is, as a share of the box
+    const d = this.d, box = $('tl-box'), w = box.clientWidth, spot = (box.scrollLeft + x * w) / d.zoom; d.zoom = Math.max(1, Math.min(6, d.zoom * by)); if (d.zoom < 1.05) d.zoom = 1;
+    this.paint(); box.scrollLeft = spot * d.zoom - x * w;
+  },
+  draw() {
+    const d = this.d, view = d?.view, a = d && songOf(videoOf(d.id)?.song_id)?.analysis; if (!view || !$('ed-cuts').offsetParent) return;
+    const from = a ? a.first_downbeat + view.start_bar * view.beat * 4 : 0;
+    const sig = [d.id, view.start_bar, view.frames, view.drop_frame, $('tl-wave').clientWidth, devicePixelRatio].join(); // drawn again only when something about it changed
+    if (d.drawn !== sig) { d.drawn = sig; drawCut($('tl-wave'), view, a, from); }
+    if (a) this.drawSong(d.start ?? view.start_bar);
+  },
+  drawSong(bar) {
+    const d = this.d, { view } = d, a = songOf(videoOf(d.id)?.song_id).analysis, { g, w, H } = canvas($('ed-song')); if (!w) return;
+    const x = t => t / a.duration * w, from = a.first_downbeat + bar * view.beat * 4, to = from + view.frames / FPS, wave = a.waveform || [], drop = (a.drops || []).find(t => t >= from - 0.05 && t < to);
+    g.fillStyle = '#3b3f4b'; g.beginPath(); g.roundRect?.(x(from), 0, Math.max(6, x(to) - x(from)), H, 8); g.fill();
+    for (let px = 1; px < w; px += 3) { const inside = px >= x(from) && px <= x(to), y = Math.max(1, (wave[Math.floor(px / w * wave.length)] || 0) * (H / 2 - 5)); g.fillStyle = inside ? BONE : '#565b69'; g.fillRect(px, H / 2 - y, 2, y * 2); }
+    for (const t of a.drops || []) { g.fillStyle = HOT; g.fillRect(x(t) - 1, 0, 2, H); }
+    const part = `${clock(from)} to ${clock(to)}`, news = drop == null ? 'no drop in it' : drop - from < 1 ? 'starts on the drop' : `the drop comes after ${Math.round(drop - from)} seconds`;
+    txt($('ed-part-t'), `${part}, ${news}`); attr($('ed-song'), 'aria-valuemax', view.last_start_bar); attr($('ed-song'), 'aria-valuenow', bar); attr($('ed-song'), 'aria-valuetext', `${part}, ${news}`);
+  },
+  part(bar, now) { // move the start; the program hears about it when the hand lets go
+    const d = this.d; d.start = Math.max(0, Math.min(d.view.last_start_bar, bar)); this.drawSong(d.start); clearTimeout(d.soonStart);
+    const send = () => { const start_bar = d.start; d.start = null; if (start_bar === d.view.start_bar) return this.draw(); d.sel = null; d.view.start_bar = start_bar; this.set($('ed-song'), { start_bar }); };
+    if (now) send(); else if (now === false) d.soonStart = setTimeout(send, 500);
+  },
+
+  /* ----- the cover of the post ----- */
+  paintCover(d, v) {
+    const cover = v.cover || { kind: 'frame' }, ready = v.status === 'ready', frames = Math.max(1, d.view?.frames || Math.round((v.duration || 1) * FPS)), at = $('cv-at'), img = $('cv-img');
+    show($('ed-cover'), planned(v)); if (!planned(v)) return;
+    if (!d.saving) pick('cv-kind', cover.kind); attr(document.querySelector('.cv-own'), 'data-on', cover.kind === 'picture'); show($('cv-strip-l'), cover.kind === 'frame');
+    show($('cv-art'), d.view?.has_art ?? songOf(v.song_id)?.has_cover);
+    txt($('cv-say'), cover.kind === 'frame' && !onCalendar(v) ? 'Slide to the moment people should see on your profile.' : 'This is what people see on your profile.');
+    if (at.max !== String(frames - 1)) at.max = frames - 1;
+    if (!d.soonCover && !d.saving) at.value = cover.frame ?? (d.view?.drop_frame ?? 0) + 6;
+    attr(at, 'aria-valuetext', `${(at.value / FPS).toFixed(1)} seconds in`);
+    if (img.of !== v.id) { img.of = v.id; show($('cv-now'), false); show(img, false); $('cv-strip').replaceChildren(); $('cv-strip').key = ''; }
+    const strip = this.stripSeen && (d.view || d.why) && (ready || d.blob) ? `${v.id} ${version(v)} ${d.view?.n || 0} ${frames}` : '';
+    if (strip && $('cv-strip').key !== strip && !(d.view?.state === 'making') && !d.sending) { $('cv-strip').key = strip; $('cv-strip').replaceChildren(...Array.from({ length: 10 }, (_, i) => h('img', { alt: '', loading: 'lazy', src: `/api/videos/${v.id}/frame/${Math.floor((i + 0.5) / 10 * frames)}?v=${version(v)}.${d.view?.n || 0}`, onerror: e => { e.target.style.visibility = 'hidden'; } }))); }
+    const src = ready ? `/api/videos/${v.id}/cover?v=${version(v)}.${cover.kind}${cover.frame ?? ''}.${d.tick}` : '';
+    if (src && img.getAttribute('src') !== src) { img.onload = () => { show(img, true); if (this.d === d && !d.soonCover) show($('cv-now'), false); }; img.onerror = () => show(img, false); img.src = src; }
+  },
+  peekCover() { // the big picture and the small one show the moment under the finger
+    const el = $('ed-video'), now = $('cv-now'); if (!el.videoWidth) return;
+    now.width = 180; now.height = 320; now.getContext('2d').drawImage(el, 0, 0, 180, 320); show(now, true);
+  },
+  async cover(from, ask) {
+    const d = this.d; clearError(from); this.touch(d, 'cover'); d.saving = (d.saving || 0) + 1; this.say();
+    try { this.take(await this.write(ask)); d.tick++; d.saved = true; coverTicks.set(d.id, (coverTicks.get(d.id) || 0) + 1); }
+    catch (e) { complain(from, e.message, e.status); }
+    finally { d.saving--; this.paint(); }
   },
 };
-on('ed-save', async () => { await editor.save(); $('edit').close(); });
-on('ed-mix', async () => { await editor.save(); await remix(editor.id); });
-on('ed-del', async () => { if (await removeVideo(editor.id)) { editor.id = null; $('edit').close(); } });
-on('ed-only', async () => { await editor.save(); const v = videoOf(editor.id); P.only = [v.id]; R.batch = v.batch_id; if (v.status !== 'ready') throw new Error('Wait until it is made again, then post it.'); $('edit').close(); go('review/post'); });
-on('ed-prev', () => editor.step(-1)); on('ed-next', () => editor.step(1));
-const closeEditor = () => run($('ed-x'), async () => { await editor.leave(); $('edit').close(); });
-$('ed-x').onclick = closeEditor;
-$('edit').addEventListener('cancel', e => { if (editor.dirty()) { e.preventDefault(); closeEditor(); } });
-$('edit').addEventListener('close', () => { $('ed-media').querySelector('video')?.pause(); editor.id = null; });
+function drawCut(el, view, a, from) {
+  const { g, w, H } = canvas(el); if (!w) return;
+  const bar = view.beat * 4 * FPS, x = frame => frame / view.frames * w, wave = a?.waveform || [], mid = H / 2 + 4, step = w > 1400 ? 5 : 4;
+  let top = 0.05; const peak = px => { const t = from + px / w * view.frames / FPS; return wave[Math.floor(t / (a?.duration || 1) * wave.length)] || 0; };
+  for (let px = 0; px < w; px += step) top = Math.max(top, peak(px));
+  for (let n = 0; n * bar < view.frames - 1; n++) { g.fillStyle = '#3b3f4b'; g.fillRect(x(n * bar), 0, 1, H); }
+  for (let px = 0; px < w; px += step) { const y = Math.max(1, peak(px) / top * (H / 2 - 8)); g.fillStyle = view.drop_frame != null && px >= x(view.drop_frame) ? '#c9c6bd' : '#7b8090'; g.fillRect(px + 1, mid - y, step - 1.5, y * 2); }
+  if (view.drop_frame != null) { g.fillStyle = HOT; g.fillRect(x(view.drop_frame) - 1, 0, 2, H); flag(g, x(view.drop_frame), w, 'DROP'); }
+}
+
+on('ed-undo', () => editor.change(editor.d, { undo: true }));
+on('ed-new', async () => { editor.d.sel = null; await editor.change(editor.d, { flow: 'other', clips: 'other' }); });
+on('ed-again', () => remix(editor.d.id));
+on('ed-del', async () => {
+  const { id } = editor.d, list = setOf(id), i = list.findIndex(v => v.id === id), then = list[i + 1] || list[i - 1];
+  if (await removeVideo(id)) { editor.desks.delete(id); editor.d = null; go(then && editor.back === 'review' ? 'review/edit/' + encodeURIComponent(then.id) : editor.back); }
+});
+on('ed-go', () => editor.ahead(editor.d).length ? editor.next() : go('calendar'));
+on('ed-only', () => editor.next(true));
+$('ed-stay').onclick = () => { editor.going = null; editor.paint(); };
+$('ed-part').onclick = () => { const { d } = editor; editor.going = null; R.batch = videoOf(d.id).batch_id; P.only = null; go('review/post'); };
+$('ed-prev').onclick = () => editor.step(-1); $('ed-next').onclick = () => editor.step(1);
+for (const b of all('[data-share]')) b.onclick = () => run(b, () => editor.share(b));
+
+$('ed-hook').oninput = e => { editor.d.hook = e.target.value; editor.typed('hook'); };
+$('ed-cap').oninput = e => { const { d } = editor; for (const p of d.same ? PLATFORMS : [editor.tab]) d.text[p] = e.target.value; editor.typed('caption'); };
+$('ed-title').oninput = e => { const { d } = editor; d.title = e.target.value; if (d.title.trim()) { clearError(e.target); editor.typed('title'); } else { clearTimeout(d.soon); d.soon = null; d.dirty.delete('title'); complain(e.target, 'YouTube needs a title. Until you type one, the old one stays.'); } };
+// Leaving a box is as good as a pause in typing.
+$('ed-hook').onblur = () => { const { d } = editor; if (d?.soonHook) editor.sendHook(d).catch(e => editor.tell(d, 'ed-hook', e)); };
+for (const id of ['ed-cap', 'ed-title']) $(id).onblur = () => { const { d } = editor; if (d?.soon) editor.sendWords(d).catch(e => editor.tell(d, id, e)); else editor.paint(); };
+$('ed-same').onchange = async e => {
+  const { d } = editor, on = e.target.checked; d.dirty.add('caption');
+  if (on) { d.apart = { ...d.text }; for (const p of PLATFORMS) d.text[p] = d.apart[editor.tab]; d.alike = d.text.tiktok; } // the text on the page is the one that counts
+  else if (d.apart && d.alike === d.text.tiktok) Object.assign(d.text, d.apart); // changed their mind: back to how it was
+  d.same = on; editor.touch(d, 'caption'); editor.paint(); S.settings = { ...S.settings, same_caption: on }; lastText = '';
+  try { await editor.sendWords(d); await call('PUT', '/api/settings', { same_caption: on }); toast(on ? 'One caption for every place' : 'Each place has its own caption now'); } catch (x) { editor.tell(d, 'ed-cap', x); }
+};
+on('ed-keep', async () => { const { d } = editor; await editor.sendWords(d, true); d.kept = true; editor.paint(); toast('Your next videos start with this caption'); });
+$('ed-tag').onkeydown = e => {
+  if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTags(); }
+  else if (e.key === 'Backspace' && !e.target.value && editor.d.tags.length) { editor.d.tags.pop(); editor.typed('tags'); }
+};
+$('ed-tag').onblur = () => addTags();
+$('ed-tag').onpaste = () => setTimeout(() => /[,\n]/.test($('ed-tag').value) && addTags());
+$('ed-tags').onclick = e => { if (e.target === e.currentTarget) $('ed-tag').focus(); };
+function addTags() {
+  const { d } = editor, box = $('ed-tag'), fresh = box.value.split(/[,\n]/).map(t => t.replace(/[<>]/g, '').replace(/^[\s#]+/, '').replace(/\s+/g, ' ').trim()).filter(Boolean); if (!d || !fresh.length) return;
+  clearError(box);
+  const long = fresh.find(t => t.length > 100); if (long) return complain(box, 'That tag is too long. YouTube takes up to 100 characters.');
+  const next = [...d.tags]; for (const t of fresh) if (!next.some(x => x.toLowerCase() === t.toLowerCase())) next.push(t);
+  if (tagSize(next) > TAGS_MOST) return complain(box, "That is more than YouTube takes. Take a few tags off first.");
+  box.value = ''; if (next.length > d.tags.length) { d.tags = next; editor.typed('tags'); }
+}
+
+for (const [name, key] of [['ed-style', 'style'], ['ed-pos', 'pos']]) for (const r of all(`input[name=${name}]`)) r.onchange = () => editor.set(r, { hook: { [key]: r.value } }, 'words');
+for (const r of all('input[name=ed-pace]')) r.onchange = () => editor.set(r, { pace: r.value }, 'look');
+$('ed-flow').onchange = e => { if (e.target.value) { editor.d.sel = null; editor.set(e.target, { flow: e.target.value }); } };
+radios($('ed-grade'), 'ed-grade', Object.entries(COLOURS).map(([k, [name, colour]]) => [k, h('i', { class: 'dot', style: `background:${colour}` }), name]), (grade, el) => editor.set(el, { grade }, 'look'));
+radios($('ed-art'), 'ed-art', Object.entries(ARTWORK), (cover, el) => editor.set(el, { cover }, 'look'));
+$('ed-trans').append(...Object.keys(CHANGES).map(name => h('label', {}, h('input', { type: 'checkbox', value: name, onchange: e => editor.set(e.target, { transitions: ['cut', ...all('input:checked', $('ed-trans')).flatMap(b => CHANGES[b.value])] }, 'look') }), h('span', {}, name))));
+
+/* pictures and speed */
+const segment = () => editor.d.sel.i;
+on('tl-other', () => editor.change(editor.d, { segment: segment(), clip: 'other' }));
+$('tl-before').onclick = () => editor.choose(segment() - 1); $('tl-after').onclick = () => editor.choose(segment() + 1);
+for (const b of all('.tl-close')) b.onclick = () => editor.select(null);
+const nudge = by => { const i = segment(), s = editor.d.view.sections[i], old = { ...s }; editor.lean(i, s.level + by); return editor.level(i, s.level, old); };
+on('tl-slower', () => nudge(-1)); on('tl-busier', () => nudge(1)); on('tl-track', () => editor.change(editor.d, { section: segment(), level: null }));
+$('tl-move').oninput = e => {
+  const { d } = editor, i = segment(), src_start = Number(e.target.value), film = $('tl-peek').querySelector('video'); if (film?.readyState) film.currentTime = src_start;
+  clearTimeout(d.soonMove); d.soonMove = setTimeout(() => { d.soonMove = null; editor.set($('tl-move'), { segment: i, src_start }); }, 450);
+};
+on('tl-choose', async () => {
+  const list = await call('GET', '/api/clips'), i = segment(), now = editor.d.view.segments[i].clip_id;
+  if (!list.length) throw new Error('Your clips folder is empty. Add some clips on the Make page first.');
+  $('ed-clips-grid').replaceChildren(...list.map(c => h('div', { class: 'pickc media' }, h('img', { src: `/api/clips/${c.id}/thumb`, alt: '', loading: 'lazy' }),
+    h('button', { class: 'sel', title: c.name, 'aria-label': c.name + (c.id === now ? ', in use now' : ''), 'aria-pressed': c.id === now ? 'true' : 'false', onclick: () => { $('ed-clips').close(); if (c.id !== now) editor.set($('tl-choose'), { segment: i, clip_id: c.id }); } }), h('span', { class: 'len' }, clock(c.duration)))));
+  $('ed-clips').showModal(); $('ed-clips-grid').querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'center' });
+});
+$('ed-play').onclick = $('ed-big').onclick = () => editor.toggle();
+$('ed-out').onclick = () => editor.zoom(1 / 1.6); $('ed-in').onclick = () => { const { d } = editor, box = $('tl-box'); editor.zoom(1.6, Math.min(1, Math.max(0, (d.at * FPS / d.view.frames * $('tl-in').clientWidth - box.scrollLeft) / box.clientWidth))); };
+const film = $('ed-video');
+film.onplay = () => { if (playing) stopVideos(); $('ed-media').dataset.on = ''; for (const id of ['ed-play', 'ed-big']) { attr($(id), 'aria-label', 'Stop'); $(id).querySelector('use').setAttribute('href', '#i-pause'); } show($('ed-still'), false); editor.last = film.currentTime; editor.run(); };
+film.onpause = film.onended = () => { $('ed-media').removeAttribute('data-on'); for (const id of ['ed-play', 'ed-big']) { attr($(id), 'aria-label', 'Play'); $(id).querySelector('use').setAttribute('href', '#i-play'); } if (S) editor.paint(); };
+film.ontimeupdate = () => { // only what really played counts as watched, not a jump along the timeline
+  const { d } = editor, t = film.currentTime, by = t - editor.last; editor.last = t; if (!d || film.paused || by <= 0 || by > 1.5) return;
+  if ((d.played += by) / film.duration < 0.6) return;
+  if (d.source.startsWith('blob')) d.watched = d.loaded; else if (d.source === `file ${version(videoOf(d.id))}` && !wasSeen(videoOf(d.id))) { R.seen.add(seenKey(videoOf(d.id))); paint(); }
+};
+film.onseeked = () => { const { d } = editor; if (!d) return; editor.last = film.currentTime; if (d.want != null) { const t = d.want; d.want = null; if (Math.abs(t - film.currentTime) > 0.01) { film.currentTime = t; return; } } show($('ed-still'), false); if (d.sliding) editor.peekCover(); };
+film.onerror = () => { const { d } = editor; if (d?.source && film.getAttribute('src') && !making(videoOf(d.id))) complain($('ed-big'), "This video won't play here. Press New version to make it again."); };
+
+// The timeline: press anywhere to jump there, keep the button down to slide along. A finger scrolls instead, and jumps with a tap.
+const placeAt = e => { const r = $('tl-in').getBoundingClientRect(); return (e.clientX - r.left) / r.width * editor.d.view.frames / FPS; };
+let sliding = false;
+$('tl-in').addEventListener('pointerdown', e => { if (e.button || e.pointerType === 'touch' || e.target.closest('.tl-speed')) return; sliding = e.pointerId; editor.seek(placeAt(e)); });
+addEventListener('pointermove', e => { if (sliding === e.pointerId && editor.d?.view) { e.preventDefault(); editor.seek(placeAt(e)); } });
+addEventListener('pointerup', () => { sliding = false; }); addEventListener('pointercancel', () => { sliding = false; });
+$('tl-in').addEventListener('click', e => {
+  if (e.target.closest('.tl-speed')) return;
+  const el = e.target.closest('.tl-pic'); if (e.detail) editor.seek(placeAt(e)); // from the keyboard there is no place, only a picture
+  if (el) { const i = Number(el.dataset.i); if (e.detail) editor.select({ kind: 'pic', i }); else editor.choose(i); }
+});
+$('tl-pics').addEventListener('keydown', e => {
+  const n = editor.d.view.segments.length, i = Number(e.target.dataset?.i), to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1, Enter: i }[e.key]; if (to == null || Number.isNaN(i)) return;
+  e.preventDefault(); editor.choose(Math.max(0, Math.min(n - 1, to)));
+});
+$('tl-wave').addEventListener('keydown', e => { const { d } = editor, by = { ArrowLeft: -1, ArrowRight: 1, PageDown: -4, PageUp: 4 }[e.key], to = { Home: 0, End: 1e6 }[e.key] ?? (by && Math.round(d.at / d.view.beat + by) * d.view.beat); if (to == null) return; e.preventDefault(); editor.seek(to); });
+$('tl-box').addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); const r = $('tl-box').getBoundingClientRect(); editor.zoom(Math.exp(-Math.max(-40, Math.min(40, e.deltaY)) / 90), (e.clientX - r.left) / r.width); } }, { passive: false });
+let pinch = 1; // Safari's own word for two fingers on the trackpad
+$('tl-box').addEventListener('gesturestart', e => { e.preventDefault(); pinch = 1; });
+$('tl-box').addEventListener('gesturechange', e => { e.preventDefault(); const r = $('tl-box').getBoundingClientRect(); editor.zoom(e.scale / pinch, (e.clientX - r.left) / r.width); pinch = e.scale; });
+new ResizeObserver(() => { if (editor.d?.view) { grow($('ed-hook')); grow($('ed-cap')); editor.draw(); editor.head(); } }).observe($('tl-box'));
+
+// Which part of the song: take hold of the bright piece and slide it.
+let grip = null;
+const songBar = e => { const { d } = editor, a = songOf(videoOf(d.id).song_id).analysis, r = $('ed-song').getBoundingClientRect(); return ((e.clientX - r.left) / r.width * a.duration - a.first_downbeat) / (d.view.beat * 4); };
+$('ed-song').addEventListener('pointerdown', e => {
+  if (e.button) return; const { view } = editor.d, at = songBar(e), inside = at >= view.start_bar && at <= view.start_bar + view.bars;
+  e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.classList.add('drag'); grip = inside ? at - view.start_bar : view.bars / 2; editor.part(Math.round(at - grip));
+});
+$('ed-song').addEventListener('pointermove', e => { if (grip != null) editor.part(Math.round(songBar(e) - grip)); });
+for (const type of ['pointerup', 'pointercancel']) $('ed-song').addEventListener(type, e => { if (grip == null) return; grip = null; e.currentTarget.classList.remove('drag'); editor.part(editor.d.start, true); });
+$('ed-song').addEventListener('keydown', e => { const { d } = editor, by = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -1, ArrowUp: 1, PageDown: -8, PageUp: 8 }[e.key], at = d.start ?? d.view.start_bar, to = { Home: 0, End: d.view.last_start_bar }[e.key] ?? (by && at + by); if (to == null) return; e.preventDefault(); editor.part(to, false); });
+
+/* cover */
+// The little pictures are cut out of the video one by one, so not before somebody can see them.
+new IntersectionObserver(([it]) => { if (it.isIntersecting) { editor.stripSeen = true; if (S) editor.paint(); } }).observe($('cv-strip-l'));
+for (const r of all('input[name=cv-kind]')) r.onchange = () => { const { d } = editor; editor.cover(r, () => call('PUT', `/api/videos/${d.id}/cover`, r.value === 'art' ? { kind: 'art' } : { kind: 'frame', frame: Number($('cv-at').value) })); };
+$('cv-at').oninput = e => {
+  const { d } = editor, frame = Number(e.target.value); film.pause(); d.sliding = true; editor.seek(frame / FPS); attr(e.target, 'aria-valuetext', `${(frame / FPS).toFixed(1)} seconds in`);
+  clearTimeout(d.soonCover); d.soonCover = setTimeout(() => { d.soonCover = null; d.sliding = false; editor.cover($('cv-at'), () => call('PUT', `/api/videos/${d.id}/cover`, { kind: 'frame', frame })); }, 500);
+};
+$('cv-file').onchange = e => {
+  const file = e.target.files[0], { d } = editor; e.target.value = ''; if (!file) return;
+  const form = new FormData(); form.append('file', file); txt($('cv-own-t'), 'Adding it');
+  editor.cover($('cv-file'), () => upload(`/api/videos/${d.id}/cover`, form, () => {})).finally(() => txt($('cv-own-t'), 'My picture'));
+};
+
+addEventListener('keydown', e => { // like in every video program: space plays, Esc lets go, Cmd Z takes back. Never while typing.
+  if (!editor.d || document.querySelector('dialog[open]')) return;
+  const field = e.target.closest?.('textarea, input:not([type=radio]):not([type=checkbox]):not([type=range]), select');
+  if (e.key === ' ' && !field && !e.target.closest('button, a, summary, [type=radio], [type=checkbox]')) { e.preventDefault(); editor.toggle(); }
+  else if (e.key === 'Escape' && !field && editor.d.sel) editor.select(null);
+  else if (e.key.toLowerCase() === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !field && editor.d.view?.can_undo) { e.preventDefault(); $('ed-undo').click(); }
+});
+// A button pressed with the mouse gives the keys back, so that space plays instead of pressing it once more. (Safari does this by itself.)
+$('r-edit').addEventListener('click', e => { if (e.detail) e.target.closest('button, label')?.contains(document.activeElement) && document.activeElement.matches('button, [type=radio], [type=checkbox]') && document.activeElement.blur(); });
+// Closing the window counts as going on. This may leave after the page is gone.
+addEventListener('pagehide', () => {
+  const send = (method, path, body) => fetch(path, { method, keepalive: true, headers: { 'X-Postman': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).catch(() => {});
+  for (const d of editor.desks.values()) {
+    if (!planned(videoOf(d.id)) || onCalendar(videoOf(d.id))) continue;
+    const at = `/api/videos/${d.id}`, hook = d.dirty.has('hook');
+    if (['caption', 'title', 'tags'].some(k => d.dirty.has(k))) send('PATCH', at, { ...editor.words(d), keep: false });
+    if (hook) send('POST', `${at}/edit`, { hook: { text: d.hook.trim() } });
+    if (hook || d.view?.changed) send('POST', `${at}/edit/save`);
+  }
+});
 
 /* ---------- where and when ---------- */
 // only: the videos this is about, and about: those that "when" was said for. mine: the person picked the day. videos and plan: what the answers and the tick were given for. places: what was connected then. shown: what the button sends.
-const P = { when: null, only: null, ...saved('postman.post', { on: null, time: '18:00', vary: true, cadence: {} }), date: '', mine: false, videos: '', plan: '', about: '', places: '', changed: false, shown: null };
-const keepP = () => save('postman.post', { on: P.on, time: P.time || '18:00', vary: P.vary, cadence: P.cadence });
-// TikTok's own names on the left. There is no default on purpose: TikTok wants the person to choose every time.
+const P = { when: null, only: null, ...saved('postman.post', { on: null, known: null, time: '18:00', vary: true, cadence: {}, from: '' }), date: '', mine: false, videos: '', plan: '', about: '', places: '', changed: false, shown: null, byHand: false, ticked: '' };
+const keepP = () => save('postman.post', { on: P.on, known: P.known, time: P.time || '18:00', vary: P.vary, cadence: P.cadence, from: P.from });
+// The person changed something on this page, which is not the same as news that changes it under their eyes.
+const byHand = () => { P.byHand = true; paint(); P.byHand = false; };
+// The program keeps what the last posts went out with. After that, what is pressed here counts.
+function asLastTime() {
+  const last = S.settings.last_post, key = JSON.stringify(last);
+  if (!last || P.from === key) return;
+  if (last.platforms) { P.on = last.platforms; P.known ||= PLATFORMS.filter(connected); }
+  if (last.time) P.time = last.time;
+  if (typeof last.vary === 'boolean') P.vary = last.vary;
+  P.cadence = { ...P.cadence, ...last.cadence }; P.from = key; keepP();
+}
+// TikTok's answers from last time, but only for the same account.
+function lastAnswers() {
+  const t = S.settings.last_post?.tiktok, c = S.connections.tiktok || {};
+  return t?.account && [c.account, c.name].includes(t.account) && PRIVACY[t.privacy] ? t : null;
+}
+const SEEN_BY = { PUBLIC_TO_EVERYONE: 'Everyone', FOLLOWER_OF_CREATOR: 'My followers', MUTUAL_FOLLOW_FRIENDS: 'Friends', SELF_ONLY: 'Only you' };
+const inWords = t => [`${SEEN_BY[t.privacy]} can see it`, ...[['comment', 'comments'], ['duet', 'duets'], ['stitch', 'stitches']].map(([k, what]) => `${what} ${t['allow_' + k] ? 'on' : 'off'}`),
+  ...{ brand_organic: ['marked as my own promotion'], brand_content: ['marked as paid by a brand'] }[t.commercial] || []].join(', ');
+// TikTok's own names on the left. There is no default on purpose: the first time, and on another account, the person chooses.
 const PRIVACY = { PUBLIC_TO_EVERYONE: 'Everyone', FOLLOWER_OF_CREATOR: 'My followers', MUTUAL_FOLLOW_FRIENDS: 'Friends (you follow each other)', SELF_ONLY: 'Only me' };
 const EVERY = { daily: 'Every day', every2: 'Every 2 days', every3: 'Every 3 days' };
 const every = p => Object.keys(EVERY).indexOf(P.cadence[p] || 'daily') + 1; // a place takes every 1st, 2nd or 3rd video
-const chosen = () => PLATFORMS.filter(p => connected(p) && (P.on ? P.on.includes(p) : true));
+const chosen = () => PLATFORMS.filter(p => connected(p) && (!P.on || P.on.includes(p) || P.known && !P.known.includes(p))); // a place that was connected since then is on, as at the start
 const isNow = () => P.when === 'now' && todo().length === 1;
 const waitingDays = places => S.posts.filter(p => p.when && places.includes(p.platform) && post.active(p) && p.status !== 'posted').map(p => dayKey(whenOf(p)));
 const daysOn = (key, n) => { const d = fromKey(key); d.setDate(d.getDate() + n); return dayKey(d); };
@@ -1488,21 +2455,28 @@ function firstDay(count, places, taken) {
   return shared(best) <= count / 2 ? best : day;
 }
 function cleanAnswers() { // they belong to these videos on this account only
-  $('tt-privacy').value = ''; for (const id of ['tt-comment', 'tt-duet', 'tt-stitch', 'tt-own', 'tt-paid', 'p-seen']) $(id).checked = false;
-  P.changed = false;
+  const t = lastAnswers(), was = { 'tt-comment': t?.allow_comment, 'tt-duet': t?.allow_duet, 'tt-stitch': t?.allow_stitch, 'tt-own': t?.commercial === 'brand_organic', 'tt-paid': t?.commercial === 'brand_content' };
+  P.privacy = t?.privacy || ''; P.asLast = t; // the list of who can see it is filled in after this
+  $('tt-privacy').value = ''; for (const id of ['tt-comment', 'tt-duet', 'tt-stitch', 'tt-own', 'tt-paid', 'p-seen']) $(id).checked = !!was[id];
+  P.changed = false; P.ticked = '';
 }
 
 function paintPost() {
   P.only ||= todo().map(v => v.id); // a video that gets finished meanwhile does not slip in
+  asLastTime();
   const list = todo(), one = list.length === 1, picked = chosen(), today = dayKey(new Date()), taken = waitingDays(picked), last = taken.sort().at(-1) || '';
   if (P.about !== String(P.only)) { P.about = String(P.only); P.when = null; } // "right now" was said about other videos
   // What is left of a month was never meant to go out this minute, so "now" comes first only for a video made on its own.
-  if (!P.when) P.when = one && S.videos.filter(v => v.batch_id === list[0].batch_id).length === 1 ? 'now' : 'schedule';
+  if (!P.when) P.when = one && S.videos.filter(v => v.batch_id === list[0].batch_id).length === 1 ? S.settings.last_post?.when || 'now' : 'schedule';
   if (!P.mine) P.date = firstDay(list.length, picked, taken);
   const now = isNow(), nameOf = p => S.connections[p]?.name || '';
   const videos = list.map(seenKey) + nameOf('tiktok'), plan = JSON.stringify([picked.map(p => [p, nameOf(p), one || P.cadence[p] || 'daily']), now || [P.date, P.time, P.vary]]);
+  // When no chosen place takes every video, some of them go nowhere this time.
+  const going = one || !picked.length ? list : list.filter((v, i) => picked.some(p => i % every(p) === 0)), n = going.length, rest = list.length - n;
+  const watched = going.every(wasSeen), these = String(going.map(seenKey));
   if (videos !== P.videos) cleanAnswers();
-  else if (plan !== P.plan && $('p-seen').checked) { $('p-seen').checked = false; P.changed = true; }
+  else if (plan !== P.plan && $('p-seen').checked && !(P.byHand && watched)) { $('p-seen').checked = false; P.changed = true; }
+  if (watched && !P.changed && P.ticked !== these) { $('p-seen').checked = true; P.ticked = these; } // once, so it can be taken off again
   const places = String(PLATFORMS.filter(connected));
   if (plan !== P.plan || places !== P.places) clearError($('p-go')); // what was missing may be there now
   P.videos = videos; P.plan = plan; P.places = places; P.shown = { ids: list.map(v => v.id), places: picked, now };
@@ -1511,13 +2485,14 @@ function paintPost() {
     if (!ok) return h('div', { class: 'plat sw off' }, logo(p), h('span', {}, NAMES[p], h('small', {}, 'Not connected')), h('a', { class: 'btn', href: `#connections/${p}`, 'aria-label': `Connect ${NAMES[p]}` }, 'Connect'));
     return h('div', { class: 'plat sw' },
       h('label', { for: 'on-' + p }, logo(p), h('span', { class: 'label' }, NAMES[p], h('small', {}, c.name ? `Posting as ${c.name}` : 'Connected'))),
-      h('select', { 'aria-label': `How often on ${NAMES[p]}`, onchange: e => { P.cadence[p] = e.target.value; keepP(); paint(); } }, Object.entries(EVERY).map(([k, name]) => h('option', { value: k }, name))),
-      h('input', { type: 'checkbox', id: 'on-' + p, onchange: e => { P.on = e.target.checked ? [...chosen(), p] : chosen().filter(x => x !== p); keepP(); clearError($('p-go')); paint(); } }));
+      h('select', { 'aria-label': `How often on ${NAMES[p]}`, onchange: e => { P.cadence[p] = e.target.value; keepP(); clearError($('p-go')); byHand(); } }, Object.entries(EVERY).map(([k, name]) => h('option', { value: k }, name))),
+      h('input', { type: 'checkbox', id: 'on-' + p, onchange: e => { P.on = e.target.checked ? [...chosen(), p] : chosen().filter(x => x !== p); P.known = PLATFORMS.filter(connected); keepP(); clearError($('p-go')); byHand(); } }));
   }, (el, p) => {
     const sw = el.querySelector('input[type=checkbox]'); if (!sw) return;
     const often = el.querySelector('select');
     sw.checked = picked.includes(p); show(often, sw.checked && !one); often.value = P.cadence[p] || 'daily';
   });
+  show($('p-kids'), picked.includes('youtube'));
   show($('p-nowseg'), one); for (const r of all('[name=when]')) r.checked = r.value === (now ? 'now' : 'schedule');
   show($('p-sched'), !now); txt($('p-dl'), one ? 'Day' : 'Start day');
   attr($('p-date'), 'min', today); // written only when it differs: writing it makes the box forget the digits being typed
@@ -1527,12 +2502,12 @@ function paintPost() {
   if (document.activeElement !== $('p-time')) $('p-time').value = P.time;
   $('p-vary').checked = P.vary;
   const tt = picked.includes('tiktok'); show($('p-tt'), tt); show($('p-consent'), tt); show($('p-branded'), $('tt-paid').checked);
-  const allowed = S.connections.tiktok?.privacy_options || Object.keys(PRIVACY), had = $('tt-privacy').value;
+  const allowed = S.connections.tiktok?.privacy_options || Object.keys(PRIVACY), had = P.privacy || $('tt-privacy').value;
+  P.privacy = '';
   sync($('tt-privacy'), ['', ...Object.keys(PRIVACY).filter(k => allowed.includes(k))], k => k, k => h('option', { value: k }, k ? PRIVACY[k] : 'Choose one'), (o, k) => { o.disabled = k === 'SELF_ONLY' && $('tt-paid').checked; });
   if ($('tt-privacy').value !== had) $('tt-privacy').value = had;
-
-  // When no chosen place takes every video, some of them go nowhere this time.
-  const going = one || !picked.length ? list : list.filter((v, i) => picked.some(p => i % every(p) === 0)), n = going.length, rest = list.length - n;
+  if (!$('tt-privacy').value) P.asLast = null; // the account can't use that answer any more, so it is asked again
+  show($('tt-sum'), P.asLast); show($('tt-form'), !P.asLast); if (P.asLast) txt($('tt-said'), `${inWords(P.asLast)}. Same as last time.`);
   sync($('p-fan'), going.slice(0, 6), v => v.id, () => h('img', { alt: '' }), (img, v) => attr(img, 'src', thumbUrl(v)));
   txt($('p-title'), plural(n, 'video'));
   const start = P.date && P.time && new Date(`${P.date}T${P.time}`);
@@ -1542,6 +2517,12 @@ function paintPost() {
   sync($('p-facts'), facts, f => f[0], f => h('li', {}, icon(f[0]), h('span')), (li, f) => txt(li.lastChild, f[1]));
   txt($('p-seen-t'), n === 1 ? 'I watched this video' : `I watched these ${n} videos`);
   txt($('p-go'), now ? 'Post it now' : one ? 'Schedule it' : `Schedule ${plural(n, 'video')}`);
+}
+// 30 videos are more days than Facebook takes. Better said here than as a refusal.
+function tooFar() {
+  const list = todo(), last = Math.floor((list.length - 1) / every('facebook')) * every('facebook');
+  if (!chosen().includes('facebook') || isNow() || !P.date || !P.time) return false;
+  return new Date(`${daysOn(P.date, list.length === 1 ? 0 : last)}T${P.time}`) - Date.now() > 29 * 864e5;
 }
 // The first thing still missing, in words, and where to fix it.
 function missing() {
@@ -1553,15 +2534,17 @@ function missing() {
     if (!P.time) return ['Pick a time.', $('p-time')];
     if (new Date(`${P.date}T${P.time}`) < Date.now()) return ['That time has already passed. Pick a later one.', $('p-time')];
   }
+  if (tooFar()) return ['Facebook only takes posts up to 29 days ahead. Choose a slower rhythm for it, an earlier day, or switch it off.', $('p-date')];
   if (tt && !$('tt-privacy').value) return ['Choose who can see it on TikTok.', $('tt-privacy')];
   if (P.changed) return ['Something here changed. Look it over, then tick the box again.', $('p-seen')];
   if (!$('p-seen').checked) return [todo().length === 1 ? 'Watch the video first, then tick the box.' : 'Watch the videos first, then tick the box.', $('p-seen')];
 }
-for (const r of all('[name=when]')) r.onchange = () => { P.when = r.value; clearError($('p-go')); paint(); };
+for (const r of all('[name=when]')) r.onchange = () => { P.when = r.value; clearError($('p-go')); byHand(); };
 // Safari's engine says "change" only when the box is left, so without "input" a typed day would not count yet.
-$('p-date').oninput = $('p-date').onchange = e => { P.date = e.target.value; P.mine = true; clearError($('p-go')); paint(); };
-$('p-time').oninput = $('p-time').onchange = e => { P.time = e.target.value; keepP(); clearError($('p-go')); paint(); };
-$('p-vary').onchange = e => { P.vary = e.target.checked; keepP(); paint(); };
+$('p-date').oninput = $('p-date').onchange = e => { P.date = e.target.value; P.mine = true; clearError($('p-go')); byHand(); };
+$('p-time').oninput = $('p-time').onchange = e => { P.time = e.target.value; keepP(); clearError($('p-go')); byHand(); };
+$('p-vary').onchange = e => { P.vary = e.target.checked; keepP(); byHand(); };
+$('tt-change').onclick = () => { P.asLast = null; paint(); $('tt-privacy').focus(); };
 $('tt-own').onchange = e => { if (e.target.checked) $('tt-paid').checked = false; paint(); };
 $('tt-paid').onchange = e => { if (e.target.checked) { $('tt-own').checked = false; if ($('tt-privacy').value === 'SELF_ONLY') { $('tt-privacy').value = ''; toast('Paid videos can\'t be "Only me" on TikTok'); } } paint(); };
 $('tt-privacy').onchange = () => clearError($('p-go'));
@@ -1574,11 +2557,12 @@ $('p-form').addEventListener('submit', e => {
     const gap = missing();
     if (gap) { gap[1]?.focus(); throw new Error(gap[0]); }
     const { ids, places: platforms, now } = P.shown;
-    const body = { video_ids: ids, platforms, when: now ? 'now' : 'schedule', vary: !now && P.vary, cadence: Object.fromEntries(platforms.map(p => [p, ids.length > 1 && P.cadence[p] || 'daily'])), previewed: true, consent: true };
-    if (!now) { body.start_date = P.date; body.time = P.time; }
+    const body = { video_ids: ids, platforms, when: now ? 'now' : 'schedule', vary: P.vary, cadence: Object.fromEntries(platforms.map(p => [p, P.cadence[p] || 'daily'])), previewed: true, consent: true };
+    if (P.time) body.time = P.time; // also for "now", where it changes nothing: the program remembers all of this for the next time
+    if (!now) body.start_date = P.date;
     if (platforms.includes('tiktok')) body.tiktok = { privacy: $('tt-privacy').value, allow_comment: $('tt-comment').checked, allow_duet: $('tt-duet').checked, allow_stitch: $('tt-stitch').checked, commercial: $('tt-paid').checked ? 'brand_content' : $('tt-own').checked ? 'brand_organic' : 'none' };
     const { posts } = await call('POST', '/api/approve', body);
-    cleanAnswers(); P.only = P.when = null; P.mine = false;
+    cleanAnswers(); P.only = P.when = null; P.mine = false; P.known = PLATFORMS.filter(connected); keepP();
     const first = posts.map(p => p.when).filter(Boolean).sort()[0], day = now || !first ? new Date() : new Date(first);
     await refresh(); C.go(dayKey(day)); go('calendar');
     toast(now ? 'Sending it now. Watch it here.' : `Done. ${plural(posts.length, 'post')} on the calendar.`);
@@ -1733,7 +2717,7 @@ function patchGroup(el, g) {
     // Not before it is out: until then YouTube shows its page to nobody else, and there is no room next to the cross.
     const web = p.status !== 'cancelled' && !post.stoppable(p) && /^https:\/\//.test(p.url || '') && h('a', { class: 'btn icon', href: p.url, target: '_blank', rel: 'noreferrer noopener', title: 'See it', 'aria-label': `See it on ${SHORT[p.platform]}` }, icon('out'));
     line.replaceChildren(logo(p.platform), h('span', {}, h('b', {}, SHORT[p.platform]), h('span', { class: 'dim small', style: 'display:block' }, asTime(whenOf(p)))), h('span', { class: 'st', 'data-st': p.status }, icon(STATE_ICON[p.status]), p.cancelling ? 'Stopping' : wordFor(p)), web || '');
-    const help = p.status === 'unsure' ? `Did this post go out? Look on ${SHORT[p.platform]}, then tell me.` : ['failed', 'processing', 'approved', 'scheduled'].includes(p.status) && p.detail || (p.unseen ? 'Press Connect again under Connections, then I can check.' : '');
+    const help = p.status === 'unsure' ? `Did this post go out? Look on ${SHORT[p.platform]}, then tell me.` : p.status !== 'cancelled' && p.detail || (p.unseen ? 'Press Connect again under Connections, then I can check.' : '');
     txt(why, help); show(why, help);
     acts.replaceChildren(...{ unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false }), act('Not there, leave it', 'resolve', { posted: false, leave: true }, 'quiet')], failed: [act('Try again', 'retry', undefined, 'hot'), act('Leave it', 'cancel')] }[p.status] || []);
     if (post.stoppable(p) && rows.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) await takeBack([p]); }) }, icon('x')));
