@@ -9,6 +9,8 @@ import random
 
 import numpy as np
 
+from . import words
+
 FPS = 30
 WIDTH, HEIGHT = 1080, 1920
 LENGTHS = (8, 12, 16)                # bars
@@ -248,22 +250,6 @@ def _looks(count, has_cover, rng):
     return out
 
 
-def _hook_texts(song, count, seed, given, with_drop):
-    """One hook per video: the given ones, topped up from our own list."""
-    if len(given) >= count:
-        return given[:count]
-    from . import words
-    return words.hooks(count, seed, given, song.get("artist") or "", song.get("title") or "", drops=with_drop)
-
-
-def _needs_drop(text):
-    try:
-        from . import words
-        return words.needs_drop(text)
-    except (ImportError, AttributeError):
-        return False
-
-
 def _cover_from(layout, bars, beat, shots):
     """The frame the cover art shows up on. The small one stays all video; the big ones close it."""
     if layout in ("none", "corner"):
@@ -296,17 +282,16 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
                         f"{math.ceil(8 * 4 * beat)} seconds long.")
     if not any(analysis.get("energy") or [1]):
         raise PlanError("This song file is silent. Export it again and add the new file.")
-    given = [str(t) for t in options.get("hooks") or []]
+    texts = words.lines(count, options.get("hooks"))
     history, picks = [], []
     for i in range(count):
         kinds = [b for b in spots if not picks or b != picks[-1]["bars"]] or list(spots)
         pool = [w for b in kinds for w in spots[b]]
-        if i < len(given) and _needs_drop(given[i]):     # "wait for the drop" needs one to wait for
+        if words.needs_drop(texts[i]):                   # "wait for the drop" needs one to wait for
             pool = [w for w in pool if w["drop_bar"]] or [w for v in spots.values() for w in v if w["drop_bar"]] or pool
         w = _pick_window(pool, history, rng)
         picks.append(w)
         history.append((w["bars"], w["start"], w["start"] + w["seconds"]))
-    texts = _hook_texts(song, count, seed, given, [bool(w["drop_bar"]) for w in picks])
     looks = _looks(count, bool(cover), rng)
     cuts = [cut_plan(analysis, w, options.get("energy_style", "auto"), f"{seed}/{i}") for i, w in enumerate(picks)]
     longest = round(8 * beat * FPS) + 1                  # two bars, the longest shot there is

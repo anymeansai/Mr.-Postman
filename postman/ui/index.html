@@ -193,6 +193,7 @@ details > summary:hover { color: var(--bone); }
 
 /* beat check */
 .beat { display: grid; gap: 18px; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
 .beat canvas { display: block; width: 100%; border-radius: 14px; background: var(--ink); }
 #zoom { height: clamp(120px, 20vh, 180px); }
 #over { height: 74px; cursor: pointer; touch-action: none; }
@@ -435,6 +436,11 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
     </div>
 
     <div id="m-beat" class="card beat" hidden data-err>
+      <div class="tight">
+        <div class="pair"><label class="field"><span>Song name</span><input type="text" id="b-title" maxlength="120" autocomplete="off"></label>
+        <label class="field"><span>Artist</span><input type="text" id="b-artist" maxlength="120" autocomplete="off"></label></div>
+        <p class="small dim">This is what people read in your posts.</p>
+      </div>
       <p id="b-lead"></p>
       <canvas id="zoom" role="img" aria-label="The song close up, with a line on every beat"></canvas>
       <canvas id="over" role="slider" tabindex="0" aria-label="Place in the song" aria-valuemin="0"></canvas>
@@ -481,13 +487,13 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
         <div class="note" id="c-nokey" data-level="warn"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>Stock clips need a free key first. It takes a minute.</span><a class="btn" href="#connections/pixabay">Set it up</a></div>
         <details id="c-prob" hidden><summary></summary><ul class="tight small" style="padding-top:8px"></ul></details>
       </div>
-      <details id="c-more"><summary>Extras</summary>
+      <label class="field card"><span>Words on the video</span><textarea id="c-hooks" placeholder="One line for each video. Leave empty for no words."></textarea><span class="small dim">Only what you type here. If there are more videos than lines, they take turns.</span></label>
+      <details id="c-more"><summary>More clips</summary>
         <div class="card stack" style="margin-top:12px">
           <div class="tight" data-err>
             <label class="field"><span>Clips from Pexels</span><input type="text" id="px-term" maxlength="80" placeholder="Search word, like: forest fog" autocomplete="off"></label>
             <div class="row"><button class="btn" id="px-find"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg>Find clips on Pexels</button><button class="btn" id="px-add"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add what I downloaded</button></div>
           </div>
-          <label class="field"><span>My own words for the videos</span><textarea id="c-hooks" placeholder="One line for each video. Leave empty and I'll write them."></textarea></label>
         </div>
       </details>
       <div class="tight" data-err id="m-go">
@@ -721,6 +727,10 @@ async function run(btn, work) {
 const on = (id, work, type = 'click') => $(id).addEventListener(type, e => { if (type === 'submit') e.preventDefault(); run(type === 'submit' ? e.submitter || e.target : e.currentTarget, () => work(e)); });
 let toastTimer;
 function toast(message) {
+  // An open window covers everything outside it, so the message goes inside. When that window closes, it comes back out.
+  const inside = all('dialog[open]').at(-1);
+  if ($('toast').parentElement !== (inside || document.body)) (inside || document.body).append($('toast'));
+  inside?.addEventListener('close', () => document.body.append($('toast')), { once: true });
   txt($('toast'), message); show($('toast'), true);
   clearTimeout(toastTimer); toastTimer = setTimeout(() => show($('toast'), false), 4500);
 }
@@ -753,7 +763,7 @@ async function openLater(getUrl) {
 
 /* ---------- state ---------- */
 let S = null, lastText = '', pollTimer, zone;
-const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) && !p.cancelling,
+const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) && !p.cancelling && !p.unseen,
   stoppable: p => post.movable(p) || (p.status === 'sending' && !p.cancelling) }; // an upload can be stopped, but not moved
 const songOf = id => S.songs.find(s => s.id === id);
 const videoOf = id => S.videos.find(v => v.id === id);
@@ -817,7 +827,7 @@ function paint() {
   const ready = S.videos.filter(v => v.status === 'ready').length, busyNow = S.videos.filter(making).length;
   const need = S.posts.filter(p => p.status === 'unsure' || p.status === 'failed');
   const toCheck = S.videos.filter(v => v.status === 'ready' && !S.posts.some(p => p.video_id === v.id && post.active(p))).length;
-  const broken = PLATFORMS.filter(p => !connected(p) && S.connections[p]?.detail && S.connections[p]?.name).length;
+  const broken = PLATFORMS.filter(p => !connected(p) && S.connections[p]?.detail && S.connections[p]?.name && !(S.alerts || []).some(a => a.id === `lost-${p}-week`)).length; // that one is normal
   for (const a of all('[data-v]')) {
     attr(a, 'aria-current', a.dataset.v === view && 'page');
     const n = { review: toCheck, calendar: need.length, connections: broken }[a.dataset.v] || 0, b = a.lastElementChild;
@@ -998,6 +1008,7 @@ const beat = {
     this.a = song.analysis;
     if (this.song !== song.id) {
       this.close(); this.song = song.id; this.heard = 0; $('b-bpm').dirty = false;
+      $('b-title').value = song.title || ''; $('b-artist').value = song.artist || '';
       this.at = this.bestStart(); this.fetchSound(song);
     }
     const a = this.a, unsure = !a.tempo_ok ? 'I was not sure about the tempo. Listen closely.' : !a.bar_ok ? 'I was not sure where beat 1 is. Listen closely.' : !a.drops.length || !a.drop_ok ? 'I was not sure where the drop is.' : '';
@@ -1086,15 +1097,14 @@ const beat = {
     drawZoom(this); drawWhole(this);
     attr($('over'), 'aria-valuenow', Math.round(this.at)); attr($('over'), 'aria-valuetext', clock(this.at));
   },
-  async change(btn, body, done) {
-    await run(btn, async () => {
-      const song = await call('POST', `/api/songs/${this.song}/beat`, body);
-      if (song?.analysis) { S.songs = S.songs.map(s => s.id === song.id ? song : s); lastText = ''; }
-      else await refresh();
-      const now = songOf(this.song);
-      if (now?.analysis) { this.a = now.analysis; this.regrid(); }
-      done?.(); paint();
-    });
+  change(btn, body, done) { return run(btn, () => this.send(body, done)); },
+  async send(body, done) {
+    const song = await call('POST', `/api/songs/${this.song}/beat`, body);
+    if (song?.analysis) { S.songs = S.songs.map(s => s.id === song.id ? song : s); lastText = ''; }
+    else await refresh();
+    const now = songOf(this.song);
+    if (now?.analysis) { this.a = now.analysis; this.regrid(); }
+    done?.(); paint();
   },
 };
 function clickSound(ctx, hz) {
@@ -1156,7 +1166,12 @@ function drawWhole(b) {
 }
 const seek = t => { t = Math.min(beat.a.duration - 0.3, Math.max(0, t)); if (beat.playing) beat.play(t); else { beat.at = t; beat.draw(); } };
 $('b-play').onclick = () => { if (beat.playing) beat.stop(); else beat.play(); };
-$('b-yes').onclick = e => beat.change(e.currentTarget, { confirm: true }, () => { recheck = false; toast('Beat locked in'); scrollTo(0, 0); });
+on('b-yes', async () => {
+  const song = songOf(beat.song), title = $('b-title').value.trim(), artist = $('b-artist').value.trim();
+  if (!title) { $('b-title').focus(); throw new Error('Type the name of the song first.'); }
+  if (title !== song.title || artist !== (song.artist || '')) await call('PATCH', `/api/songs/${song.id}`, { title, artist });
+  await beat.send({ confirm: true }, () => { recheck = false; toast('Beat locked in'); scrollTo(0, 0); });
+});
 for (const b of all('[data-nudge]')) b.onclick = () => beat.change(b, { nudge: Number(b.dataset.nudge) });
 // Take the time of the finger going down, not of the click that follows it.
 let pressed = 0;
@@ -1439,7 +1454,7 @@ const editor = {
     show($('ed-only'), v.status === 'ready' && !locked && list.length > 1); show($('ed-mix'), !making(v) && !locked);
   },
 };
-on('ed-save', async () => { await editor.save(); });
+on('ed-save', async () => { await editor.save(); $('edit').close(); });
 on('ed-mix', async () => { await editor.save(); await remix(editor.id); });
 on('ed-del', async () => { if (await removeVideo(editor.id)) { editor.id = null; $('edit').close(); } });
 on('ed-only', async () => { await editor.save(); const v = videoOf(editor.id); P.only = [v.id]; R.batch = v.batch_id; if (v.status !== 'ready') throw new Error('Wait until it is made again, then post it.'); $('edit').close(); go('review/post'); });
@@ -1590,7 +1605,8 @@ const afterCancel = posts => {
   const kept = S.posts.filter(p => p.video_id === posts[0].video_id && post.active(p) && !posts.some(x => x.id === p.id));
   return kept.length ? `${names(kept)} ${kept.length === 1 ? 'keeps' : 'keep'} this video, so you can't schedule it again. You can always make a new one.` : 'The video stays. You can schedule it again.';
 };
-const summary = posts => { const w = worst(posts), n = posts.filter(p => p.status === w).length; return n === posts.length || w === 'posted' ? WORDS[w] : `${n} ${WORDS[w].toLowerCase()}`; };
+const wordFor = p => p.unseen ? 'Should be out' : WORDS[p.status]; // unseen: YouTube signed us out before it went public there
+const summary = posts => { const w = worst(posts), those = posts.filter(p => p.status === w), n = those.length; if (those.every(p => p.unseen)) return wordFor(those[0]); return n === posts.length || w === 'posted' ? WORDS[w] : `${n} ${WORDS[w].toLowerCase()}`; };
 
 paintView.calendar = () => {
   if (!C.touched) { // open on today, or on the next day that has something
@@ -1701,13 +1717,14 @@ function patchGroup(el, g) {
   const rows = g.posts.filter(p => p.status !== 'cancelled' || !g.posts.some(x => x.platform === p.platform && x.created > p.created)); // not what was approved anew since
   const v = videoOf(g.id), img = el.querySelector('img'), live = kept(rows), out = live.length && live.every(p => p.status === 'posted'), can = g.posts.some(post.movable), stop = g.posts.filter(post.stoppable);
   const has = !v || v.status === 'ready'; if (has) attr(img, 'src', thumbUrl(v || { id: g.id })); show(img, has);
-  txt(el.querySelector('b'), g.posts[0].hook || v?.hook || 'No words on this one'); txt(el.querySelector('.dim'), v ? songOf(v.song_id)?.title || '' : 'Video deleted');
+  const song = songOf(v?.song_id), words = g.posts[0].hook || v?.hook; // no words on it: then the song is its name
+  txt(el.querySelector('b'), words || song?.title || 'Your video'); txt(el.querySelector('.dim'), !v ? 'Video deleted' : words ? song?.title || '' : song?.artist || '');
   const stamp = el.querySelector('.mark'), thumb = el.querySelector('.thumb');
   if (out && !stamp) thumb.append(postmark(g.at)); else if (!out) stamp?.remove();
   show(el.querySelector('[data-acts]'), stop.length); show(el.querySelector('[data-acts] .btn'), can); txt(el.querySelector('[data-acts] .quiet'), stop.length > 1 ? 'Cancel all' : 'Cancel');
   if (!can) show(el.querySelector('form'), false);
   sync(el.querySelector('[data-rows]'), rows, p => p.id, () => h('div', { class: 'pr', 'data-err': true }, h('div', { class: 'l' }), h('p', { class: 'small', hidden: true }), h('div', { class: 'acts' })), (row, p) => {
-    const sig = [p.status, p.when, p.url, p.detail, p.cancelling].join(); if (row.sig === sig) return; row.sig = sig;
+    const sig = [p.status, p.when, p.url, p.detail, p.cancelling, p.unseen].join(); if (row.sig === sig) return; row.sig = sig;
     const [line, why, acts] = row.children, act = (name, path, body, cls = '') => h('button', { class: 'btn ' + cls, onclick: e => run(e.currentTarget, async () => {
       const { when } = await call('POST', `/api/posts/${p.id}/${path}`, body) || {}; await refresh();
       if (when && dayKey(new Date(when)) !== dayKey(whenOf(p))) { C.go(dayKey(new Date(when))); paint(); toast('Sending it now. Watch it here.'); } // its old day has gone by
@@ -1715,8 +1732,8 @@ function patchGroup(el, g) {
     row.className = 'pr ' + p.status; clearError(line);
     // Not before it is out: until then YouTube shows its page to nobody else, and there is no room next to the cross.
     const web = p.status !== 'cancelled' && !post.stoppable(p) && /^https:\/\//.test(p.url || '') && h('a', { class: 'btn icon', href: p.url, target: '_blank', rel: 'noreferrer noopener', title: 'See it', 'aria-label': `See it on ${SHORT[p.platform]}` }, icon('out'));
-    line.replaceChildren(logo(p.platform), h('span', {}, h('b', {}, SHORT[p.platform]), h('span', { class: 'dim small', style: 'display:block' }, asTime(whenOf(p)))), h('span', { class: 'st', 'data-st': p.status }, icon(STATE_ICON[p.status]), p.cancelling ? 'Stopping' : WORDS[p.status]), web || '');
-    const help = p.status === 'unsure' ? `Did this post go out? Look on ${SHORT[p.platform]}, then tell me.` : ['failed', 'processing', 'approved', 'scheduled'].includes(p.status) ? p.detail : '';
+    line.replaceChildren(logo(p.platform), h('span', {}, h('b', {}, SHORT[p.platform]), h('span', { class: 'dim small', style: 'display:block' }, asTime(whenOf(p)))), h('span', { class: 'st', 'data-st': p.status }, icon(STATE_ICON[p.status]), p.cancelling ? 'Stopping' : wordFor(p)), web || '');
+    const help = p.status === 'unsure' ? `Did this post go out? Look on ${SHORT[p.platform]}, then tell me.` : ['failed', 'processing', 'approved', 'scheduled'].includes(p.status) && p.detail || (p.unseen ? 'Press Connect again under Connections, then I can check.' : '');
     txt(why, help); show(why, help);
     acts.replaceChildren(...{ unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false }), act('Not there, leave it', 'resolve', { posted: false, leave: true }, 'quiet')], failed: [act('Try again', 'retry', undefined, 'hot'), act('Leave it', 'cancel')] }[p.status] || []);
     if (post.stoppable(p) && rows.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) await takeBack([p]); }) }, icon('x')));
@@ -1752,6 +1769,7 @@ function makeConn(p) {
       h('button', { class: 'btn quiet', style: 'justify-self:start', onclick: () => { el.open = true; paint(); input.focus(); } }, 'Change the key'));
     return el;
   }
+  if (p === 'youtube') el.append(turnOn());
   el.append(h('div', { class: 'row', 'data-acts': true },
     h('button', { class: 'btn', onclick: e => connect(p, e.currentTarget) }), h('button', { class: 'btn', 'data-again': true, onclick: e => run(e.currentTarget, async () => { const done = await checkAgain(); if (connected(p)) return; if (!done) return toast(STILL); throw new Error(`${SHORT[p]} is not connected yet. Finish in the other tab first.`); }) }, icon('refresh'), 'Check again'),
     h('button', { class: 'btn quiet', 'data-off': true, onclick: e => run(e.currentTarget, async () => {
@@ -1760,8 +1778,9 @@ function makeConn(p) {
       if (!await ask({ title: `Disconnect ${NAMES[p]}?`, text, yes: 'Disconnect', no: 'Keep it' })) return;
       await call('DELETE', `/api/connections/${p}`); await refresh(); toast(`${SHORT[p]} disconnected`);
     }) }, 'Disconnect')));
+  if (p === 'youtube') el.append(blocked());
   if (p === 'youtube' || p === 'facebook') el.append(h('label', { class: 'sw' }, h('span', {}, 'Send through Zernio instead', h('small', {}, 'Easier to set up. Paid after 2 accounts.')), h('input', { type: 'checkbox', onchange: e => { const box = e.target; run(box, async () => { try { await call('PUT', '/api/settings', { routes: { ...S.settings?.routes, [p]: box.checked ? 'zernio' : 'direct' } }); } finally { lastText = ''; await refresh(); } }); } })));
-  if (p === 'youtube') el.append(h('button', { class: 'link', style: 'justify-self:start', 'data-key': true, onclick: () => { guide.at.youtube = 1; guide.open('youtube', p); } }, 'Change the Google key'));
+  if (p === 'youtube') el.append(h('button', { class: 'link', style: 'justify-self:start', 'data-key': true, onclick: () => { const at = guide.at.youtube || 0; guide.at.youtube = at && at <= PASTE ? at : NEEDS_NEW.test(S.connections[p].detail) ? 0 : PASTE; guide.open('youtube', p); } }, 'Change the Google key'));
   if (p === 'tiktok' || p === 'instagram') el.append(h('p', { class: 'dim small' }, 'Goes through Zernio, free for TikTok and Instagram.', ' ', h('button', { class: 'link', 'data-key': true, onclick: () => { guide.at.zernio = 2; guide.open('zernio', p); } }, 'Change the Zernio key')));
   return el;
 }
@@ -1776,7 +1795,8 @@ function patchConn(el, p) {
   main.classList.toggle('hot', p === (PLATFORMS.find(x => !connected(x) && S.connections[x]?.name) || PLATFORMS.find(x => !connected(x)))); // one next step at a time
   show(off, c.ok || fix); show(again, !c.ok && waitingFor === p);
   if (c.ok && waitingFor === p) { waitingFor = null; toast(`${SHORT[p]} is connected`); if ($('guide').open) $('guide').close(); }
-  const sw = el.querySelector('input[type=checkbox]'), key = el.querySelector('[data-key]');
+  const sw = el.querySelector('input[type=checkbox]'), key = el.querySelector('[data-key]'), direct = !c.ok && routeOf(p) === 'direct';
+  if (p === 'youtube') { show(el.querySelector('[data-off-there]'), direct && isOff()); show(el.querySelector('[data-blocked]'), direct && waitingFor === p && !isOff() && !NEEDS_NEW.test(c.detail)); } // what came back may say it already
   if (sw && sw.getAttribute('aria-busy') !== 'true') sw.checked = routeOf(p) === 'zernio';
   if (key) show(key, p === 'youtube' ? !c.ok && routeOf(p) === 'direct' && S.keys.youtube_client : S.keys.zernio);
 }
@@ -1811,6 +1831,14 @@ const box = (id, label, secret = true) => h('label', { class: 'field' }, h('span
 const val = (id, what) => { const v = (typed[id] || '').trim(); if (!v) throw new Error(`Paste the ${what} first.`); return v; };
 const forget = (...ids) => ids.forEach(id => delete typed[id]);
 
+const PASTE = 5; // the page of the YouTube guide where the key goes in
+const newKey = () => { if ($('guide').open) return guide.move(-guide.at.youtube); if (!(guide.at.youtube < PASTE)) guide.at.youtube = 0; guide.open('youtube', 'youtube'); }; // closed halfway: go on there
+const NEEDS_NEW = /Access blocked/, isOff = () => /is not switched on/.test(S.connections.youtube?.detail); // in what the server says about YouTube
+const AUDIENCE = 'https://console.cloud.google.com/auth/audience', LIBRARY = 'https://console.cloud.google.com/apis/library/youtube.googleapis.com';
+// Google says this on a page of its own and tells nobody. So it waits where the person comes back to. Mostly the email is not under Test users.
+const blocked = () => h('p', { class: 'small', 'data-blocked': true, hidden: true }, 'Google says "Access blocked"? Add your email under ', link(AUDIENCE, 'Test users'), ', then connect again. Still blocked? ', h('button', { type: 'button', class: 'link', onclick: newKey }, 'Make a new key'));
+const turnOn = () => h('p', { class: 'small', 'data-off-there': true, hidden: true }, h('span'), link(LIBRARY, 'Open that page'));
+
 const GUIDES = {
   zernio: p => [
     { title: 'Make a free Zernio account', body: () => [h('p', {}, 'Zernio hands your videos over for you, even when your Mac is off.'), steps(step('Open ', link('https://zernio.com', 'zernio.com')), 'Make a free account')] },
@@ -1821,12 +1849,17 @@ const GUIDES = {
       go: async () => { await saveKey('zernio', val('zernio', 'key')); forget('zernio'); await call('POST', '/api/refresh').catch(() => {}); await refresh(); } },
     { title: 'Key saved', body: () => connected(p) ? [h('p', {}, `${NAMES[p]} is connected.`)] : [h('p', {}, `One more press to connect ${NAMES[p]}.`)], next: () => connected(p) ? 'Done' : `Connect ${SHORT[p]}`, last: true, go: async btn => { if (!connected(p)) { await startConnect(p, btn); return false; } } },
   ],
+  // One way for everybody. Google's "personal use" key is quicker to make, but it refuses a channel on a Brand Account.
   youtube: p => [
-    { title: 'Make your own Google key', body: () => [steps(step('Open ', link('https://console.cloud.google.com/auth/overview/personal', 'Google\'s personal use page'), '. Use the Google account that owns your channel'), step('Pick ', bold('Desktop app')), step('Press ', bold('Create')), 'Keep that page open')], next: 'Next' },
-    { title: 'Paste what Google shows you', body: () => [h('p', { class: 'dim' }, 'Google shows the secret only once, so do this now.'), box('yt_id', 'Client ID', false), box('yt_secret', 'Client secret')], next: 'Save',
-      go: async () => { const res = await call('PUT', '/api/keys/youtube', { client_id: val('yt_id', 'client ID'), client_secret: val('yt_secret', 'client secret') }); if (res?.ok === false) throw new Error(res.message); forget('yt_id', 'yt_secret'); await refresh(); } },
-    { title: 'Turn on YouTube', body: () => [steps(step('Open ', link('https://console.cloud.google.com/apis/library/youtube.googleapis.com', 'YouTube Data API v3')), 'At the top, check it shows the project you just made', step('Press ', bold('Enable')))], next: 'Next' },
-    { title: 'Connect your channel', body: () => [h('p', {}, 'A Google page opens. Pick the same account and say yes.')], next: 'Connect', last: true, go: async btn => { await startConnect(p, btn); return false; } },
+    { title: 'Make a new Google project', body: () => [steps(step('Open ', link('https://console.cloud.google.com/projectcreate', 'Google\'s new project page'), '. Use the email that owns your channel'), 'Type any name, like My videos', step('Press ', bold('Create'))), S.keys.youtube_client && h('p', { class: 'dim' }, 'Made one for personal use before? Make a new one, because that one can\'t be changed.')], next: 'Next' },
+    { title: 'Open its sign-in settings', body: () => [steps(step('Open ', link('https://console.cloud.google.com/auth/overview', 'Google\'s sign-in settings')), 'At the top, check that it shows your new project. If not, pick it there', step('Press ', bold('Get started'))), S.keys.youtube_client && h('p', { class: 'dim' }, 'No such button? Then it still shows the old project.')], next: 'Next' },
+    { title: 'Answer Google\'s questions', body: () => [steps(step('Type any app name and pick your email. Then ', bold('Next')), step('Pick ', bold('External'), '. Then ', bold('Next')), step('Type your email again. Then ', bold('Next')), step('Tick the box. Then ', bold('Continue')), step('Press ', bold('Create')))], next: 'Next' },
+    { title: 'Add yourself as a test user', body: () => [steps(step('Open ', link(AUDIENCE, 'the Audience page')), step('Under ', bold('Test users'), ', press ', bold('Add users')), step('Type the email that owns your channel. Then ', bold('Save'))), h('p', { class: 'dim' }, 'Google signs you out every 7 days. What is scheduled by then still goes out, so press Connect again only to schedule more.')], next: 'Next' },
+    { title: 'Make your key', body: () => [steps(step('Open ', link('https://console.cloud.google.com/auth/clients', 'the Clients page')), step('Press ', bold('Create client')), step('As the type, pick ', bold('Desktop app'), '. Any name is fine'), step('Press ', bold('Create')), 'Keep that page open')], next: 'Next' },
+    { title: 'Paste what Google shows you', body: () => [S.keys.youtube_client && h('p', {}, 'No new key yet? ', h('button', { type: 'button', class: 'link', onclick: newKey }, 'Start at step 1')), h('p', { class: 'dim' }, 'Google shows the secret only once, so do this now.'), box('yt_id', 'Client ID', false), box('yt_secret', 'Client secret')], next: 'Save',
+      go: async () => { const res = await call('PUT', '/api/keys/youtube', { client_id: val('yt_id', 'client ID'), client_secret: val('yt_secret', 'client secret') }); if (res?.ok === false) throw new Error(res.message); forget('yt_id', 'yt_secret'); if (waitingFor === 'youtube') waitingFor = null; lastText = ''; await refresh(); } }, // what it waited for was with the old key
+    { title: 'Turn on YouTube', body: () => [steps(step('Open ', link(LIBRARY, 'YouTube Data API v3')), 'At the top, check that it shows your new project', step('Press ', bold('Enable')))], next: 'Next' },
+    { title: 'Connect your channel', body: () => [h('p', {}, 'Press Connect below. Then, at Google:'), steps('Pick your email', step('If a list comes up, pick your ', bold('channel'), ' there, not your email'), step('If Google warns you, press ', bold('Continue'), ', or ', bold('Advanced'), ' and then ', bold('Go to')), 'Say yes to the rest'), h('p', { class: 'dim' }, '"Google hasn\'t verified this app" is fine. The app it means is your own.'), turnOn(), blocked()], next: 'Connect', last: true, go: async btn => { await startConnect(p, btn); return false; } },
   ],
   facebook: () => [
     { title: 'Make a Facebook app', body: () => [steps(step('Open ', link('https://developers.facebook.com/apps/creation/', 'Facebook\'s app page')), 'Type any name, but leave out the word Facebook', step('Pick ', bold('Manage everything on your Page')), step('For business, pick ', bold('I don\u2019t want to connect a business portfolio yet')), 'Finish')], next: 'Next' },
@@ -1844,16 +1877,20 @@ const guide = {
   open(name, platform) {
     this.name = name; this.list = GUIDES[name](platform);
     const from = this.at[name] ?? (name === 'facebook' && S.connections.facebook?.name ? 3 : 0); // signed out: only a new token is needed
-    this.at[name] = name === 'facebook' && from === 5 && !this.pages ? 4 : name === 'youtube' && from > 1 && !S.keys.youtube_client ? 0 : from >= this.list.length ? 0 : from;
+    this.at[name] = name === 'facebook' && from === 5 && !this.pages ? 4 : name === 'youtube' && from > PASTE && !S.keys.youtube_client ? 0 : from >= this.list.length ? 0 : from;
     this.draw(); $('guide').showModal();
   },
   draw() {
     const i = this.at[this.name], s = this.list[i];
     txt($('g-n'), `Step ${i + 1} of ${this.list.length}`); $('g-bar').style.width = (i + 1) / this.list.length * 100 + '%';
-    txt($('g-h'), s.title); $('g-body').replaceChildren(...s.body()); clearError($('g-next'));
+    txt($('g-h'), s.title); $('g-body').replaceChildren(...s.body().filter(Boolean)); clearError($('g-next'));
     show($('g-back'), i > 0); this.label();
   },
-  label() { const s = this.list[this.at[this.name]]; txt($('g-next'), typeof s.next === 'function' ? s.next() : s.next || 'Next'); },
+  label() {
+    const s = this.list[this.at[this.name]], stuck = $('g-body').querySelector('[data-blocked]'), off = $('g-body').querySelector('[data-off-there]');
+    txt($('g-next'), typeof s.next === 'function' ? s.next() : s.next || 'Next');
+    if (stuck) { show(stuck, waitingFor === 'youtube' && !isOff()); show(off, isOff()); txt(off.firstChild, S.connections.youtube.detail + ' '); }
+  },
   paint() { if ($('guide').open) { this.label(); if (this.list[this.at[this.name]].title === 'Key saved') $('g-body').replaceChildren(...this.list[this.at[this.name]].body()); } },
   move(by) { this.at[this.name] += by; this.draw(); $('guide').scrollTo(0, 0); ($('g-body').querySelector('input') || $('g-h')).focus(); },
 };

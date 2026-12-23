@@ -1,6 +1,6 @@
 # Mr. Postman
 
-Drop in a song. It cuts your clips to the beat, adds your cover art and a hook, and posts the videos to Instagram, TikTok, YouTube Shorts and your Facebook Page.
+Drop in a song. It cuts your clips to the beat, adds your cover art and your own words, and posts the videos to Instagram, TikTok, YouTube Shorts and your Facebook Page.
 
 ## Install (Mac)
 

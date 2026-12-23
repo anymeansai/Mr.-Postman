@@ -103,7 +103,7 @@ class Publisher:
     platform = ""
 
     def check(self) -> dict:
-        """{"ok", "name", "detail", "passing"}. Never raises. passing: it failed, but only for now.
+        """{"ok", "name", "detail", "passing", "code"}. Never raises. passing: it failed, but only for now.
 
         When it works also "account", the id behind the name. send() wants it back in o.options["account"]: a post never
         goes to another account than the one it was approved for.
@@ -138,7 +138,7 @@ class Publisher:
 
 def not_ok(e: PublishError) -> dict:
     """check()'s answer when it did not work. No internet or a busy server is not the same as signed out."""
-    return {"ok": False, "name": "", "detail": e.message, "passing": e.retryable}
+    return {"ok": False, "name": "", "detail": e.message, "passing": e.retryable, "code": e.code}
 
 
 class Progress(dict):

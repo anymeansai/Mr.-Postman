@@ -533,6 +533,130 @@ def test_a_wrong_google_key_can_be_pasted_again(pretend):
 """)
 
 
+OWN_KEY = r"""
+  const own = async (there, detail = '') => { await it(s => { s.keys.youtube_client = there; s.settings.routes = { youtube: 'direct' }; s.connections.youtube = { route: 'direct', ok: false, name: '', detail }; }); };
+  const step = () => page.innerText('#g-n'), press = () => page.click('#g-next'), stuck = where => page.locator(where + ' >> text=Google says "Access blocked"?').isVisible();
+"""
+
+
+def test_the_google_key_works_for_every_channel(pretend):
+    """The "personal use" key can't be used with a channel on a Brand Account, so nobody is sent there any more."""
+    assert "/auth/overview/personal" not in PAGE
+    tell(pretend, OWN_KEY + r"""
+  await own(false); await page.setViewportSize({ width: 1100, height: 720 }); await at('connections'); await page.click('#conn-youtube button:text-is("Connect")');
+  const google = 'https://console.cloud.google.com/', pages = [
+    ['Make a new Google project', 'projectcreate', ['Create']], ['Open its sign-in settings', 'auth/overview', ['Get started']],
+    ["Answer Google's questions", null, ['Next', 'External', 'Next', 'Next', 'Continue', 'Create']], ['Add yourself as a test user', 'auth/audience', ['Test users', 'Add users', 'Save']],
+    ['Make your key', 'auth/clients', ['Create client', 'Desktop app', 'Create']], ['Paste what Google shows you', null, []],
+    ['Turn on YouTube', 'apis/library/youtube.googleapis.com', ['Enable']], ['Connect your channel', null, ['channel', 'Continue', 'Advanced', 'Go to']]];
+  for (const [i, [title, where, buttons]] of pages.entries()) {
+    assert.equal(await step(), `Step ${i + 1} of ${pages.length}`); assert.equal(await page.innerText('#g-h'), title);
+    assert.deepEqual(await page.$$eval('#g-body a', all => all.filter(a => a.offsetParent).map(a => a.href)), where ? [google + where] : []);
+    assert.deepEqual(await page.$$eval('#g-body b', all => all.map(b => b.innerText)), buttons);
+    const words = await page.innerText('#g-body'); assert.doesNotMatch(words, /[\u2013\u2014]| - |undefined|false/); assert(await page.locator('#g-body li').count() <= 5);
+    assert.doesNotMatch(words, /Start at step 1|Made one|old project|Access blocked/, 'only for somebody with an old key');
+    assert.doesNotMatch(words, /Publish/, 'Google shows no such button to somebody without a website');
+    assert(await page.$eval('#guide', d => d.scrollHeight <= d.clientHeight), title + ' does not fit');
+    if (/project|sign-in|YouTube/.test(title) && i) assert.match(words, /At the top, check that it shows your new project/);
+    if (title.startsWith('Add')) assert.match(words, /Type the email that owns your channel[^]*Google signs you out every 7 days\. What is scheduled by then still goes out/);
+    if (title.startsWith('Paste')) { await page.fill('#g-body input >> nth=0', 'new.apps.googleusercontent.com'); await page.fill('#g-body input >> nth=1', 'new-secret'); await it(s => { s.keys.youtube_client = true; }, false); }
+    if (i < pages.length - 1) { await press(); await page.waitForFunction(n => document.getElementById('g-n').innerText.startsWith(`Step ${n} `), i + 2); }
+    if (title.startsWith('Paste')) await it(s => { s.keys.youtube_client = false; }); // the hints below are for an older key
+  }
+  assert.match(await page.innerText('#g-body'), /pick your channel there, not your email/); assert.match(await page.innerText('#g-body'), /press Continue, or Advanced and then Go to\n[^]*"Google hasn't verified this app" is fine/);
+  await press(); await page.waitForSelector('#guide >> text=Google says "Access blocked"?'); assert.equal((await asked('/api/connect/youtube')).length, 1);
+  await page.click('#guide >> text=Make a new key'); assert.equal(await step(), 'Step 1 of 8');
+""")
+
+
+def test_from_the_old_google_key_to_a_new_one(pretend):
+    from postman.publish.youtube import NO_CHANNEL
+    tell(pretend, OWN_KEY + "const none = %s;" % json.dumps(NO_CHANNEL) + r"""
+  await own(true, none); await at('connections'); await seen('#conn-youtube >> text=pick your channel, not your email');
+  const change = () => page.click('#conn-youtube button:text-is("Change the Google key")'), shut = () => page.click('#guide [data-close]');
+  await change(); assert.equal(await step(), 'Step 1 of 8', 'the card says that a new key is needed'); await shut();
+  await own(true, 'YouTube is not connected yet.'); await change(); assert.equal(await page.innerText('#g-h'), 'Paste what Google shows you');
+  await page.click('#guide >> text=Start at step 1'); assert.equal(await step(), 'Step 1 of 8'); assert(!await page.isVisible('#g-back')); await own(true, none);
+  await seen('#guide >> text=Made one for personal use before? Make a new one'); await press(); await seen('#guide >> text=Then it still shows the old project.');
+  await press(); await shut(); await change(); assert.equal(await step(), 'Step 3 of 8', 'closed halfway, so it goes on there');
+  for (let i = 0; i < 3; i++) await press(); assert.equal(await page.innerText('#g-h'), 'Paste what Google shows you');
+  await page.fill('#g-body input >> nth=0', 'new.apps.googleusercontent.com'); await page.fill('#g-body input >> nth=1', 'new-secret'); await press();
+  await page.waitForSelector('text=Turn on YouTube'); await own(true, 'YouTube is not connected yet.'); await shut(); await change(); assert.equal(await page.innerText('#g-h'), 'Paste what Google shows you');
+  await shut(); await change(); assert.equal(await page.innerText('#g-h'), 'Paste what Google shows you'); await shut();
+  await own(true, none); await page.evaluate(() => { guide.at.youtube = 7; }); await change(); assert.equal(await step(), 'Step 1 of 8', 'that key did not work either');
+""")
+
+
+def test_a_sign_in_that_google_blocks_has_a_way_out(pretend):
+    """Google's "Access blocked" page never sends the person back, so all this page can do is to wait. And to say what helps."""
+    from postman.publish.youtube import NO_CHANNEL
+    tell(pretend, OWN_KEY + "const none = %s;" % json.dumps(NO_CHANNEL) + r"""
+  const connect = async () => { const n = (await asked('/api/connect/youtube')).length, tab = page.context().waitForEvent('page'); await page.click('#conn-youtube button:text-is("Connect")'); await (await tab).close(); await page.waitForTimeout(100); assert.equal((await asked('/api/connect/youtube')).length, n + 1, 'Google did not open'); };
+  await own(true, 'YouTube is not connected yet.'); await at('connections'); assert(!await stuck('#connections'), 'nobody pressed Connect yet');
+  await connect(); assert(await stuck('#conn-youtube')); assert.equal(await page.locator('#connections >> text=Access blocked >> visible=true').count(), 1);
+  assert.equal(await page.innerText('#conn-youtube [data-blocked]'), 'Google says "Access blocked"? Add your email under Test users, then connect again. Still blocked? Make a new key', 'the usual reason comes first');
+  assert.equal(await page.getAttribute('#conn-youtube [data-blocked] a', 'href'), 'https://console.cloud.google.com/auth/audience');
+  await it(s => { s.settings.routes = { youtube: 'zernio' }; }); assert(!await stuck('#conn-youtube'), 'Zernio has its own page');
+  await own(true, none); assert(!await stuck('#conn-youtube'), 'the answer says it already'); await seen('#conn-youtube button:text-is("Change the Google key")');
+  await connect(); await seen('#conn-youtube >> text=pick your channel, not your email'); // no dead end: it opens Google again
+
+  await own(true, 'YouTube is not connected yet.'); await page.click('#conn-youtube >> text=Make a new key'); assert.equal(await step(), 'Step 1 of 8');
+  for (let i = 0; i < 5; i++) await press();
+  await page.fill('#g-body input >> nth=0', 'new.apps.googleusercontent.com'); await page.fill('#g-body input >> nth=1', 'new-secret'); await press();
+  await page.waitForSelector('text=Turn on YouTube'); await press(); assert.equal(await step(), 'Step 8 of 8'); assert(!await stuck('#guide'), 'that was with the old key');
+  await page.click('#guide [data-close]'); assert(!await stuck('#conn-youtube'));
+  await connect(); await page.click('#conn-youtube >> text=Make a new key'); assert.equal(await step(), 'Step 1 of 8'); await page.click('#guide [data-close]');
+  await it(s => { s.connections.youtube.ok = true; }); assert(!await stuck('#connections'));
+""")
+
+
+def test_youtube_turned_on_in_the_wrong_project_has_a_link(pretend):
+    from postman.publish.youtube import API_OFF
+    tell(pretend, OWN_KEY + "const off = %s;" % json.dumps(API_OFF) + r"""
+  const library = 'https://console.cloud.google.com/apis/library/youtube.googleapis.com', links = where => page.$$eval(where + ' a', all => all.filter(a => a.offsetParent).map(a => a.href));
+  await page.setViewportSize({ width: 1100, height: 720 }); await own(true, 'YouTube is not connected yet.'); await at('connections'); assert.deepEqual(await links('#conn-youtube'), []);
+  await page.evaluate(() => { guide.at.youtube = 7; guide.open('youtube', 'youtube'); }); assert.equal(await step(), 'Step 8 of 8'); assert.deepEqual(await links('#g-body'), []);
+  await press(); await page.waitForSelector('#guide >> text=Google says "Access blocked"?');
+  await own(true, off); assert(!await stuck('#guide'), 'Google let the person in'); assert.deepEqual(await links('#g-body'), [library]);
+  assert((await page.innerText('#g-body')).includes(off)); assert.match(off, /check that it shows your new project at the top/);
+  assert(await page.$eval('#guide', d => d.scrollHeight <= d.clientHeight), 'does not fit');
+  await page.click('#guide [data-close]'); assert.deepEqual(await links('#conn-youtube'), [library]); assert(!await stuck('#conn-youtube')); await seen('#conn-youtube >> text=check that it shows your new project at the top');
+  await page.click('#conn-youtube button:text-is("Change the Google key")'); assert.equal(await page.innerText('#g-h'), 'Paste what Google shows you', 'nothing is wrong with the key'); await page.click('#guide [data-close]');
+  await it(s => { s.settings.routes = { youtube: 'zernio' }; }); assert.deepEqual(await links('#conn-youtube'), []);
+  await own(true, off); await it(s => { s.connections.youtube.ok = true; }); assert.deepEqual(await links('#conn-youtube'), []);
+""")
+
+
+def test_the_weekly_sign_out_is_a_quiet_note(pretend):
+    from postman.engine import WEEKLY, WHAT_FOR
+    tell(pretend, "const words = %s;" % json.dumps(f"{WEEKLY} {WHAT_FOR}") + r"""
+  const says = (id, level) => it(s => { s.settings.routes = { youtube: 'direct' }; s.connections.youtube = { route: 'direct', ok: false, name: 'Nova', detail: words }; s.alerts = [{ id, level, text: words, action: { label: 'Connect', view: 'connections' } }]; });
+  const badge = () => page.locator('nav a[data-v=connections] .badge >> visible=true').count(), notes = () => page.$$eval('#alerts .note', all => all.map(n => n.dataset.level));
+  await says('lost-youtube-week', 'info'); await at('make'); assert.deepEqual(await notes(), ['info']); assert.equal(await badge(), 0, 'nothing is wrong');
+  await at('connections'); assert.deepEqual(await notes(), [], 'the card says it'); await seen('#conn-youtube >> text=Posts already at YouTube still go out.'); await seen('#conn-youtube button:text-is("Connect again")');
+  await at('make'); await page.click('#alerts [aria-label="Hide this message"]'); assert.deepEqual(await notes(), []);
+  await says('lost-youtube', 'error'); assert.deepEqual(await notes(), ['error'], 'now a post waits for it'); assert.equal(await badge(), 1);
+""")
+
+
+def test_a_post_that_went_out_while_signed_out(pretend):
+    """It went public by itself at YouTube. "Scheduled" on a day that has gone by looks as if it did not."""
+    tell(pretend, r"""
+  const url = 'https://www.youtube.com/shorts/x', texts = sel => page.$$eval(sel, all => all.filter(e => e.offsetParent).map(e => e.innerText)), told = 'Press Connect again under Connections, then I can check.';
+  await it(s => { const p = { ...s.posts[0], platform: 'youtube', route: 'direct', url, when: noon(0), unseen: false }; s.posts = [p, { ...p, id: 'p2', video_id: 'v1', hook: 'words 1' }, { ...p, id: 'p3', video_id: 'v1', hook: 'words 1', platform: 'facebook', route: 'zernio', url: null }]; });
+  await at('calendar'); assert.deepEqual(await texts('#panel .st'), ['Scheduled', 'Scheduled', 'Scheduled']); assert.deepEqual(await texts('.day.sel .chip .w'), ['Scheduled', 'Scheduled']);
+  await it(s => { for (const p of s.posts.slice(0, 2)) p.unseen = true; });
+  const [one, both] = [page.locator('#panel .grp >> nth=0'), page.locator('#panel .grp >> nth=1')];
+  assert.equal(await one.locator('.st').innerText(), 'Should be out'); assert.equal(await one.locator('.pr p').innerText(), told); assert.equal(await one.locator('a').getAttribute('href'), url);
+  assert.equal(await one.locator('button >> text=/^(Move|Cancel)/ >> visible=true').count(), 0, 'nothing is left to move or cancel');
+  assert.deepEqual(await texts('.day.sel .chip .w'), ['Should be out', 'Scheduled']); assert.equal(await page.locator('.day.sel .chip[draggable=true]').count(), 1);
+  assert.deepEqual((await both.locator('.st').allInnerTexts()).sort(), ['Scheduled', 'Should be out']); await both.locator('button >> text=Move >> visible=true').click(); // for the one at Zernio
+  await it(s => { s.posts[2].status = 'posted'; }); assert.deepEqual(await texts('.day.sel .chip .w'), ['Should be out', 'Should be out']); assert(!await both.locator('form').isVisible());
+  await it(s => { s.posts[0].detail = 'I could not cancel this.'; }); assert.equal(await one.locator('.pr p').innerText(), 'I could not cancel this.', 'that says more');
+  await it(s => { for (const p of s.posts) Object.assign(p, { status: 'posted', unseen: false, detail: null }); }); assert.deepEqual(await texts('#panel .st'), ['Posted', 'Posted', 'Posted']);
+""")
+
+
 def test_only_promises_what_is_true_when_a_post_is_cancelled(pretend):
     tell(pretend, r"""
   await it(s => { const p = s.posts[0]; p.when = noon(1); s.posts.push({ ...p, id: 'p2', platform: 'instagram' }, { ...p, id: 'p3', platform: 'youtube', status: 'posted' }); });
@@ -852,4 +976,29 @@ def test_what_was_cancelled_does_not_look_alive(pretend):
   await it(s => { Object.assign(s.posts[1], { status: 'posted', url }); });
   assert.equal(await page.locator('#panel .mark').count(), 1, 'everything that was meant to go out is out');
   assert.equal(await page.locator('#panel a[href^="https://platform"]').count(), 1);
+""")
+
+
+def test_save_shows_that_it_worked(pretend):
+    tell(pretend, r"""
+  const top = () => page.evaluate(() => { const t = $('toast').getBoundingClientRect(); return $('toast').contains(document.elementFromPoint(t.x + t.width / 2, t.y + t.height / 2)); });
+  await at('review'); await page.evaluate(() => editor.open('v0'));
+  await page.evaluate(() => toast('Hello')); assert(await top(), 'the message is behind the window');
+  await page.fill('#ed-caps [data-p=tiktok] textarea', 'typed by me'); await page.click('#ed-save');
+  await page.waitForFunction(() => !$('edit').open);
+  assert.deepEqual(await asked('/api/videos/v0'), [{ captions: { tiktok: { title: '', caption: 'typed by me' } } }]);
+  assert.equal(await page.innerText('#toast'), 'Saved'); assert(await top(), 'nobody can see that it was saved');
+  await page.evaluate(() => editor.open('v1')); await page.click('#ed-save'); await page.waitForFunction(() => !$('edit').open); // nothing to save
+""")
+
+
+def test_the_song_name_is_asked_before_it_is_used(pretend):
+    tell(pretend, r"""
+  await at('make'); await page.click('#m-songs button'); await page.waitForFunction(() => beat.sound);
+  assert.equal(await page.inputValue('#b-title'), '<b>Night</b>');
+  await page.fill('#b-title', ' '); await page.click('#b-yes'); await page.waitForSelector('#m-beat .err');
+  assert.match(await page.innerText('#m-beat .err'), /name of the song/); assert.deepEqual(await asked('/api/songs/s1/beat'), []);
+  await page.fill('#b-title', 'Night'); await page.click('#b-yes'); await page.waitForTimeout(200);
+  assert.deepEqual(await asked('/api/songs/s1'), [{ title: 'Night', artist: 'Someone' }]);
+  assert.deepEqual(await asked('/api/songs/s1/beat'), [{ confirm: true }]);
 """)

@@ -22,7 +22,6 @@ import threading
 import time
 import unicodedata
 import webbrowser
-import zlib
 from collections.abc import Callable
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
@@ -58,6 +57,9 @@ RENEW_AFTER = 2 * DAY
 KEYS = ("pixabay", "zernio", "youtube_client", "facebook")
 TOO_LATE = "Its time went by before it could be uploaded. Press Try again to post it now."
 HELD_TOO_LONG = "It could not go out at its time, so I took it back. Press Try again to post it now."
+# Google ends the login of the person's own key every 7 days (docs/DESIGN.md). Nothing is broken then.
+WEEKLY = "YouTube signed you out. It does that every week. Posts already at YouTube still go out."
+WHAT_FOR = "Press Connect again to schedule more, or to move or cancel."
 PUT_BACK = "Put it back, then press Try again. Or press Leave it."  # New clips is not there while other places have the video
 
 
@@ -152,11 +154,17 @@ _LEFTOVER = re.compile(r"[\s_\-(\[]+(?!(?<=\w )(?-i:Final|Master)$)((final )?mas
                        r"\d{2} ?bit)[)\]]*$", re.I)
 
 
+# "(ABC Master 2)": a whole bracket about how the file was made. One that names a version of the song stays.
+_STUDIO = re.compile(r"\s*[(\[](?![^()\[\]]*\b(?:re?mix|edit|vip|mix|feat|ft|version|bootleg|dub)\b)"
+                     r"[^()\[\]]*\b(?:pre-?master|master(?:ed)?|mix ?down|bounce|export|render|wip|24 ?bit|16 ?bit)\b"
+                     r"[^()\[\]]*[)\]]\s*$|(?<=\S)\s*\(\d{1,2}\)$", re.I)
+
+
 def song_name(stem: str) -> str:
-    """A file name like "Night Drive (master v3)" without what only matters in the studio: this goes into the posts."""
+    """A file name like "Night Drive (ABC Master 2)" without what only matters in the studio: this goes into the posts."""
     name, before, whole = stem, None, stem
     while name != before:
-        name, before = _LEFTOVER.sub("", name), name
+        name, before = _LEFTOVER.sub("", _STUDIO.sub("", name)), name
         if name.strip() and all(name.count(a) == name.count(b) for a, b in ("()", "[]")):
             whole = name  # never half a bracket: "Night Drive (VIP v2)" stays as it is
     return whole
@@ -341,6 +349,19 @@ class Engine:
             else:
                 self._set_post(post, "approved", next_try=None, detail=(
                     _taking_back(NAMES[post["platform"]]) if post["cancel"] else "Carrying on where it stopped."))
+        if not self.store.setting("_plain_words"):
+            self._drop_made_up_words()
+
+    def _drop_made_up_words(self) -> None:
+        """Up to 1.0.1 the captions were made up, and a song could be called "Night Drive (ABC Master 2)". Once: plain
+        words for every video whose words nobody typed or approved."""
+        with self.store.tx():
+            for song in self.store.rows("songs", "deleted = 0"):
+                song["title"] = song_name(song["title"] or "") or song["title"]
+                self.store.update("songs", song["id"], title=song["title"])
+                for video in self.store.rows("videos", "song_id = ? AND deleted = 0 AND plan IS NOT NULL", (song["id"],)):
+                    self._reword(video, song)
+            self.store.set_setting("_plain_words", True)
 
     # time and settings
 
@@ -679,15 +700,11 @@ class Engine:
         rng = random.Random(seed)
         clips = self._choose_clips(request, song, count, rng)
         self._message = "Choosing the cuts"
-        # A remix keeps its words. New videos get the person's own first, then ones this song has not used yet.
+        # A remix keeps its words. New videos get what the person typed, starting with what this song has not used yet.
         used = {v["hook"] for v in self.store.rows("videos", "song_id = ? AND hook != ''", (song["id"],))}
         kept = [v["hook"] for v in videos if v["hook"] is not None]
-        own = sorted(dict.fromkeys(request["hooks"]), key=lambda h: h in used)[:count]  # what they typed always counts
-        plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed,
-                                           {"hooks": kept or own})
-        hooks = kept or part("words").hooks(
-            len(plans), seed, own, artist=song["artist"], title=song["title"], avoid=list(used),
-            drops=[bool(p["drop_frame"]) for p in plans])  # only a video with a drop to come may promise one
+        hooks = kept or part("words").lines(count, sorted(dict.fromkeys(request["hooks"]), key=lambda h: h in used))
+        plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed, {"hooks": hooks})
         out = []
         for video, plan, hook in zip(videos, plans, hooks, strict=False):
             plan["hook"]["text"] = hook
@@ -741,12 +758,10 @@ class Engine:
                 "path": song["audio"], "song_path": song["audio"], "cover": song["cover"], "cover_path": song["cover"]}
 
     def _captions(self, song: dict, video: dict) -> dict:
-        """New words for every platform, except where the person typed their own."""
-        words, facts = part("words"), self._song_facts(song)
-        # Counts up by one from video to video, so neighbours never read alike; another song starts elsewhere.
-        seed = zlib.crc32(song["id"].encode()) % 1000 + video["n"]
+        """The words for every platform, except where the person typed their own."""
+        facts = self._song_facts(song)
         return {p: video["captions"][p] if p in video["edited"] and p in video["captions"]
-                else dict(words.caption(p, facts, video["hook"], seed)) for p in PLATFORMS}
+                else dict(part("words").caption(p, facts, video["hook"])) for p in PLATFORMS}
 
     def _reword(self, video: dict, song: dict) -> None:
         captions, posts = self._captions(song, video), self.store.rows(
@@ -928,9 +943,11 @@ class Engine:
         if not videos:
             raise Refused("Tick at least one video.")
         options = {"tiktok": self._tiktok_choices(request.get("tiktok"))} if "tiktok" in platforms else {}
-        for platform in platforms:
-            self._must_be_connected(platform, f"Open Connections to fix that, or untick {NAMES[platform]}.")
         when = request.get("when")
+        for platform in platforms:
+            # YouTube's week may be over since the last look. A planned post can wait for a sign-in, this one would fail.
+            self._must_be_connected(platform, f"Open Connections to fix that, or untick {NAMES[platform]}.",
+                                    look=(platform, when) == ("youtube", "now"))
         if when == "schedule":
             slots = self._slots(request, len(videos), platforms)
         elif when == "now":
@@ -1015,8 +1032,8 @@ class Engine:
             raise Refused(f"{NAMES[platform]} takes at most {most} videos a day from a program, and this would make "
                           f"{n}. Choose fewer videos, or untick {NAMES[platform]}.")
 
-    def _must_be_connected(self, platform: str, way_out: str) -> None:
-        if not self._connections.get(platform, {}).get("ok"):
+    def _must_be_connected(self, platform: str, way_out: str, look: bool = False) -> None:
+        if look or not self._connections.get(platform, {}).get("ok"):
             self.check_connections((platform,))
         now = self._connections.get(platform, {})
         if not now.get("ok"):
@@ -1372,7 +1389,8 @@ class Engine:
         # Also by the clock on the wall: the other one stands still while the Mac sleeps, and what Zernio held meanwhile has
         # to be looked at before somebody signs in.
         if wanted or clock >= self._next_posts or self.now() >= self._posts_by:
-            self._next_posts, self._posts_by = clock + 180, self.now() + 3 * MINUTE
+            wait = 20 if self._going_out() else 180
+            self._next_posts, self._posts_by = clock + wait, self.now() + timedelta(seconds=wait)
             everything = wanted or clock >= self._next_far
             if everything:  # posts whose time is still far away only need a look now and then
                 self._next_far = clock + 6 * 3600
@@ -1381,6 +1399,11 @@ class Engine:
         if wanted:
             self._refresh_done.set()
         return False
+
+    def _going_out(self) -> bool:
+        """Somebody is waiting to see a post appear: look often in the first quarter of an hour."""
+        now, posts = self.now(), self.store.rows("posts", "status IN ('processing', 'scheduled')")
+        return any(now - 15 * MINUTE < parse_iso(p["at"] or p["uploaded"] or p["created"]) <= now for p in posts)
 
     def _ask_for_keys(self) -> None:
         """The Mac was told not to hand over the keys. Check again brings its question back."""
@@ -1424,12 +1447,15 @@ class Engine:
                 result = self._publisher(post["platform"], post["route"]).status(post["remote_id"], post["extra"] or {})
             except part("publish").PublishError as problem:
                 log.info("could not check a post: %s", scrub(problem))
+                known = self._connections.get(post["platform"], {})
+                missed = known.get("lost") and known["route"] == post["route"]
                 if signing_in and problem.retryable:
                     raise
                 if _elsewhere(problem):
                     self._unclear.discard(post["id"])  # an answer too, and in three minutes it is still the same
                     self._out_of_sight(post, plain(problem, ""))
-                elif getattr(problem, "code", "") in ("not_connected", "no_client") and self._its_time_is_over(post):
+                elif getattr(problem, "code", "") in ("not_connected", "no_client") and self._its_time_is_over(
+                        post) and not missed:  # after a new Google key there is a sign-in to come, and then the answer
                     name = NAMES[post["platform"]]  # its login was thrown away, and nobody has to make a new one
                     self._out_of_sight(post, f"{name} is not connected any more, so I can't see what became of this. "
                                              f"Look on {name}: is it there?")
@@ -1583,6 +1609,7 @@ class Engine:
             raise Refused("Paste both the client ID and the client secret.")
         self._ask(part("publish.youtube").save_client, client, secret)
         self._read_key("youtube_client")
+        self.check_connections(("youtube",))  # a new key ends the old login, and what was wrong with that one
         return {"ok": True, "message": "Saved. Now press Connect YouTube."}
 
     def connect_youtube(self, redirect_uri: str) -> dict:
@@ -1675,13 +1702,16 @@ class Engine:
             refused, info = False, {**info, "detail": f"{NAMES[platform]} is not connected yet."}
         (self._keys_refused.add if refused else self._keys_refused.discard)(platform)
         before = self._connections.get(platform, {})
-        if not info["ok"] and before.get("ok") and before["route"] == route and info.get("passing"):
-            return  # no internet for a moment is not the same as signed out
+        if not info["ok"] and info.get("passing") and before.get("route") == route and (
+                before.get("ok") or self._ran_out(platform)):
+            return  # no internet for a moment is not the same as signed out, and nothing new about one that ran out
         lost = not info["ok"] and bool(before.get("ok") or before.get("lost"))
         now = {"route": route, "ok": bool(info["ok"]), "lost": lost,
                "detail": scrub(info.get("detail") or ""),
                "name": info.get("name") or (before.get("name") if lost else "") or "",
                "account": info.get("account") or (before.get("account") if lost else None)}
+        if info.get("code"):
+            now["code"] = info["code"]
         if platform == "tiktok" and now["ok"]:
             now["privacy_options"] = self._privacy_options() or before.get("privacy_options")
         self._connections[platform] = now
@@ -1712,14 +1742,19 @@ class Engine:
     def _notice_login(self, post: dict, problem: Exception) -> None:
         """A login that turns out to be gone shows under Connections at once, with the button that helps."""
         if getattr(problem, "reconnect", False) and post["route"] == self.settings()["routes"][post["platform"]]:
-            self._lost(post["platform"], plain(problem, ""))
+            self._lost(post["platform"], plain(problem, ""), getattr(problem, "code", ""))
 
-    def _lost(self, platform: str, why: str) -> None:
+    def _lost(self, platform: str, why: str, code: str = "") -> None:
         before = self._connections.get(platform, {"route": self.settings()["routes"][platform], "name": "", "lost": True})
         if not (before.get("ok") or before.get("lost")):
             return  # the person disconnected it, so nobody misses it
-        self._connections[platform] = {**before, "ok": False, "detail": why, "lost": True}
+        self._connections[platform] = {**before, "ok": False, "detail": why, "code": code, "lost": True}
         self.store.set_setting("_connections", self._connections)
+
+    def _ran_out(self, platform: str) -> bool:
+        """The weekly end of YouTube's own login, see WEEKLY."""
+        known = self._connections.get(platform, {})
+        return (platform, known.get("route"), known.get("code")) == ("youtube", "direct", "signed_out")
 
     def _forget_connection(self, platform: str) -> None:
         with self._checking[platform]:  # a check that is under way still answers for the old one
@@ -1784,7 +1819,10 @@ class Engine:
         video = video or self.store.get("videos", post["video_id"]) or {}
         kept = ("id", "video_id", "platform", "route", "status", "url", "detail", "created")
         return {**{k: post.get(k) for k in kept}, "when": post["at"], "hook": video.get("hook"),
-                "cancelling": post["cancel"] and post["status"] in ("approved", "sending")}
+                "cancelling": post["cancel"] and post["status"] in ("approved", "sending"),
+                # YouTube puts it out by itself, also while nobody is signed in here to see it. Zernio would hold it.
+                "unseen": (post["platform"], post["route"], post["status"]) == ("youtube", "direct", "scheduled")
+                and self._its_time_is_over(post) and self._signed_out(post)}
 
     def state(self) -> dict:
         if time.monotonic() - self._clips_read > LOOK_AGAIN:
@@ -1814,7 +1852,8 @@ class Engine:
 
     def _connection_view(self, platform: str) -> dict:
         known = self._connections.get(platform) or {"ok": False, "name": "", "detail": "Checking..."}
-        return {"route": self.settings()["routes"][platform], **{k: known[k] for k in ("ok", "name", "detail")},
+        return {"route": self.settings()["routes"][platform], "ok": known["ok"], "name": known["name"],
+                "detail": f"{WEEKLY} {WHAT_FOR}" if self._ran_out(platform) else known["detail"],
                 **({"privacy_options": known["privacy_options"]} if known.get("privacy_options") else {})}
 
     def _alerts(self, posts: list[dict], videos: dict[str, dict]) -> list[dict]:
@@ -1836,9 +1875,19 @@ class Engine:
             alert(f"failed-{group[0]['id']}-{len(group)}", "error",
                   f"{many(len(group), NAMES[platform] + ' post')} did not go out. {why}".strip(), "Show", "calendar")
         for platform, known in self._connections.items():
-            if known.get("lost"):
-                alert(f"lost-{platform}", "error", f"{NAMES[platform]} is no longer connected. {known['detail']}".strip(),
-                      "Connect", "connections")
+            if known.get("lost") and not self._ran_out(platform):
+                # That code says "not connected yet", and this one was.
+                why = "Press Connect again." if known.get("code") == "not_connected" else known["detail"]
+                alert(f"lost-{platform}", "error", f"{NAMES[platform]} is no longer connected. {why}".strip(), "Connect",
+                      "connections")
+            elif known.get("lost"):  # only urgent for a post that is not at YouTube yet, or has to come back from there
+                n = sum((p["platform"], p["route"]) == (platform, "direct") and p["status"] in ("approved", "sending")
+                        for p in posts)
+                if n:
+                    alert(f"lost-{platform}", "error", f"{many(n, 'YouTube post')} {'is' if n == 1 else 'are'} waiting until "
+                          f"you press Connect again. {WEEKLY}", "Connect", "connections")
+                else:  # with an id of its own: whoever hides this one still has to see the red one
+                    alert(f"lost-{platform}-week", "info", f"{WEEKLY} {WHAT_FOR}", "Connect", "connections")
         if self._keys_refused:
             alert("keys", "error", part("secrets").REFUSED, "Show", "calendar")
         # Keeping it open does not help when something else is wrong. Signed out and "no keys" have their own line above.
@@ -1926,7 +1975,8 @@ def _not_ready(song: dict) -> str:
 
 
 def _named(video: dict | None) -> str:
-    return f"“{video['hook']}”" if video and video.get("hook") else "This video"
+    name = video and (video.get("hook") or (video.get("path") and Path(video["path"]).stem))
+    return f"“{name}”" if name else "This video"
 
 
 def _has_file(video: dict | None) -> bool:

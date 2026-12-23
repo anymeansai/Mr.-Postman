@@ -4,8 +4,10 @@ The copies refuse what the real ones refuse: unknown fields, missing keys, wrong
 The main question of this file: whatever breaks, and wherever, is there never more than one post?
 """
 
+import asyncio
 import base64
 import hashlib
+import html
 import json
 import logging
 import os
@@ -19,10 +21,11 @@ from datetime import UTC, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
+import httpx
 import pytest
 from PIL import Image
 
-from postman import engine, publish, secrets
+from postman import engine, publish, secrets, server
 from postman.publish import Outgoing, PublishError, base, facebook, youtube, zernio
 from postman.store import iso, parse_iso
 
@@ -473,6 +476,7 @@ class FakeYouTube(Fake):
         super().__init__()
         self.sessions, self.videos, self.n, self.token = {}, {}, 0, ACCESS
         self.refresh, self.code, self.scope, self.force_privacy, self.dead_sessions = {REFRESH}, None, None, None, False
+        self.no_channel = False  # the person picked their email, and the channel is on a Brand Account
 
     def error(self, status, reason, headers=None):
         return status, {"error": {"code": status, "message": f"{reason} happened", "errors": [
@@ -508,6 +512,8 @@ class FakeYouTube(Fake):
         route = f"{r.method} {r.path}"
         if route == "GET /api/channels":
             assert r.query["mine"] == "true"
+            if self.no_channel:
+                return 200, {"pageInfo": {"totalResults": 0}}
             return 200, {"items": [{"id": "UC1", "snippet": {"title": "Nova"}, "contentDetails": {
                 "relatedPlaylists": {"uploads": "UU1"}}}]}
         if route == "GET /api/playlistItems":
@@ -1186,7 +1192,7 @@ def test_zernio_still_busy_with_the_first_try(world):
     ("facebook", "POST /v27.0/ID/video_reels", (403, {"error": {"code": 200, "message": "x"}}), "permission"),
     ("facebook", "POST /v27.0/ID/video_reels", (400, {"error": {"code": 368, "message": "x"}}), "blocked"),
     ("youtube", "POST /upload", (403, {"error": {"errors": [{"reason": "accessNotConfigured"}]}}), "Enable"),
-    ("youtube", "POST /upload", (401, {"error": {"errors": [{"reason": "youtubeSignupRequired"}]}}), "no YouTube channel"),
+    ("youtube", "POST /upload", (401, {"error": {"errors": [{"reason": "youtubeSignupRequired"}]}}), "without a YouTube channel"),
     ("youtube", "POST /upload", (400, {"error": {"errors": [{"reason": "invalidPublishAt"}]}}), "time"),
 ])
 def test_refused(world, platform, step, answer, words):
@@ -1461,6 +1467,7 @@ def test_youtube_sign_in(fakes):
     youtube.save_client(f" {CLIENT_ID} ", CLIENT_SECRET)
     asked = dict(parse_qsl(urlsplit(youtube.begin(BACK)).query))
     assert asked["scope"] == youtube.SCOPE and asked["access_type"] == "offline"
+    assert set(asked["prompt"].split()) == {"select_account", "consent"}  # so a wrong pick can be put right
     assert asked["code_challenge_method"] == "S256" and asked["redirect_uri"] == BACK
     fake.code = ("4/code", asked["code_challenge"], BACK)
     answer = {"code": "4/code", "state": asked["state"], "scope": youtube.SCOPE}
@@ -1484,9 +1491,44 @@ def test_youtube_sign_in_goes_wrong(fakes):
     fake.code, fake.scope = ("4/code", asked["code_challenge"], BACK), "openid"
     with pytest.raises(PublishError, match="not ticked"):
         youtube.finish({"code": "4/code", "state": asked["state"]})
+    state = dict(parse_qsl(urlsplit(youtube.begin(BACK)).query))["state"]
+    fake.plan = {"POST /token": (400, {"error": "invalid_grant"})}  # Google waited too long for us. Nobody was signed out
+    with pytest.raises(PublishError, match="Google did not accept the sign-in. Click Connect next to YouTube again."):
+        youtube.finish({"code": "4/late", "state": state})
     assert secrets.get("youtube_token") is None
     with pytest.raises(ValueError):
         youtube.begin("https://example.com/callback")
+
+
+def test_youtube_sign_in_without_a_channel(fakes):
+    """The email was picked, or there is no channel. Making a new one is the last advice, never the first."""
+    fake = fakes(FakeYouTube)
+    secrets.delete("youtube_token")
+
+    def sign_in():
+        asked = dict(parse_qsl(urlsplit(youtube.begin(BACK)).query))
+        fake.code = ("4/code", asked["code_challenge"], BACK)
+        return youtube.finish({"code": "4/code", "state": asked["state"]})
+
+    fake.no_channel = True
+    said = sign_in()
+    assert said == {"ok": False, "name": "", "detail": youtube.NO_CHANNEL}
+    tips = ["pick your channel, not your email", "Access blocked", "Change the Google key", "youtube.com"]
+    assert [t for t in sorted(tips, key=said["detail"].find) if t in said["detail"]] == tips
+    assert len(said["detail"]) < 260 and not re.search(r"[\u2013\u2014]| - ", said["detail"])
+    assert publish.get("youtube", {}).check()["detail"] == said["detail"]  # and it still says so tomorrow
+    fake.no_channel = False
+    assert sign_in()["name"] == "Nova"  # the useless login is not in the way
+
+
+def test_youtube_is_off_in_the_new_project(world):
+    """Mostly it was turned on in another project, so the first thing to look at is which one the page shows."""
+    w = world("youtube")
+    w.fake.plan = {"GET /api/channels": w.fake.error(403, "accessNotConfigured")}
+    said = w.publisher.check()
+    assert not said["ok"] and said["detail"] == youtube.API_OFF
+    tips = ["not switched on", "check that it shows your new project at the top", "press Enable", "wait 2 minutes"]
+    assert [t for t in sorted(tips, key=said["detail"].find) if t in said["detail"]] == tips
 
 
 # --- words and secrets -------------------------------------------------------------------------
@@ -1674,6 +1716,7 @@ def app(fakes, clock, monkeypatch, tmp_path):
 
 moments = pytest.mark.parametrize("moment", ["before", "after", "heard"])
 STOPPED = "Cancelled before it went out."
+LOST = lambda platform: {"youtube": engine.WEEKLY}.get(platform, "no longer connected")  # noqa: E731
 
 
 @everywhere
@@ -1724,7 +1767,7 @@ def test_a_cancel_only_ends_with_an_answer(app, platform, moment, trouble):
         app.look()
         assert app.post(post)["status"] == "approved" and app.engine.state()["posts"][0]["cancelling"]
         assert f"“v1” is not cancelled on {base.NAMES[platform]} yet. I could not take this back" in app.alerts()
-        assert "uploading" not in app.alerts() and ("no longer connected" in app.alerts()) == (trouble != "offline")
+        assert "uploading" not in app.alerts() and (LOST(platform) in app.alerts()) == (trouble != "offline")
         app.clock.ahead += timedelta(minutes=31)
     app.online()
     app.sign_out(platform, False)
@@ -1759,7 +1802,7 @@ def test_nobody_can_look_after_it_stopped(app, platform, moment):
     app.sign_out(platform)
     app.send()
     assert app.post(post)["status"] == "unsure"
-    assert "may or may not be on" in app.alerts() and "no longer connected" in app.alerts()
+    assert "may or may not be on" in app.alerts() and LOST(platform) in app.alerts()
     for act, on in ((app.engine.cancel_post, post), (app.approve, platform), (app.engine.delete_video, "v1")):
         with pytest.raises(engine.Refused):
             act(on)
@@ -3098,6 +3141,192 @@ def test_disconnect_waits_for_a_post_that_is_almost_out(app):
     assert app.post(post)["status"] == "unsure" and "YouTube is not connected any more" in app.post(post)["detail"]
 
 
+def test_a_sign_in_without_a_channel_costs_no_posts(app):
+    """Signed out with posts waiting, and then the email was picked instead of the channel. That is not another channel."""
+    fake = app.fakes["youtube"]
+    there, waiting = app.approve("youtube"), app.approve("youtube", app.video("v2", 2), days=3)
+    app.store.swap("posts", waiting, {"status": "approved"}, next_try=iso(app.clock.now() + timedelta(minutes=1)))
+    app.send()
+    assert (app.post(there)["status"], app.post(waiting)["status"]) == ("scheduled", "approved")
+    video, fake.videos, fake.no_channel = fake.videos, {}, True  # nobody else can see a private video
+    app.clock.ahead += timedelta(minutes=2)
+    app.send()
+    app.look()
+    assert app.post(waiting)["status"] == "approved" and "pick your channel" in app.post(waiting)["detail"]
+    assert app.post(there)["status"] == "scheduled" and not (app.post(there)["extra"] or {}).get("elsewhere")
+    assert "YouTube is no longer connected. Google gave me an account without" in app.alerts()
+    fake.videos, fake.no_channel = video, False
+    app.engine.check_connections()
+    app.send()
+    assert app.post(waiting)["status"] == "scheduled" and len(app.live("youtube")) == 2
+
+
+def signed_out_note(app):
+    """The lines about the login of YouTube, with how loud they are."""
+    return [(a["level"], a["text"]) for a in app.engine.state()["alerts"] if a["id"].startswith("lost-youtube")]
+
+
+QUIET = [("info", f"{engine.WEEKLY} {engine.WHAT_FOR}")]
+
+
+def test_youtube_signs_everybody_out_after_a_week(app):
+    """That is how Google does it with a person's own key, so it is no fault. What YouTube has by then goes out anyway."""
+    fake = app.fakes["youtube"]
+    first, second = app.approve("youtube", days=9), app.approve("youtube", app.video("v2", 2), days=20)
+    app.send(2)
+    unseen = lambda: [p["unseen"] for p in app.engine.state()["posts"]]  # noqa: E731
+    app.clock.ahead += timedelta(days=7, hours=1)
+    app.sign_out("youtube")
+    app.engine.check_connections()
+    card = app.engine.state()["connections"]["youtube"]
+    assert (card["ok"], card["name"], card["detail"]) == (False, "Nova", QUIET[0][1])
+    assert signed_out_note(app) == QUIET and len(app.engine.state()["alerts"]) == 1
+    assert not re.search(r"Publish app|[\u2013\u2014]| - ", card["detail"])
+
+    app.offline()  # that says nothing new about a login that ran out
+    app.engine.check_connections()
+    app.look()
+    app.reopen()
+    assert signed_out_note(app) == QUIET and unseen() == [False, False]
+
+    app.clock.ahead += timedelta(days=5)  # the first one went out by itself, three days ago
+    for there in fake.live():
+        there["upload"] = "processed"
+    for _ in range(3):
+        app.look()
+        app.clock.ahead += timedelta(minutes=31)
+    assert [(app.post(p)["status"], app.post(p)["detail"]) for p in (first, second)] == [("scheduled", None)] * 2
+    assert signed_out_note(app) == QUIET and len(app.engine.state()["alerts"]) == 1
+    assert unseen() == [True, False], "it should be out, but nobody here can see it"
+
+    app.engine._tend()
+    app.sign_out("youtube", False)
+    app.engine.check_connections(("youtube",))  # like at the end of a sign-in
+    assert app.post(first)["status"] == "scheduled" and unseen() == [False, False], "now somebody can look"
+    app.engine._tend()
+    assert app.post(first)["status"] == "posted" and app.post(first)["url"].endswith("/vid1")
+    assert app.post(second)["status"] == "scheduled" and app.alerts() == "" and len(fake.live()) == 2
+    assert unseen() == [False, False]
+
+
+def test_what_zernio_holds_is_not_called_out(app):
+    """That one really waits for the sign-in."""
+    app.approve("instagram")
+    app.send()
+    app.sign_out("instagram")
+    app.engine.check_connections()
+    app.clock.ahead += timedelta(days=3)
+    (post,) = app.engine.state()["posts"]
+    assert (post["status"], post["unseen"]) == ("scheduled", False)
+
+
+def test_a_new_google_key_while_posts_went_out(app):
+    """The new key throws the old login away, like Disconnect does. But here a sign-in is still to come, so nobody is asked."""
+    posts = [app.approve("youtube", app.video(f"w{n}", n), days=n) for n in (2, 3)]
+    app.send(2)
+    app.sign_out("youtube")
+    app.engine.check_connections()
+    app.clock.ahead += timedelta(days=8)
+    for there in app.fakes["youtube"].live():
+        there["upload"] = "processed"
+    secrets.set_json("youtube_client", {"client_id": f"old-{CLIENT_ID}", "client_secret": CLIENT_SECRET})
+    app.engine.save_youtube_client({"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET})
+    app.look()
+    assert signed_out_note(app) == [("error", "YouTube is no longer connected. Press Connect again.")]
+    assert {(p["status"], p["unseen"]) for p in app.engine.state()["posts"]} == {("scheduled", True)}
+    assert len(app.engine.state()["alerts"]) == 1
+    secrets.set_json("youtube_token", {"refresh_token": REFRESH})
+    app.sign_out("youtube", False)
+    app.engine.check_connections(("youtube",))
+    app.look()
+    assert {app.post(p)["status"] for p in posts} == {"posted"} and app.alerts() == ""
+
+
+def test_post_now_when_nobody_noticed_the_sign_out(app):
+    """It could not wait for the sign-in like a planned one, so it says so before there is a post."""
+    app.sign_out("youtube")
+    assert app.engine.state()["connections"]["youtube"]["ok"], "the last look was before that"
+    with pytest.raises(engine.Refused, match="YouTube signed you out. It does that every week. Press Connect again next to"):
+        app.approve("youtube", days=0)
+    assert app.store.count("posts") == 0 and signed_out_note(app) == QUIET
+    app.sign_out("youtube", False)
+    app.offline()  # that is not signed out: the post waits for the internet
+    app.engine.check_connections()
+    app.online()
+    post = app.approve("youtube", days=0)
+    app.send()
+    assert app.post(post)["status"] == "processing" and len(app.live("youtube")) == 1
+
+
+@pytest.mark.parametrize("moment", ["not there yet", "to be taken back"])
+def test_signed_out_by_youtube_with_a_post_that_waits(app, moment):
+    """Then it does matter, so it is red. And quiet again as soon as nothing waits any more."""
+    post = app.approve("youtube")
+    if moment == "to be taken back":
+        app.break_last_step("youtube", "heard")
+        app.reopen()
+        app.engine.cancel_post(post)
+    app.sign_out("youtube")
+    app.send()
+    assert app.post(post)["status"] == "approved"
+    assert signed_out_note(app) == [("error", f"1 YouTube post is waiting until you press Connect again. {engine.WEEKLY}")]
+    why = "YouTube signed you out. It does that every week. Press Connect again next to YouTube. I will try again "
+    assert why in app.post(post)["detail"] and "Publish app" not in app.post(post)["detail"]
+    if moment == "not there yet":
+        app.engine.cancel_post(post)
+        assert signed_out_note(app) == QUIET
+    app.sign_out("youtube", False)
+    app.clock.ahead += timedelta(minutes=1)
+    app.engine.check_connections()
+    app.send()
+    assert app.post(post)["status"] == "cancelled" and signed_out_note(app) == [] and not app.live("youtube")
+
+
+@pytest.mark.parametrize("trouble", ["another reason", "Facebook", "through Zernio"])
+def test_only_the_weekly_sign_out_of_youtube_is_quiet(app, trouble):
+    platform = "facebook" if trouble == "Facebook" else "youtube"
+    if trouble == "another reason":
+        app.fakes["youtube"].no_channel = True
+    elif trouble == "Facebook":
+        app.sign_out("facebook")
+    else:
+        app.engine.change_settings({"routes": {"youtube": "zernio"}})
+        app.fakes["instagram"].accounts[2]["needsReconnection"] = True
+    app.engine.check_connections((platform,))
+    (line,) = app.engine.state()["alerts"]
+    assert (line["id"], line["level"]) == (f"lost-{platform}", "error")
+    assert line["text"].startswith(f"{base.NAMES[platform]} is no longer connected. ") and "every week" not in line["text"]
+
+
+@pytest.mark.parametrize(("answer", "words"), [
+    ({"error": "server_error"}, "Google did not finish the sign-in. Click Connect next to YouTube to try again."),
+    ({"error": "access_denied"}, "You pressed Cancel at Google, so nothing changed. Click Connect next to YouTube to try again."),
+    ({"code": "4/code"}, youtube.NO_CHANNEL),
+])
+def test_the_page_google_sends_the_person_back_to(app, answer, words):
+    """It says what to press, once. The rest happens in the program, so that is where it sends the person."""
+    async def come_back(query):
+        door = httpx.ASGITransport(server.create_app(app.engine, 8174, "token"))
+        async with httpx.AsyncClient(transport=door) as browser:
+            return html.unescape((await browser.get(BACK, params=query)).text)
+
+    asked = dict(parse_qsl(urlsplit(app.engine.connect_youtube(BACK)["url"]).query))
+    fake = app.fakes["youtube"]
+    fake.code, fake.no_channel = ("4/code", asked["code_challenge"], BACK), "code" in answer
+    page = asyncio.run(come_back({**answer, "state": asked["state"]}))
+    assert page.endswith(f"<h1>YouTube is not connected yet</h1><p>{words}</p><p>Close this tab and go back to Mr. Postman.</p>")
+    assert (app.engine.state()["connections"]["youtube"]["detail"] == words) == ("code" in answer)
+
+
+def test_a_new_google_key_forgets_what_was_wrong_with_the_old_one(app):
+    app.fakes["youtube"].no_channel = True
+    app.engine.check_connections()
+    card = lambda: app.engine.state()["connections"]["youtube"]  # noqa: E731
+    assert card()["detail"] == youtube.NO_CHANNEL and not card()["ok"]
+    app.engine.save_youtube_client({"client_id": f"new-{CLIENT_ID}", "client_secret": CLIENT_SECRET})
+    assert card()["detail"] == "YouTube is not connected yet. Click Connect next to YouTube."
+
+
 @pytest.mark.parametrize("platform", ["youtube", "facebook"])
 def test_a_planned_post_whose_login_was_thrown_away(app, platform):
     """It goes out by itself over there. After its time somebody has to say so, or it stays planned for ever."""
@@ -3739,7 +3968,7 @@ def test_a_button_that_finds_the_login_gone(app, platform, act):
             app.engine.cancel_post(post)
         else:
             app.engine.move_post(post, {"when": (app.clock.now() + timedelta(days=4)).isoformat()})
-    assert not app.engine.state()["connections"][platform]["ok"] and "no longer connected" in app.alerts()
+    assert not app.engine.state()["connections"][platform]["ok"] and LOST(platform) in app.alerts()
 
 
 def test_the_mac_said_no_and_nothing_was_there(app, keychain):

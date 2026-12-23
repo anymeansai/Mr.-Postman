@@ -34,6 +34,7 @@ UI = Path(__file__).parent / "ui"
 FONTS = Path(__file__).parent / "fonts"
 JSON_LIMIT = 1 << 20
 FIELD_LIMIT = 64 << 10
+BACK = "Close this tab and go back to Mr. Postman."
 OOPS = "Something went wrong in here. Try again. If it keeps happening, quit Mr. Postman and open it again."
 
 # Spelled out because Safari is strict and the tables on different Macs differ. A .mov is close enough to
@@ -201,10 +202,10 @@ def policy(page: str) -> str:
             "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
-def small_page(title: str, text: str) -> HTMLResponse:
+def small_page(title: str, *lines: str) -> HTMLResponse:
     page = (f"<!doctype html><meta charset=utf-8><title>{html.escape(title)}</title>"
             "<body style='font:20px system-ui;background:#0d0d11;color:#fff;max-width:32em;margin:15vh auto;padding:0 1em'>"
-            f"<h1>{html.escape(title)}</h1><p>{html.escape(text)}</p>")
+            f"<h1>{html.escape(title)}</h1>" + "".join(f"<p>{html.escape(line)}</p>" for line in lines))
     return HTMLResponse(page, headers={"content-security-policy": policy(page), "cache-control": "no-store"})
 
 
@@ -336,7 +337,7 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
 
     @route("GET", "/connected")
     async def connected(request: Request):
-        return small_page("Connected", "Close this tab and go back to Mr. Postman.")
+        return small_page("Connected", BACK)
 
     @route("GET", "/api/connect/youtube/callback")
     async def youtube_callback(request: Request):
@@ -344,12 +345,10 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
         try:
             info = await run_in_threadpool(engine.finish_youtube, dict(request.query_params))
         except Refused as problem:
-            return small_page("YouTube is not connected yet", f"{problem} Close this tab and press Connect YouTube again.")
+            return small_page("YouTube is not connected yet", str(problem), BACK)
         if not info.get("ok"):
-            return small_page("YouTube is not connected yet", f"{info.get('detail') or ''} Close this tab and press "
-                              "Connect YouTube again.".strip())
-        return small_page("YouTube is connected", f"{info.get('name') or 'Your channel'} is ready. "
-                          "Close this tab and go back to Mr. Postman.")
+            return small_page("YouTube is not connected yet", info.get("detail") or "", BACK)
+        return small_page("YouTube is connected", f"{info.get('name') or 'Your channel'} is ready.", BACK)
 
     @route("POST", "/api/quit")
     async def quit(request: Request):

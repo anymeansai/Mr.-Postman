@@ -257,14 +257,12 @@ def test_no_cover_art_and_own_hooks():
     assert all(p["cover"]["layout"] != "none" for p in batch(song(), count=8))      # with art, every video shows it
 
 
-def test_hooks_are_topped_up_from_our_own_list():
-    plans = planner.plan_batch(SONG, song(), clips(TWELVE), 5, 1, {"hooks": ["mine"]})
-    texts = [p["hook"]["text"] for p in plans]
-    assert "mine" in texts and len(set(texts)) == 5 and all(texts)
+def test_no_words_are_ever_made_up():
+    assert [p["hook"]["text"] for p in planner.plan_batch(SONG, song(), clips(TWELVE), 3, 1, {"hooks": ["mine"]})] == ["mine"] * 3
+    assert [p["hook"]["text"] for p in planner.plan_batch(SONG, song(), clips(TWELVE), 3, 1)] == [""] * 3
 
 
 def test_wait_for_the_drop_gets_a_drop_to_wait_for():
-    from postman import words
     a = song()
-    for p in planner.plan_batch(SONG, a, clips(TWELVE), 6, 3, {"hooks": [words.DROP_HOOKS[0]] * 6}):
+    for p in planner.plan_batch(SONG, a, clips(TWELVE), 6, 3, {"hooks": ["wait for the drop"]}):
         assert p["drop_frame"]

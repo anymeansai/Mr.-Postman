@@ -289,7 +289,8 @@ def test_from_a_song_to_posts(world, tmp_path):
     program.ask("PATCH", f"/api/songs/{song['id']}", {"hashtags": ["#NightBus"], "link": "https://example.com/night-bus"})
 
     # Two videos. The power goes while the first is being made; the program carries on by itself.
-    ids = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 2, "mode": "folder"})["video_ids"]
+    ids = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 2, "mode": "folder",
+                                                 "hooks": ["my first line"]})["video_ids"]
     until(lambda: program.videos(ids)[0]["progress"] > .1, 30, "making the first video")
     program.kill()
     program.launch_again()
@@ -300,7 +301,8 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert sorted(f.name for f in folder.iterdir()) == ["Nova - Night Bus 01.mp4", "Nova - Night Bus 02.mp4"]
     for file in folder.iterdir():
         check_on_the_beat(file, wav, one, drop)
-    assert first["hook"] != second["hook"] and first["bars"] != second["bars"]
+    assert first["hook"] == second["hook"] == "my first line" and first["bars"] != second["bars"]
+    assert first["captions"]["instagram"]["caption"] == "Nova - Night Bus\n\n#NightBus"
     typed = {"title": "", "caption": "my own words #dnb"}
     program.ask("PATCH", f"/api/videos/{first['id']}", {"captions": {"tiktok": typed}})
     first = program.videos(ids)[0]

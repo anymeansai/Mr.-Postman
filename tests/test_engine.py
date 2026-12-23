@@ -283,14 +283,13 @@ class Parts:
         return {"path": str(out_path), "duration": 11.0, "size": 5000, "thumb": str(thumb)}
 
     @staticmethod
-    def hooks(n, seed, extra=(), artist="", title="", *, avoid=(), drops=()):
-        pool = [*extra, *(f"hook {i}" for i in range(500) if f"hook {i}" not in avoid)]
-        return pool[:n]
+    def lines(n, own=()):
+        return [own[i % len(own)] if own else "" for i in range(n)]
 
     @staticmethod
-    def caption(platform, song, hook, seed):
+    def caption(platform, song, hook):
         return {
-            "title": f"{song['title']} {seed}" if platform == "youtube" else "",
+            "title": f"{song['title']} {hook}" if platform == "youtube" else "",
             "caption": f"{platform}: {hook} {' '.join('#' + t for t in song['hashtags'])}",
         }
 
@@ -351,7 +350,7 @@ def parts(tmp_path, monkeypatch):
         "pixabay": module("pixabay", fetch=p.fetch, check=key_check, note=lambda: p.fetch_note),
         "words": module(
             "words",
-            hooks=p.hooks,
+            lines=p.lines,
             caption=p.caption,
             STOCK_TERMS={"rave": ["laser"], "dark": ["smoke"]},
             terms_for=lambda t: [t],
@@ -791,10 +790,35 @@ def test_file_names_are_only_names(given, kept):
         ("Night Drive final master", "Night Drive"),
         ("Nova - Dungeon Master", "Nova - Dungeon Master"),
         ("Nova - Grand Final_v2", "Nova - Grand Final"),
+        ("Hold It Like This (ABC Master 2)", "Hold It Like This"),  # this once went out as a title
+        ("Hold It Like This (ABC Master 2) (1)", "Hold It Like This"),
+        ("Night Drive [Club Bounce] (Export 3)", "Night Drive"),
+        ("Night Drive (Dungeon Master Remix)", "Night Drive (Dungeon Master Remix)"),
+        ("Night Drive (feat. Nova)", "Night Drive (feat. Nova)"),
+        ("Night Drive (Remastered)", "Night Drive (Remastered)"),
+        ("(Master 2)", "(Master 2)"),
     ],
 )
 def test_studio_words_stay_out_of_the_posts(file, name):
     assert song_name(file) == name
+
+
+def test_made_up_words_of_older_versions_go_away(app):
+    song = app.add_song()
+    app.ok("PATCH", f"/api/songs/{song['id']}", {"title": "Night Bus (ABC Master 2)"})
+    free, typed, sent = app.videos(3, song)
+    old = {p: {"title": "x", "caption": "for the ones who never sit down"} for p in ("instagram", "tiktok", "youtube", "facebook")}
+    store = app.engine.store
+    for video in (free, typed, sent):
+        store.update("videos", video, captions=old, edited=["tiktok"] if video == typed else [])
+    app.approve([sent], ["tiktok"], tiktok=TIKTOK)
+    store.set_setting("_plain_words", False)
+    for _ in range(2):
+        app.restart()
+        assert app.ok("GET", "/api/state")["songs"][0]["title"] == "Night Bus"
+        captions = {v: app.video(v)["captions"] for v in (free, typed, sent)}
+        assert "never sit" not in str(captions[free]) and captions[typed]["tiktok"] == captions[sent]["tiktok"] == old["tiktok"]
+        assert "never sit" not in str(captions[typed]["instagram"])
 
 
 def test_uploads_land_in_the_right_folder(app):
@@ -884,19 +908,17 @@ def test_big_uploads_stream(app):
 def test_a_month_of_videos(app):
     song = app.add_song()
     app.ok("PATCH", f"/api/songs/{song['id']}", {"hashtags": ["dnb"]})
-    ids = app.videos(28, song, hooks=["my own words"])
+    ids = app.videos(28, song, hooks=["my own words", "more of mine"])
     videos = [app.video(i) for i in ids]
     assert {v["status"] for v in videos} == {"ready"} and {v["progress"] for v in videos} == {1.0}
-    assert videos[0]["hook"] == "my own words" and len({v["hook"] for v in videos}) == 28
+    assert [v["hook"] for v in videos] == ["my own words", "more of mine"] * 14  # theirs take turns, nothing is made up
     assert videos[3]["captions"]["tiktok"]["caption"] == f"tiktok: {videos[3]['hook']} #dnb"
-    assert len({v["captions"]["youtube"]["title"] for v in videos}) == 28
     assert all(p["hook"]["text"] != "from the planner" for p in app.parts.rendered)
     names = sorted(f.name for f in (app.parts.home / "Videos").iterdir())
     assert len(names) == 28 and names[0] == "Someone - Night Bus 01.mp4"  # finished files only
     assert app.http.get(f"/api/videos/{ids[0]}/file", headers={"Range": "bytes=0-9"}).status_code == 206
     assert app.http.get(f"/api/videos/{ids[0]}/thumb").content == b"jpg"
-    again = app.videos(5, song)
-    assert not {app.video(i)["hook"] for i in again} & {v["hook"] for v in videos}
+    assert {app.video(i)["hook"] for i in app.videos(5, song)} == {""}  # nothing typed, nothing on the video
     typed = [app.video(i)["hook"] for i in app.videos(2, song, hooks=["my own words", "newer words"])]
     assert typed == ["newer words", "my own words"]  # what the person typed is used, even a second time
 
@@ -1559,6 +1581,12 @@ def test_connections(app):
     gone = app.state()
     assert gone["connections"]["youtube"]["ok"] is False and gone["connections"]["youtube"]["name"] == "@me-youtube"
     assert "no longer connected" in gone["alerts"][0]["text"] and gone["alerts"][0]["action"]["view"] == "connections"
+    app.world.checks["youtube"] |= {"code": "signed_out"}  # only its weekly sign-out, and nothing waits for it
+    app.ok("POST", "/api/refresh")
+    weekly = app.state()
+    assert weekly["alerts"] == [{"id": "lost-youtube-week", "level": "info", "text": weekly["connections"]["youtube"]["detail"],
+                                 "action": {"label": "Connect", "view": "connections"}}]
+    assert "It does that every week. Posts already at YouTube still go out." in weekly["alerts"][0]["text"]
     app.ok("DELETE", "/api/connections/youtube")
     assert app.state()["alerts"] == [] and app.state()["connections"]["youtube"]["name"] == ""
 
@@ -1567,7 +1595,8 @@ def test_connections(app):
     assert url.endswith(f"http://127.0.0.1:{app.port}/api/connect/youtube/callback")
     page = app.http.get("/api/connect/youtube/callback", params={"code": "good", "state": "x"})
     assert "YouTube is connected" in page.text and "good" not in page.text
-    assert "not connected yet" in app.http.get("/api/connect/youtube/callback", params={"error": "<script>"}).text
+    page = app.http.get("/api/connect/youtube/callback", params={"error": "<script>"})
+    assert "not connected yet" in page.text and "<p>No.</p><p>Close this tab and go back to Mr. Postman.</p>" in page.text
     assert app.ok("POST", "/api/connect/facebook", {"page_id": "1"})["ok"]
 
 

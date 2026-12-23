@@ -81,10 +81,10 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
     pixabay.note() -> str | None                               # why the last fetch gave fewer than asked for; the engine shows it
     pixabay.saved(terms=None) -> list[dict]                    # clips from earlier, no internet needed
     pixabay.check(key) -> (bool, message)
-    words.HOOKS, words.hooks(n, seed, extra=[], artist, title, avoid=[], drops=None) -> list[str]     # no repeats until used up, no promo text ("stream now", "out now", "link in bio", "comment ..."), no emoji
-      extra = the person's own lines, always used first. avoid = used before, go to the back. drops = one bool per video: only a video whose drop is still to come gets "wait for the drop"
-    words.needs_drop(hook) -> bool
-    words.caption(platform, song, hook, seed, used=[]) -> {"title","caption"}   # per platform; YouTube title <= 100 chars and none of `used`; song link only for facebook and only if set; user hashtags first
+    # Nothing here makes anything up: every word is the name of the song or was typed by the person.
+    words.lines(count, own) -> list[str]          # the person's own lines, taking turns; "" for each video when there are none
+    words.needs_drop(line) -> bool                # "wait for the drop" only goes on a video with one to come
+    words.caption(platform, song, line) -> {"title","caption"}   # "Artist - Song", then at most 5 hashtags (theirs, else #drumandbass #dnb); the same everywhere, plus the song link on facebook. YouTube title: "line | Artist - Song", <= 100
     words.STOCK_TERMS, words.terms_for(text) -> list[str]                       # moods -> search terms
 
 ### secrets.py  (owner: publish)
@@ -104,7 +104,7 @@ VideoPlan (plain JSON, saved in the db, all a render needs):
           # cancelled = it was taken back but may be out: say what became of it and send nothing. stop_here and options "account": see "Rules for posts"
       @dataclass Result: state ("scheduled"|"processing"|"posted"|"failed"), remote_id, url, detail, extra: dict
           # extra always has the flags needs_reconnect, attention (waits for the person, detail says what to do), cancelled, gone, broken (the upload went wrong over there: another try needs a new one), unconfirmed ("failed", but the platform does not know itself: the engine makes it `unsure`); Zernio adds media_kept
-      class Publisher: route, check() -> {"ok","name","detail", + "passing" when not ok, "account" (id: the Zernio account, YouTube channel or Facebook Page) when ok}, send(Outgoing) -> Result, status(remote_id, extra) -> Result, cancel(remote_id, extra) -> None
+      class Publisher: route, check() -> {"ok","name","detail", + "passing" and mostly "code" when not ok, "account" (id: the Zernio account, YouTube channel or Facebook Page) when ok}, send(Outgoing) -> Result, status(remote_id, extra) -> Result, cancel(remote_id, extra) -> None
           # passing = it failed only for now (no internet, busy server); the engine then keeps showing the account as connected
           move(remote_id, extra, when) -> Result | None (None: cancel it and send again), disconnect()
       Notes in `resume` that the engine reads, to know whether a post may already exist: "posting" (Zernio) and "ending" (YouTube, Facebook) are saved just before the step that makes the post, "post_id" / "remote_id" just after it. Facebook gives its id earlier, for an empty video; those notes also have "page", and "finished" = when the last step was asked.
@@ -140,7 +140,7 @@ Engine: one render worker, one send worker. On start: posts stuck in `sending` c
 - The platform's time counts: when `scheduled_for` differs from `at`, `at` follows (not after Try again: over there it keeps its old time). That happens when the answer to a move got lost, so such a post is looked at every 3 minutes until there is one.
 - Zernio says yes to a retry at once and does it later. "failed" just after it is the old answer, so the post is `processing`.
 - An answer from a platform only counts for the post it was asked about, and for the time it had then: compare `remote_id` and `at` when writing it down.
-- A login that turns out to be gone, whatever was tried (sending, cancel, move, uploading a waiting video again), shows under Connections and as a red line at once. A post that failed because of the login only says how things were at its time, and a waiting video that is refused may be for an account from before, so for those two the login itself is asked first. Not for a platform that the person disconnected: nobody misses it.
+- A login that turns out to be gone, whatever was tried (sending, cancel, move, uploading a waiting video again), shows under Connections and as a red line at once (only YouTube's weekly sign-out can be quieter, see "The person's own Google key"). A post that failed because of the login only says how things were at its time, and a waiting video that is refused may be for an account from before, so for those two the login itself is asked first. Not for a platform that the person disconnected: nobody misses it.
 - Waiting videos (`media_kept` = false) are not uploaded again for an account that is signed out, and not without their file. The first has its red line already, the second gets a line of its own. The "once a week" line is only about the others, and while some of those have to be uploaded again now (engine._to_renew) it says "Keep Mr. Postman open for now" instead: a visit of a minute would leave them out. They count for the question at closing too, also the half hour that one waits after a bad connection. Only one that Zernio refused does not count until its next try: 6 hours later, or as soon as a platform is connected again. Uploading them stops after 3 minutes for a look at the posts that are due, and goes on after that.
 - "Keep Mr. Postman open" only counts posts of connected accounts, and so does the question at closing (plus what is being sent or taken back right now). After five tries, or at once for an unpaid bill, a post moves to a line of its own that says the reason.
 - A file is only thrown away when no other song or video that is still here uses it, and a new video never takes a name that another one has in its row.
@@ -186,13 +186,27 @@ Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET
 Song  {id,title,artist,link,hashtags,status,error,has_cover,analysis:{bpm,beat,first_downbeat,duration,drops,bars,energy,waveform,tempo_ok,bar_ok,drop_ok},confirmed,created, progress while analysing}
 Clip  {id,name,duration,width,height,hdr,source,thumb}
 Video {id,song_id,batch_id,status,error,progress,hook,captions:{platform:{title,caption}},duration,bars,kind,rev,created}      rev goes up with every new version of the file
-Post  {id,video_id,platform,route,status,when (UTC iso or null),url,detail,created,hook,cancelling}
+Post  {id,video_id,platform,route,status,when (UTC iso or null),url,detail,created,hook,cancelling,unseen}
 
 ## Scheduling facts the engine must respect
 - Facebook: more than 10 minutes and at most 29 days ahead; at most 30 Reels in 24 hours. A month is 28 videos.
 - YouTube: private + publishAt; never omit privacyStatus (missing means public). 100 uploads a day.
+- YouTube videos from a Google project that Google did not verify were locked to private. Since 2 November 2026 they are not any more, so the person's own key can post in public.
 - TikTok (through Zernio): needs the person's privacy choice (no default), comment/duet/stitch off by default, preview and consent true. 15 a day.
 - Zernio free plan: 2 accounts, 60 requests a minute. Its pages disagree on whether a video waiting more than 7 days is kept. If the post it returns still points at the temporary upload address, mark extra.media_kept=false; the engine then warns "open Mr. Postman once a week" and re-uploads those videos when the program is open.
+
+## The person's own Google key (YouTube)
+The guide has one way for everybody: a new project, External, the person's own email under Test users, a Desktop app client.
+- Not Google's quicker "personal use" key (`/auth/overview/personal`). Only the Google account that made it can sign in with it, and a Brand Account, where many channels sit, is another account: "Error 403: client_user_mismatch". Such a project can never be changed to External, so its owner needs a new one.
+- Not "Publish app" either. That would end the weekly sign-out, but since the summer of 2026 many people get no such button until Branding has a home page, a privacy policy and a domain. A musician can't be sent through that. A project that is published already works as well.
+- So the project stays in testing. Then only emails under Test users get in, everybody else gets "Access blocked". A Brand Account may sign in when a test user manages it, so the email that owns the channel is enough. Google shows "Google hasn't verified this app", and the person presses Continue (in a published project: Advanced, Go to).
+- In testing every login ends 7 days after the sign-in. That is normal and must not look like a fault. The videos are on the channel with their `publishAt`, so they go public without us. Connect again is only needed to schedule more, or to move or cancel.
+  - Code `signed_out` on YouTube's own route gives a quiet note (`lost-youtube-week`, level info). It is red only while a YouTube post waits to be uploaded or taken back (engine._ran_out, engine._alerts). No internet in between does not change that.
+  - A scheduled post whose time goes by meanwhile stays `scheduled`: it is no question and not `failed`. From 15 minutes after its time it is `unseen`: the Calendar says "Should be out", with a link to the video and without Move and Cancel. The first look after the next sign-in puts it right. A new Google key also ends the login, and changes nothing about this.
+  - "Post now" asks YouTube first whether the login still works. A planned post doesn't have to: it waits for the next sign-in.
+- Google asks for the email first and then shows a list with the channels on Brand Accounts. Picking the email there works at Google but gives a login without a channel (`NO_CHANNEL`). That counts as signed out: waiting posts go on waiting, and the next Connect always shows Google's account page again (`select_account`).
+- Google shows most errors, "Access blocked" too, on a page of its own and never sends the person back. So while the screen waits for the sign-in, the YouTube card and the last page of the guide say what to do then: first look whether the email is under Test users, and only then make a new key. When the channel itself is what Google blocks (`NO_CHANNEL`), "Change the Google key" starts at step 1.
+- YouTube turned on in the wrong project (`API_OFF`) does come back to us. The same two places then show the link to that page instead.
 
 ## The Mac app (`postman/macapp.py`, `packaging/mac/`)
 A window (pywebview) around the same screen. It starts the program as a second process (`--serve`), so a stuck window never interrupts an upload, and joins one that is already running.

@@ -31,7 +31,13 @@ CLIENT, LOGIN = "youtube_client", "youtube_token"  # names in secrets
 WHO = "YouTube"
 PARTS = "snippet,status,paidProductPlacementDetails"
 MUSIC = "10"
-NO_CHANNEL = "This Google account has no YouTube channel. Make one on youtube.com, then connect again."
+# Mostly somebody who picked their email while the channel sits on a Brand Account next to it. A new channel would be the
+# last thing they need. A key made on Google's "personal use" page can never open such a channel (docs/DESIGN.md).
+NO_CHANNEL = ("Google gave me an account without a YouTube channel. Press Connect again and pick your channel, not your "
+              'email. If Google then says "Access blocked", you need a new key: press "Change the Google key". '
+              "No channel at all? Make one on youtube.com first.")
+API_OFF = ("YouTube Data API v3 is not switched on in your Google project. Open its page at Google, check that it shows your "
+           "new project at the top, press Enable, wait 2 minutes and try again.")
 
 _lock = threading.Lock()
 _pending: dict[str, tuple[str, str, float]] = {}  # state -> (verifier, redirect address, started)
@@ -77,7 +83,8 @@ def begin(redirect_uri: str) -> str:
     return AUTH + "?" + urlencode({
         "client_id": client["client_id"], "redirect_uri": redirect_uri, "response_type": "code", "scope": SCOPE,
         "code_challenge": challenge, "code_challenge_method": "S256", "state": state,
-        "access_type": "offline", "prompt": "consent",
+        # select_account: always ask which one. Else Google may take the same wrong account again without a word.
+        "access_type": "offline", "prompt": "select_account consent",
     })
 
 
@@ -110,10 +117,8 @@ def _token(form: dict, tries: int = 3) -> Reply:
     if r.ok and r.data.get("access_token"):
         return r
     error = str(r.data.get("error") or "")
-    if error == "invalid_grant":
-        raise PublishError("YouTube has signed you out. Click Connect again next to YouTube. If this happens every "
-                           'week, open your project in Google Cloud and press "Publish app".', reconnect=True,
-                           code="signed_out")
+    if error == "invalid_grant" and "refresh_token" in form:  # with the code from a sign-in only that one try went wrong
+        raise _signed_out()
     if error in ("invalid_client", "unauthorized_client", "deleted_client"):
         raise PublishError("Google does not know this client ID and secret. Paste them again in Connections.",
                            reconnect=True, code="bad_client")
@@ -412,7 +417,20 @@ def _asked(p: Progress) -> dict:
 
 
 def _my_channels() -> set[str]:
-    return {x["id"] for x in _api("GET", "/channels", params={"part": "id", "mine": "true"}).data.get("items") or []}
+    mine = {x["id"] for x in _api("GET", "/channels", params={"part": "id", "mine": "true"}).data.get("items") or []}
+    if not mine:  # not another channel but none at all. Like signed out: what waits for the right one goes on waiting
+        raise _no_channel()
+    return mine
+
+
+def _no_channel() -> PublishError:
+    return PublishError(NO_CHANNEL, reconnect=True, code="no_channel")
+
+
+def _signed_out() -> PublishError:
+    """Mostly just because a week has gone by (docs/DESIGN.md)."""
+    return PublishError("YouTube signed you out. It does that every week. Press Connect again next to YouTube.",
+                        reconnect=True, code="signed_out")
 
 
 def _settings(ai: bool) -> dict:
@@ -459,14 +477,12 @@ def _refusal(r: Reply) -> PublishError:
                if isinstance(e, dict)}
     message = base.clean(error.get("message"))
     if reasons & {"accessNotConfigured", "SERVICE_DISABLED"}:
-        return PublishError("YouTube Data API v3 is not switched on in your Google project. Open the Google Cloud "
-                            "library page, press Enable, wait 2 minutes and try again.", code="api_off",
+        return PublishError(API_OFF, code="api_off",
                             url="https://console.cloud.google.com/apis/library/youtube.googleapis.com")
     if reasons & {"youtubeSignupRequired"}:
-        return PublishError(NO_CHANNEL, reconnect=True, code="no_channel")
+        return _no_channel()
     if r.status == 401 or reasons & {"insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}:
-        return PublishError("YouTube has signed you out. Click Connect again next to YouTube.", reconnect=True,
-                            code="signed_out")
+        return _signed_out()
     if reasons & {"quotaExceeded", "dailyLimitExceeded"}:
         return PublishError("YouTube takes no more uploads from this program today. It works again tomorrow.",
                             retryable=True, retry_after=_until_reset(), code="quota")
