@@ -228,7 +228,6 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => wrong.push(e.message));
     page.on('console', m => m.type() === 'error' && !/status of 404/.test(m.text()) && wrong.push(m.text() + ' ' + m.location().url)); // no pictures here
-    page.on('requestfailed', r => console.error('LOST', width, new Date().toISOString().slice(17), r.method(), r.url(), r.resourceType(), r.failure()?.errorText, JSON.stringify(r.headers().range || '')));
     await page.addInitScript(() => {
       window.starts = []; const start = AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start = function (t, from) { starts.push({ t, from, now: this.context.currentTime, first: beat.a.first_downbeat }); return start.apply(this, arguments); };
@@ -294,7 +293,6 @@ def in_browser(script: str, base: str, engine: str | None = None) -> str:
         assert not asked, f"{engine} is not here"
         pytest.skip("needs Node with Playwright")
     done = subprocess.run(["node", "-e", script, "x", base, engine], capture_output=True, text=True, timeout=90)
-    print(done.stderr)
     assert done.returncode == 0, done.stderr
     return done.stdout
 
@@ -1406,7 +1404,7 @@ class Studio:
     While state["hold"] is set nothing gets ready, so a test can look at "Updating" for as long as it needs."""
 
     def __init__(self, box):
-        self.box, self.drafts, self.saved, self.waiting, self.again, self.number = box, {}, {}, {}, {}, 0
+        self.box, self.drafts, self.saved, self.made, self.waiting, self.again, self.number = box, {}, {}, {}, {}, {}, 0
         self.camera = threading.Lock()  # a browser asks for the same file more than once at a time
 
     def work(self):
@@ -1414,6 +1412,8 @@ class Studio:
         hold = self.box["state"].get("hold", False)
         for video in self.box["state"]["videos"]:
             left = self.again.pop(video["id"], None) if video["status"] in ("queued", "rendering") else None
+            if left == 0 and not hold:
+                self.made.pop(video["id"], None)  # the new file is in its place
             if left is not None:
                 video.update({"status": "rendering", "progress": 0.5} if left > 0 or hold else {"status": "ready", "progress": 1})
             if left or hold and left is not None:
@@ -1536,7 +1536,10 @@ class Studio:
         with self.camera:
             data = movie(told)
         asked = re.match(r"bytes=(\d+)-(\d*)", web.headers.get("Range") or "")
-        first, last = (int(asked[1]), int(asked[2] or len(data) - 1)) if asked else (0, len(data) - 1)
+        first, last = (int(asked[1]), min(int(asked[2] or len(data)), len(data) - 1)) if asked else (0, len(data) - 1)
+        if first > last:
+            web.answer(b"", 416)
+            return True
         web.send_response(206 if asked else 200)
         if asked:
             web.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
@@ -1578,7 +1581,7 @@ class Studio:
         elif place[2:] == ["edit", "file"]:
             return self.file(web, self.told(view))
         elif place[2] == "file":
-            return self.file(web, self.told(self.saved[video["id"]]))
+            return self.file(web, self.made.setdefault(video["id"], self.told(self.saved[video["id"]])))
         elif place[2] == "frame":
             web.answer(jpg(picture_at(view, int(place[3]))), kind="image/jpeg")
         elif place[2] in ("thumb", "cover"):
@@ -1601,6 +1604,8 @@ class Studio:
                 return True
             web.answer(self.edit(video, body))
         elif place[2:] == ["edit", "save"]:
+            self.view(video)
+            self.made.setdefault(video["id"], self.told(self.saved[video["id"]]))  # the old file stays until the new one is done
             self.saved[video["id"]] = {**self.view(video), "n": 0, "changed": False, "can_undo": False, "state": "same"}
             self.drafts.pop(video["id"], None)
             video["hook"], video["unsaved"] = self.saved[video["id"]]["hook"]["text"], False
