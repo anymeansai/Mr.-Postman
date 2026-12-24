@@ -398,7 +398,7 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
 /* under the picture: play, and the same as with the hand for what is selected, in steps */
 .ed-view { container-type: inline-size; }
 .ed-hand { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 48px; padding: 2px; border-radius: 14px; background: var(--panel); }
-.ed-hand > p { flex: 1; padding: 0 8px 0 4px; line-height: 1.25; } .ed .ed-hand .btn.icon { flex: none; } #ed-play { background: var(--raise); }
+.ed-hand > p { flex: 1; padding: 0 8px 0 4px; line-height: 1.25; } .ed .ed-hand .btn.icon { flex: none; } #ed-play, #tl-play { background: var(--raise); }
 .ed-tools { display: flex; align-items: center; gap: 4px; } .ed .ed-tools .btn.icon { width: 34px; min-height: 40px; } .ed .ed-tools .btn.icon svg { width: 1.1em; height: 1.1em; }
 .ed-step { display: flex; align-items: center; border-radius: 10px; background: var(--ink); } .ed-step output { min-width: 2.9em; text-align: center; font-size: .82rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 @container (max-width: 345px) { .ed .ed-tools { gap: 2px; } .ed .ed-tools .btn.icon { width: 28px; } .ed-step output { min-width: 2.6em; font-size: .76rem; } } @container (max-width: 285px) { .ed-step output { display: none; } }
@@ -798,7 +798,7 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
         <section class="card tl" id="ed-cuts" aria-labelledby="ed-cuts-h" data-err hidden>
           <h2 class="sr" id="ed-cuts-h">Timeline</h2>
           <div class="ed-top">
-            <span class="tl-time" id="ed-time"></span>
+            <button class="btn icon" id="tl-play" aria-label="Play" title="Play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button><span class="tl-time" id="ed-time"></span>
             <span class="tl-zoom"><button class="btn icon quiet" id="ed-out" aria-label="Zoom out" title="Zoom out"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg></button><svg class="i" aria-hidden="true"><use href="#i-zoom"/></svg><button class="btn icon quiet" id="ed-in" aria-label="Zoom in" title="Zoom in"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button></span>
             <span class="grow"></span>
             <div class="tl-len" id="ed-length"><span class="label">Length</span><div class="seg" id="ed-len" role="radiogroup" aria-label="Length of the video"></div><input type="number" id="ed-secs" min="5" max="60" step="1" inputmode="decimal" aria-label="Length in seconds"><span class="small dim">s</span></div>
@@ -2277,7 +2277,7 @@ const editor = {
   },
   run() { // while it plays. "shown" is the picture that is really on the screen, where the browser can tell
     const d = this.d, t = $('ed-video').currentTime; if (!d || !this.playing) return;
-    d.at = this.shown != null && Math.abs(t - this.shown) < 0.25 ? this.shown : t; this.head(); this.raf = requestAnimationFrame(() => this.run());
+    this.raf = requestAnimationFrame(() => this.run()); d.at = this.shown != null && Math.abs(t - this.shown) < 0.25 ? this.shown : t; this.head(); // the next one is asked for first, so the line goes on whatever happens here
   },
 
   /* ----- what lies on the film ----- */
@@ -2333,6 +2333,7 @@ const editor = {
     attr($('r-edit'), 'data-on', playing); this.hold();
   },
   pose(d, age, n) {
+    if (age < 0) return [1, 1]; // it comes in later
     if (age < POP.length && n > age) return POP[age];
     const two = d.view.beat * FPS * 2, i = PULSE.findIndex((_, i) => n > i && Math.round(Math.round((n - i) / two) * two) === n - i); return [i < 0 ? 1 : PULSE[i], 1];
   },
@@ -2433,7 +2434,7 @@ const editor = {
     else if (!locked && !d.sending && d.films.has(key)) this.source(d, key, d.films.get(key));
     else if (failed || locked && !ready) this.source(d, null);
     const none = !d.source, wait = $('ed-wait'), soon = $('ed-soon'), pill = $('ed-pill');
-    show(wait, failed || none && !view && !ready); show($('ed-big'), !none && !failed); $('ed-play').disabled = none || failed;
+    show(wait, failed || none && !view && !ready); show($('ed-big'), !none && !failed); $('ed-play').disabled = $('tl-play').disabled = none || failed;
     txt(wait.firstElementChild, failed ? v.error || "This one didn't work." : !planned(v) && S.jobs.message || 'Getting your video ready');
     show(wait.children[1], !failed); wait.children[1].classList.add('idle'); show($('ed-again'), failed);
     const part = none && view && !failed && (view.segments.findLast(s => s.at <= this.frame(d)) || view.segments[0]), src = part && thumbOf(part, v.song_id); // a first impression, and the texts can be moved already
@@ -2886,14 +2887,15 @@ on('tl-choose', async () => {
 for (const [id, set] of [
   ['tw-from', (t, n, drop) => ({ from: n <= 0 ? null : n === drop ? 'drop' : n, ...n >= t.at + t.frames - SHORTEST && { to: null } })], ['tw-to', (t, n, drop) => ({ to: n === drop ? 'drop' : n, ...n <= t.at + SHORTEST && { from: null } })],
   ['tw-drop', t => t.id === 'art' ? { from: 'drop', to: null } : { to: 'drop', from: null }], ['tw-all', () => ({ from: null, to: null })]]) $(id).onclick = () => { const { d } = editor, key = d.sel.id; editor.touch(d, key === 'art' ? 'art' : 'words'); editor.put(d, key, set(editor.thing(d, key), editor.frame(d), d.view.drop_frame)); editor.now(d, key, id); };
-$('ed-play').onclick = () => editor.toggle();
+$('ed-play').onclick = $('tl-play').onclick = () => editor.toggle();
 $('ed-big').onclick = () => { if (editor.d.sel?.id && !editor.playing) editor.select(null); else editor.toggle(); }; // next to a text: let go of it first
 $('ed-out').onclick = () => editor.zoom(1 / 1.6); $('ed-in').onclick = () => { const { d } = editor, box = $('tl-box'); editor.zoom(1.6, Math.min(1, Math.max(0, (d.at * FPS / d.view.frames * $('tl-in').clientWidth - box.scrollLeft) / box.clientWidth))); };
 const film = $('ed-video');
+const playButtons = (name, icon) => { for (const id of ['ed-play', 'tl-play', 'ed-big']) { attr($(id), 'aria-label', name); $(id).querySelector('use')?.setAttribute('href', icon); } };
 const eachPicture = (_, { mediaTime }) => { editor.shown = mediaTime; film.requestVideoFrameCallback(eachPicture); };
 film.requestVideoFrameCallback?.(eachPicture);
-film.onplay = () => { if (playing) stopVideos(); for (const id of ['ed-play', 'ed-big']) attr($(id), 'aria-label', 'Stop'); $('ed-play').querySelector('use').setAttribute('href', '#i-pause'); if (!film.seeking) show($('ed-still'), false); editor.last_t = film.currentTime; cancelAnimationFrame(editor.raf); editor.run(); };
-film.onpause = film.onended = () => { for (const id of ['ed-play', 'ed-big']) attr($(id), 'aria-label', 'Play'); $('ed-play').querySelector('use').setAttribute('href', '#i-play'); if (S) editor.paint(); };
+film.onplay = () => { if (playing) stopVideos(); playButtons('Stop', '#i-pause'); if (!film.seeking) show($('ed-still'), false); editor.last_t = film.currentTime; cancelAnimationFrame(editor.raf); editor.run(); };
+film.onpause = film.onended = () => { playButtons('Play', '#i-play'); if (S) editor.paint(); };
 film.ontimeupdate = () => { // only what really played counts as watched, not a jump along the timeline
   const { d } = editor, t = film.currentTime, by = t - editor.last_t; editor.last_t = t; if (!d?.source || film.paused || by <= 0 || by > 1.5) return;
   if ((d.played += by) / film.duration < 0.6) return; const v = videoOf(d.id), whole = d.source === `file ${version(v)}`;

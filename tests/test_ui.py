@@ -2371,6 +2371,23 @@ def test_artwork_over_the_video(pretend):
 """.replace("BEAT_", repr(BEAT)))
 
 
+def test_everything_works_while_it_plays_and_the_artwork_comes_later(pretend):
+    """1.2.0: the line stood still and every press was thrown away, as soon as a video with artwork near its end was played."""
+    edit(pretend, r"""
+  await art(); await open('v0'); await ready(); await page.evaluate(() => editor.change(editor.d, { art: { layout: 'center', from: 200, to: null } })); await ready(); assert.equal((await thing('art')).at, 200); assert.equal(await page.evaluate(() => editor.layers(editor.d).length), 2);
+  const line = () => page.evaluate(() => new DOMMatrix(getComputedStyle($('tl-head')).transform).m41 / $('tl-in').clientWidth * editor.seconds(editor.d)), now = () => page.evaluate(() => $('ed-video').currentTime), playing = on => page.waitForFunction(p => editor.playing === p, on);
+  const runs = async why => { await playing(true); const a = await line(); await page.waitForFunction(a => new DOMMatrix(getComputedStyle($('tl-head')).transform).m41 / $('tl-in').clientWidth * editor.seconds(editor.d) > a + 0.4, a); near(await line(), await now(), 0.25, why); };
+  assert.equal(await page.getAttribute('#tl-play', 'aria-label'), 'Play');
+  for (const button of ['#tl-play', '#ed-play', '#ed-big']) { await seek(3); await page.click(button); await runs(button); assert.deepEqual(await page.$$eval('#tl-play, #ed-play, #ed-big', all => all.map(b => b.getAttribute('aria-label'))), ['Stop', 'Stop', 'Stop']); await page.click(button); await playing(false); }
+  // while it plays: a second text, a part of the song that was pressed, and another speed for it
+  await seek(3); await page.click('#tl-play'); await playing(true); await page.click('#ed-add'); await page.waitForFunction(() => editor.d.view.texts.length === 2);
+  await seek(3); if (!await page.evaluate(() => editor.playing)) await page.click('#tl-play'); await playing(true); await page.locator('.tl-part').nth(1).click(); assert.equal(await page.locator('.tl-part[data-sel]').getAttribute('data-i'), '1');
+  await page.check('[name=tl-level][value="4"]', { force: true }); await page.waitForFunction(() => editor.d.view.sections[1].level === 4 && !editor.d.sending);
+  await page.click('#tl-part .tl-close'); if (!await page.evaluate(() => editor.playing)) await page.click('#tl-play'); await playing(true); const was = await page.evaluate(() => editor.d.view.start_bar), box = await page.locator('#ed-song').boundingBox();
+  await page.mouse.click(box.x + box.width * 0.8, box.y + 10); await page.waitForFunction(b => editor.d.view.start_bar > b && !editor.d.sending, was);
+""")
+
+
 def test_artwork_that_is_added_here(pretend):
     edit(pretend, r"""
   await it(s => { s.posts = []; }); await open('v0'); await ready(); await page.check('[name=ed-which][value=art]', { force: true }); await page.setInputFiles('#ed-artfile', { name: 'art.png', mimeType: 'image/png', buffer: Buffer.from('not looked at here') });

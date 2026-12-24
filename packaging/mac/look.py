@@ -102,12 +102,28 @@ def edit():
     now = js("return editor.d.view.sections.map(s => s.beats)")
     check("a part of the song can be stretched", now[0] < was[0] and sum(now[:2]) == sum(was[:2]), [was, now])
     until("return editor.d.view.film.state === 'ready' && document.querySelector('#ed-video').readyState > 1", 60, "the film with the new cuts")
-    click("#ed-play")
+    js("editor.seek(0); return 1")
+    click("#tl-play")
     time.sleep(3)
-    seen = js("const f = document.querySelector('#ed-video'); return {at: f.currentTime, paused: f.paused, wide: f.videoWidth, error: f.error && f.error.code}")
+    seen = js("const f = document.querySelector('#ed-video'), line = new DOMMatrix(getComputedStyle(document.querySelector('#tl-head')).transform).m41; "
+              "return {at: f.currentTime, line: line / document.querySelector('#tl-in').clientWidth * editor.seconds(editor.d), paused: f.paused, wide: f.videoWidth, error: f.error && f.error.code}")
     check("the film plays in the editor", seen["at"] > 1 and not seen["paused"] and seen["wide"] == 540, seen)
+    check("the line goes along with it", abs(seen["line"] - seen["at"]) < .3, seen["line"])
+    check("the artwork comes later", js("return editor.d.view.art.at") > 90)
     picture("editor changed")
-    click("#ed-play")
+    click("#ed-add")  # while it plays
+    time.sleep(2)
+    check("a second text can be added", js("return editor.d.view.texts.length") == 2)
+    if not js("return editor.playing"):
+        click("#tl-play")
+        time.sleep(1)
+    bar, wide = js("editor.select(null); return [editor.d.view.start_bar, document.querySelector('#ed-song').getBoundingClientRect().width]")
+    click("#ed-song", from_left=.97 * wide)
+    time.sleep(3)
+    then = js("return editor.d.view.start_bar")
+    check("another part of the song can be pressed", then > bar, [bar, then])
+    picture("editor other part")
+    js("document.querySelector('#ed-video').pause(); return 1")
     check("everything is saved by the way", js("return document.querySelector('#ed-undo').disabled") is False)
 
 

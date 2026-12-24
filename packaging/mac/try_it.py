@@ -62,6 +62,9 @@ with tempfile.TemporaryDirectory() as folder:
         sys.exit(f"the beat is wrong: {found['status']} {found['error']} {found['analysis'] and found['analysis']['bpm']}")
     print("beat found: 174, beat 1 is right")
 
+    art = folder / "check.png"  # most songs have a cover, and then it comes up near the end
+    ff.run(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=600x600", "-frames:v", "1", art])
+    ask("POST", f"/api/songs/{song_id}/cover", files={"file": (art.name, art.read_bytes())})
     ask("POST", f"/api/songs/{song_id}/beat", json={"confirm": True})
     (video_id,) = ask("POST", "/api/batches", json={"song_id": song_id, "count": 1, "mode": "pick", "clip_ids": added,
                                                       "hooks": ["check this"]})["video_ids"]
