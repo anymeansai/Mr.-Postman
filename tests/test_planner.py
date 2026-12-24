@@ -1620,9 +1620,11 @@ def test_describe_tells_the_editor_everything():
         d = planner.describe(p, a)
         json.dumps(d)
         assert p == before
-        assert set(d) == {"start_bar", "last_start_bar", "seconds", "most_seconds", "beats", "frames", "fps", "bpm", "beat", "drop_frame",
+        assert set(d) == {"start", "start_bar", "last_start_bar", "seconds", "most_seconds", "beats", "frames", "fps", "bpm", "beat",
+                          "drop_frame",
                           "flow", "flows", "pace", "transitions", "sections", "segments", "texts", "art", "has_art", "grade", "amount"}
         assert d["seconds"] == 15 and d["most_seconds"] == 60 and d["frames"] == 450 and d["has_art"]
+        assert d["start"] == p["start"]  # the second of the song that the page plays from while the film is being made
         assert d["beats"] == pytest.approx(15 / a["beat"], abs=.001)
         assert planner.windows(a, 15)[0]["frames"] == 450 and d["last_start_bar"] == max(w["start_bar"] for w in planner.windows(a, 15))
         assert [s["at"] for s in d["segments"]] == cut_frames(p)[:-1] and [s["into"] for s in d["segments"]] == [
