@@ -375,7 +375,10 @@ def pretend():
 
         do_PATCH = do_PUT = do_DELETE = do_POST
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128  # 5 by itself: a Mac then drops what a page asks for at the same time ("The network connection was lost")
+
+    server = Server(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}/"
     server.shutdown()
@@ -1396,7 +1399,8 @@ def movie(told: str) -> bytes:
 class Studio:
     """The part of the pretend server that knows videos: EditView, drafts with undo, previews, covers, sharing.
 
-    A preview is ready at the second look. So is a video that is made again, or after as many looks as state["slow"] says."""
+    A preview is ready at the second look. So is a video that is made again, or after as many looks as state["slow"] says.
+    While state["hold"] is set nothing gets ready, so a test can look at "Updating" for as long as it needs."""
 
     def __init__(self, box):
         self.box, self.drafts, self.saved, self.waiting, self.again, self.number = box, {}, {}, {}, {}, 0
@@ -1404,12 +1408,13 @@ class Studio:
 
     def work(self):
         """The page looks how far it is: that is the clock here."""
+        hold = self.box["state"].get("hold", False)
         for video in self.box["state"]["videos"]:
             left = self.again.pop(video["id"], None) if video["status"] in ("queued", "rendering") else None
             if left is not None:
-                video.update({"status": "rendering", "progress": 0.5} if left > 0 else {"status": "ready", "progress": 1})
-            if left:
-                self.again[video["id"]] = left - 1
+                video.update({"status": "rendering", "progress": 0.5} if left > 0 or hold else {"status": "ready", "progress": 1})
+            if left or hold and left is not None:
+                self.again[video["id"]] = left - (not hold)
         self.box["state"]["jobs"]["queued"] = len(self.again)
 
     def make(self, video):
@@ -1559,10 +1564,11 @@ class Studio:
             if not video["captions"]:
                 web.answer({"error": "I am still choosing the cuts for this video. Try again in a moment."}, 409)
                 return True
-            left = self.waiting.get(video["id"], 0)
-            if view["state"] == "making" and left <= 0:
-                view["state"], view["progress"] = "ready", 1
-            self.waiting[video["id"]] = left - 1
+            if not self.box["state"].get("hold"):
+                left = self.waiting.get(video["id"], 0)
+                if view["state"] == "making" and left <= 0:
+                    view["state"], view["progress"] = "ready", 1
+                self.waiting[video["id"]] = left - 1
             web.answer(view)
         elif place[2:] == ["edit", "file"]:
             return self.file(web, self.told(view))
@@ -1627,7 +1633,7 @@ OPEN = r"""
   const sent = async (id = 'v0') => (await asked(`/api/videos/${id}/edit`)).map(({ n, ...change }) => change), last = async id => (await sent(id)).at(-1);
   const ready = () => page.waitForFunction(() => { const { d } = editor; return !d.sending && d.view.state === 'ready' && d.loaded === d.turn && $('ed-video').readyState > 1; });
   const gets = async body => { for (let n = 0; n < 60 && require('util').inspect(await last()) !== require('util').inspect(body); n++) await page.waitForTimeout(50); assert.deepEqual(await last(), body); await ready(); };
-  const comesUp = sel => page.waitForSelector(sel + ' >> visible=true');
+  const comesUp = sel => page.waitForSelector(sel + ' >> visible=true'), freeze = on => put('state', { hold: on });
   const says = words => page.waitForFunction(w => $('ed-say').textContent === w, words);
   const where = () => page.evaluate(() => location.hash), comes = hash => page.waitForFunction(h => location.hash === h && here === h && (h !== '#review/post' || $('r-post').offsetParent && $('p-title').textContent), hash); // Safari tells the page a moment after the address changed, and a busy computer paints late
   const cover = async () => (await asked('/api/videos/v0/cover')).at(-1), patch = async (id = 'v0') => { for (let n = 0; n < 60 && !(await asked('/api/videos/' + id)).length; n++) await page.waitForTimeout(50); return (await asked('/api/videos/' + id)).at(-1); };
@@ -1735,8 +1741,8 @@ def test_a_new_preview_takes_over_without_a_gap(pretend):
   await page.route('**/edit/file*', async route => { await new Promise(r => setTimeout(r, 700)); await route.continue(); });
   await open('v0'); await page.waitForFunction(() => $('ed-video').readyState > 1); await page.click('#ed-play'); await page.waitForFunction(() => $('ed-video').currentTime > 0.5);
   assert.equal(await page.getAttribute('#ed-play', 'aria-label'), 'Stop');
-  await page.check('[name=ed-grade][value=mono]', { force: true }); await comesUp('#ed-pill >> text=Updating'); assert(await page.evaluate(() => editor.playing), 'stopped by a change');
-  const old = await page.evaluate(() => $('ed-video').src), t = await page.evaluate(() => $('ed-video').currentTime); await ready();
+  await freeze(true); await page.check('[name=ed-grade][value=mono]', { force: true }); await comesUp('#ed-pill >> text=Updating'); assert(await page.evaluate(() => editor.playing), 'stopped by a change');
+  const old = await page.evaluate(() => $('ed-video').src), t = await page.evaluate(() => $('ed-video').currentTime); await freeze(false); await ready();
   await page.waitForFunction(() => editor.playing); assert.match(await page.evaluate(() => $('ed-video').src), /^blob:/); assert.notEqual(await page.evaluate(() => $('ed-video').src), old);
   assert(await page.evaluate(() => $('ed-video').currentTime) >= t, 'started again from the top'); assert(await page.isHidden('#ed-pill')); assert(await page.isHidden('#ed-still'));
   await page.locator('body').press(' '); await page.waitForFunction(() => !editor.playing); // space stops it, like in every video program
@@ -1749,7 +1755,7 @@ def test_a_new_preview_takes_over_without_a_gap(pretend):
 def test_a_change_from_before_is_still_there(pretend):
     """The program keeps what was changed when the page is loaded again: the preview shows it, not the old video."""
     edit(pretend, r"""
-  await put('api/videos/v0/edit', { grade: 'mono' }); await open('v0'); await comesUp('#ed-pill >> text=Updating'); await ready(); assert.match(await page.evaluate(() => $('ed-video').src), /^blob:/);
+  await freeze(true); await put('api/videos/v0/edit', { grade: 'mono' }); await open('v0'); await comesUp('#ed-pill >> text=Updating'); await freeze(false); await ready(); assert.match(await page.evaluate(() => $('ed-video').src), /^blob:/);
   assert(await page.isChecked('[name=ed-grade][value=mono]')); assert(!await page.isDisabled('#ed-undo'));
 """)
 
@@ -1757,12 +1763,12 @@ def test_a_change_from_before_is_still_there(pretend):
 def test_going_on_saves_and_waits_by_itself(pretend):
     edit(pretend, r"""
   await it(s => { s.posts = []; s.slow = 2; }); await open('v0'); await page.check('[name=ed-grade][value=cold]', { force: true }); await says('Changed. It saves by itself when you go on.'); await ready();
-  await page.click('#ed-go'); await says("Making the full version. I'll go on by myself."); assert.equal((await asked('/api/videos/v0/edit/save')).length, 1); await seen('text=Almost there');
+  await freeze(true); await page.click('#ed-go'); await says("Making the full version. I'll go on by myself."); assert.equal((await asked('/api/videos/v0/edit/save')).length, 1); await seen('text=Almost there');
   await comesUp('#ed-pill >> text=Making the full version'); assert(await page.isHidden('#ed-wait'), 'a black hole instead of the video');
-  await page.click('#ed-stay'); await seen('#ed-go >> text=Next: where and when'); await page.waitForFunction(() => videoOf('v0').status === 'ready'); assert.equal(await where(), '#review/edit/v0', 'went on after Stay here');
+  await page.click('#ed-stay'); await seen('#ed-go >> text=Next: where and when'); await freeze(false); await page.waitForFunction(() => videoOf('v0').status === 'ready'); assert.equal(await where(), '#review/edit/v0', 'went on after Stay here');
 
-  await it(s => { s.slow = 2; }); await page.check('[name=ed-grade][value=warm]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await comesUp('#ed-pill >> text=Updating'); // saved before its preview was there, so the picture is still the old one
-  await comesUp('text=Carry on with the 2 that are ready'); await comes('#review/post'); assert.equal(await page.innerText('#p-title'), '3 videos'); assert.equal((await asked('/api/videos/v0/edit/save')).length, 2);
+  await freeze(true); await page.check('[name=ed-grade][value=warm]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await comesUp('#ed-pill >> text=Updating'); // saved before its preview was there, so the picture is still the old one
+  await comesUp('text=Carry on with the 2 that are ready'); await freeze(false); await comes('#review/post'); assert.equal(await page.innerText('#p-title'), '3 videos'); assert.equal((await asked('/api/videos/v0/edit/save')).length, 2);
 
   // just this one
   await open('v1'); await page.click('text=Post just this one'); await comes('#review/post'); await comesUp('#p-title >> text=/^1 video$/'); assert.equal((await asked('/api/videos/v1/edit/save')).length, 0);

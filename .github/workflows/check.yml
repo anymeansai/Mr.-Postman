@@ -8,8 +8,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, browser: chromium}
-          - {os: macos-15, browser: webkit}  # the engine behind the window of the Mac app
+          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py}
+          - {os: ubuntu-latest, browser: chromium, tests: --ignore=tests/test_ui.py}
+          - {os: macos-15, browser: webkit, tests: tests/test_ui.py}  # the engine behind the window of the Mac app
+          - {os: macos-15, browser: webkit, tests: --ignore=tests/test_ui.py}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -20,10 +22,15 @@ jobs:
         run: |
           npm install --silent --prefix "$RUNNER_TEMP/browser" playwright@1.63.0
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium ${{ matrix.browser }}
-          ${{ runner.os == 'Linux' && 'sudo apt-get install -y -qq fonts-inter  # as wide as the letters of a Mac, the ones it comes with are much wider' || '' }}
           echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
           echo "MRPOSTMAN_BROWSER=${{ matrix.browser }}" >> "$GITHUB_ENV"
-      - run: uv run --frozen pytest -q -rs
+      - name: Use letters as wide as those of a Mac
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq fonts-inter > /dev/null
+          sudo cp tests/like-a-mac.conf /etc/fonts/conf.d/56-like-a-mac.conf
+          fc-match system-ui | grep Inter
+      - run: uv run --frozen pytest -q -rs ${{ matrix.tests }}
   app:
     runs-on: macos-15
     timeout-minutes: 20
