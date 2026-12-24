@@ -8,10 +8,12 @@ mkdir -p "$ANDROID_AVD_HOME"
 "$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
 echo no | "$tools/avdmanager" create avd --force -n try -k "$image" -d pixel_7 > /dev/null
 printf 'hw.cpu.ncore=4\nhw.ramSize=6144M\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/try.avd/config.ini"
-nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics \
+nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -gpu "${GPU:-swiftshader_indirect}" -no-snapshot -noaudio -no-boot-anim -no-metrics \
   -timezone America/New_York > "$log" 2>&1 &
 # It says that it is ready, and on some images parts of it start once more. So the same system has to answer for half a minute.
-adb wait-for-device; adb root > /dev/null; sleep 3
+adb wait-for-device
+for _ in $(seq 40); do adb root > /dev/null 2>&1 && break; sleep 3; done
+sleep 3
 same=0 system=
 for _ in $(seq 100); do
   now=$(adb shell 'getprop sys.boot_completed; pidof system_server; input keyevent KEYCODE_MENU > /dev/null 2>&1; service check window; echo $?' 2> /dev/null | tr '\r\n' '  ')

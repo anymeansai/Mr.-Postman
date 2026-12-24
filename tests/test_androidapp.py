@@ -28,12 +28,15 @@ class Phone:
 
 home, data, tool = sys.argv[1:]
 got = {}
-begin = threading.Thread(target=lambda: got.update(port=androidapp.start(Phone(), home, data, tool)))
+begin = threading.Thread(target=lambda: got.update(where=androidapp.start(Phone(), home, data, tool)))
 begin.start(); begin.join()
-base = f"http://127.0.0.1:{got['port']}"
-page = httpx.get(base, trust_env=False).text
+port, key = got["where"].split()
+base, key = f"http://127.0.0.1:{port}", {"Cookie": f"other=1; key={key}"}
+strangers = [httpx.get(base + path, headers=who, trust_env=False).status_code for who in ({}, {"Cookie": "key=1"})
+             for path in ("/", "/api/state", "/api/videos/v/file", "/api/hello", "/connected", "/api/connect/youtube/callback")]
+page = httpx.get(base, headers=key, trust_env=False).text
 token = page.split('name="postman-token" content="')[1].split('"')[0]
-app = httpx.Client(base_url=base, headers={"X-Postman": token}, trust_env=False)
+app = httpx.Client(base_url=base, headers={"X-Postman": token, **key}, trust_env=False)
 engine = androidapp._engine
 state = app.get("/api/state").json()
 song = engine.store.insert("songs", id="s", title="Night Bus", audio="x", status="ready", created="2026-01-01T00:00:00Z")
@@ -52,7 +55,7 @@ youtube.base.call = lambda *a, **k: refused.append(a)  # Google would end the lo
 youtube.YouTube().disconnect()
 androidapp.leave()
 print(json.dumps({"page": ['data-on="phone"' in page, " Mac" in page, "your phone" in page], "zone": state["timezone"], "tool": ff.exe(),
-                  "told": told, "saved": saved, "gone": [gone.status_code, gone.json()["error"]], "refused": refused, "over": over.wait(20),
+                  "told": told, "saved": saved, "gone": [gone.status_code, gone.json()["error"]], "refused": refused, "strangers": strangers, "over": over.wait(20),
                   "scipy": "scipy" in sys.modules or "keyring" in sys.modules or "tzlocal" in sys.modules}))
 """
 
@@ -67,4 +70,5 @@ def test_the_program_inside_the_app(tmp_path):
                                ["busy", True]], got["told"]
     assert ["busy", False] in got["told"] and got["saved"] == {"ok": True}
     assert got["gone"] == [404, "The video file is gone. Press New version to make it again."]
+    assert got["strangers"] == [403, 403, 403, 200, 200, 200] * 2  # other apps on the phone
     assert got["refused"] == [] and got["over"] and not got["scipy"]

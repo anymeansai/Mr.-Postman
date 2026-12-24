@@ -30,6 +30,8 @@ PYTHONPATH=.:tests:android/try uv run --no-sync --with websockets==17.4 python -
 
 # The very file for the phone. It is made for another processor, which the emulator can imitate: slowly, but nothing is left out.
 if [[ $abis == *arm64* ]]; then
-  begin android/out/Mr-Postman-dev.apk && uv run --no-sync python packaging/mac/try_it.py || code=1
+  begin android/out/Mr-Postman-dev.apk || exit 1
+  key=$(adb shell "sqlite3 /data/data/$APP/files/data/postman.db \"SELECT value FROM settings WHERE key = '_token'\"" | tr -d '"\r')
+  COOKIE="key=$key" uv run --no-sync python packaging/mac/try_it.py || code=1
 fi
 exit $code

@@ -75,10 +75,10 @@ jobs:
       matrix:
         include:
           - {api: "36", target: google_apis}  # the newest Android that a Nothing Phone (2) gets
-          - {api: "37.2", target: google_apis}  # the newest there is
-          - {api: "37.2", target: google_apis_ps16k}  # with the big pages of newer phones
-          - {api: "37.0", target: google_apis_ps16k}
-          - {api: "36", target: google_apis_ps16k}
+          - {api: "36", target: google_apis_ps16k}  # with the big pages of newer phones
+          - {api: "37.2", target: google_apis_ps16k, gpu: swangle_indirect}  # the newest there is
+          - {api: "37.2", target: google_apis_ps16k, gpu: swiftshader}
+          - {api: "37.2", target: google_apis, gpu: auto}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -93,7 +93,8 @@ jobs:
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: bash android/try/emulator.sh "system-images;android-${{ matrix.api }};${{ matrix.target }};x86_64"
+        env: {GPU: "${{ matrix.gpu }}"}
       - run: bash android/try/run.sh
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}
+        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}${{ matrix.gpu }}", path: android/out/seen}

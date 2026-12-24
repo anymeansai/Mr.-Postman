@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Log
+import android.webkit.CookieManager
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
@@ -29,8 +30,10 @@ class Program : Service() {
         var address: String? = null  // of the page, once it is there
         var trouble: String? = null
         var screen: Screen? = null  // the window, while there is one
+        var tell = {}  // shows the notification again, as it is now
     }
 
+    private var working = false
     private val main = Handler(Looper.getMainLooper())
     private val notes by lazy { getSystemService(NotificationManager::class.java) }
     private val awake by lazy {
@@ -45,17 +48,22 @@ class Program : Service() {
     override fun onCreate() {
         notes.createNotificationChannel(NotificationChannel("open", "While it is open", NotificationManager.IMPORTANCE_LOW))
         try {
-            startForeground(1, note(false))
+            startForeground(1, note())
         } catch (e: IllegalStateException) {  // brought back by Android while nobody looks, and not allowed to stay
             Log.w("postman", e)
             return stopSelf()
         }
+        tell = { notes.notify(1, note()) }
         thread(name = "start") {
             try {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(this))
-                val port = Python.getInstance().getModule(getString(R.string.start)).callAttr(
-                    "start", this, "$filesDir/home", "$filesDir/data", applicationInfo.nativeLibraryDir + "/libffmpeg.so").toInt()
-                main.post { address = "http://127.0.0.1:$port/"; screen?.show() }
+                val (port, key) = Python.getInstance().getModule(getString(R.string.start)).callAttr(
+                    "start", this, "$filesDir/home", "$filesDir/data", applicationInfo.nativeLibraryDir + "/libffmpeg.so").toString().split(" ")
+                main.post {
+                    address = "http://127.0.0.1:$port/"
+                    CookieManager.getInstance().setCookie(address, "key=$key; HttpOnly; SameSite=Strict")
+                    screen?.show()
+                }
             } catch (e: Throwable) {
                 Log.e("postman", "could not start", e)
                 main.post { trouble = e.toString(); screen?.show() }
@@ -68,10 +76,10 @@ class Program : Service() {
         if (address != null) Python.getInstance().getModule("postman.androidapp").callAttr("leave") else closed()
     }
 
-    private fun note(busy: Boolean): Notification = Notification.Builder(this, "open")
+    private fun note(): Notification = Notification.Builder(this, "open")
         .setSmallIcon(R.drawable.note).setColor(getColor(R.color.yellow)).setOngoing(true).setShowWhen(false)
-        .setContentTitle(if (busy) "Working on it" else "Mr. Postman is open")
-        .setContentText(if (busy) "You can use other apps or lock your phone meanwhile." else "Swipe the app away to close it.")
+        .setContentTitle(if (working) "Working on it" else "Mr. Postman is open")
+        .setContentText(if (working) "You can use other apps or lock your phone meanwhile." else "Swipe the app away to close it.")
         .setContentIntent(PendingIntent.getActivity(
             this, 0, packageManager.getLaunchIntentForPackage(packageName), PendingIntent.FLAG_IMMUTABLE))
         .build()
@@ -81,7 +89,8 @@ class Program : Service() {
     /** Something is being made or sent, or it is all done. */
     fun busy(now: Boolean) {
         if (now) awake.acquire() else awake.release()
-        notes.notify(1, note(now))
+        working = now
+        tell()
         if (now) main.post { screen?.askToTell() }
     }
 

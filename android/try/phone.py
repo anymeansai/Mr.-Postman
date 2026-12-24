@@ -1,4 +1,5 @@
 """The emulator, for test_phone.py: a finger, eyes, and the running app in place of the program that tests/test_whole.py starts."""
+import io
 import json
 import os
 import re
@@ -11,7 +12,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import httpx
+import numpy as np
 import test_whole
+from PIL import Image
 from websockets.sync.client import connect
 
 APP = os.environ["APP"]
@@ -128,10 +131,22 @@ class Page:
         until(spot, seconds, f"being able to touch {what}")
         time.sleep(.4)
         x, y, much = until(spot, seconds, f"being able to touch {what}")
+        left, top = self.place()
+        shell(f"input tap {left + x * much:.0f} {top + y * much:.0f}")
+        time.sleep(.6)
+
+    def place(self):
+        """Where on the screen the page begins."""
         if not self.corner:
             self.corner = until(lambda: [n[4][:2] for n in nodes() if n[3] == "android.webkit.WebView"], 30, "seeing the page")[0]
-        shell(f"input tap {self.corner[0] + x * much:.0f} {self.corner[1] + y * much:.0f}")
-        time.sleep(.6)
+        return self.corner
+
+    def shown(self, what):
+        """The lower part of something, as it really looks on the screen."""
+        x, y, right, bottom, much = self.js(f"(() => {{ const r = document.querySelector({json.dumps(what)}).getBoundingClientRect(); return [r.x, r.y + r.height / 2, r.right, r.bottom, devicePixelRatio] }})()")
+        left, top = self.place()
+        screen = Image.open(io.BytesIO(adb("exec-out", "screencap", "-p"))).convert("L")
+        return np.asarray(screen.crop([round(v) for v in (left + x * much, top + y * much, left + right * much, top + bottom * much)]), float)
 
     def wait(self, code, seconds=30):
         return until(lambda: self.js(code), seconds, code)
@@ -189,12 +204,14 @@ class Phone(test_whole.Program):
               f"am start-foreground-service -n {APP}/io.github.anymeansai.mrpostman.Program")
 
     def open_page(self):
-        def token():
+        def there():
             try:
-                return re.search(r'<meta name="postman-token" content="([^"]+)"', httpx.get(self.url, trust_env=False, timeout=10).text)
+                return httpx.get(self.url + "/api/hello", trust_env=False, timeout=10).status_code == 200
             except httpx.HTTPError:
                 return None
-        self.http = httpx.Client(base_url=self.url, headers={"X-Postman": until(token, 90, "starting")[1]}, trust_env=False, timeout=180)
+        until(there, 90, "starting")
+        key = shell(f"sqlite3 {FILES}/data/postman.db \"SELECT value FROM settings WHERE key = '_token'\"").strip('"')
+        self.http = httpx.Client(base_url=self.url, headers={"X-Postman": key, "Cookie": f"key={key}"}, trust_env=False, timeout=180)
 
     def kill(self):
         was = pid()

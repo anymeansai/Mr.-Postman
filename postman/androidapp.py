@@ -73,8 +73,24 @@ class PhoneEngine(Engine):
         return info
 
 
-def start(phone, home: str, data: str, ffmpeg: str) -> int:
-    """Comes back with the port once the page can be opened."""
+class Ours:
+    """On a phone every other app can ask 127.0.0.1 for something too. Only our own window has the key, as a cookie. The browser,
+    which comes back here after a login, needs nothing but the few words that say how it went."""
+
+    def __init__(self, app, key: str):
+        self.app, self.key = app, f"key={key}".encode()
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        secret = path == "/" or path.startswith("/api/") and path not in ("/api/hello", "/api/connect/youtube/callback")
+        if secret and self.key not in dict(scope["headers"]).get(b"cookie", b"").split(b"; "):
+            await send({"type": "http.response.start", "status": 403, "headers": []})
+            return await send({"type": "http.response.body", "body": b"Open Mr. Postman itself."})
+        await self.app(scope, receive, send)
+
+
+def start(phone, home: str, data: str, ffmpeg: str) -> str:
+    """Comes back with the port and the key for its page, once it can be opened."""
     global _engine, _server
     os.environ.update(MRPOSTMAN_HOME=home, MRPOSTMAN_DATA=data, MRPOSTMAN_FFMPEG=ffmpeg)
     import uvicorn
@@ -94,7 +110,7 @@ def start(phone, home: str, data: str, ffmpeg: str) -> int:
     sock = desk._open_port(desk.PORT)
     port = sock.getsockname()[1]
     server = _server = uvicorn.Server(uvicorn.Config(
-        create_app(engine, port, token, stop), log_config=None, access_log=False, server_header=False, lifespan="off",
+        Ours(create_app(engine, port, token, stop), token), log_config=None, access_log=False, server_header=False, lifespan="off",
         timeout_graceful_shutdown=2))
 
     def run() -> None:
@@ -110,7 +126,7 @@ def start(phone, home: str, data: str, ffmpeg: str) -> int:
 
     threading.Thread(target=run, name="postman").start()
     threading.Thread(target=_tell_parts, name="parts", daemon=True).start()
-    return port
+    return f"{port} {token}"
 
 
 def stop() -> None:

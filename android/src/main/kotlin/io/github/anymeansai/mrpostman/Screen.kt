@@ -78,6 +78,8 @@ class Screen : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
     }
 
+    override fun onRequestPermissionsResult(request: Int, asked: Array<String>, answers: IntArray) = Program.tell()
+
     /** Opens the page as soon as the program is there, or says why it is not. */
     fun show() {
         val address = Program.address
@@ -146,6 +148,8 @@ class Screen : Activity() {
         override fun onPageFinished(view: WebView, url: String) {
             ready = true
             web.invalidate()
+            // A film that was never played stays empty here until it is told where to stand.
+            web.evaluateJavascript("addEventListener('loadeddata', e => { if (e.target.paused && !e.target.currentTime) e.target.currentTime = 0 }, true)", null)
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

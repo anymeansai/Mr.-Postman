@@ -147,6 +147,7 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     page.js(f"go('review/edit/{first['id']}')")
     page.wait("editor.d?.source && $('ed-video').readyState > 1", 90)
     picture("11 the editor")
+    assert page.shown("#ed-video").std() > 8, "the film is loaded, but the screen shows nothing"
     page.tap("#ed-play")
     page.wait("$('ed-video').currentTime > 1 && !$('ed-video').paused", 20)
     assert sounds(), "the film plays without sound"
