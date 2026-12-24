@@ -70,6 +70,14 @@ def nodes():
         if len(box) == 4:
             words = f"{node.get('text', '')}|{node.get('content-desc', '')}|{node.get('resource-id', '')}"
             found.append((words, (box[0] + box[2]) // 2, (box[1] + box[3]) // 2, node.get("class", ""), box))
+    # A freshly started emulator is sometimes too slow for itself and says so on top of everything. Never waved away for our app.
+    slow = [n[0] for n in found if "isn't responding" in n[0]]
+    if slow and "Mr. Postman" not in slow[0]:
+        print("the emulator:", slow[0])
+        wait = next(n for n in found if "aerr_wait" in n[0])
+        shell(f"input tap {wait[1]} {wait[2]}")
+        time.sleep(2)
+        return nodes()
     return found
 
 

@@ -33,5 +33,6 @@ if [[ $abis == *arm64* ]]; then
   begin android/out/Mr-Postman-dev.apk || exit 1
   key=$(adb shell "sqlite3 /data/data/$APP/files/data/postman.db \"SELECT value FROM settings WHERE key = '_token'\"" | tr -d '"\r')
   COOKIE="key=$key" uv run --no-sync python packaging/mac/try_it.py || code=1
+  echo "it takes, in MB:"; adb shell "du -sm /data/app/*/$APP* /data/data/$APP/files/* | sort -rn | head"
 fi
 exit $code

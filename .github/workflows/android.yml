@@ -66,7 +66,16 @@ jobs:
           for apk in out/*.apk; do $tools/zipalign -c -P 16 4 $apk && echo "$apk is aligned for pages of 16 KB"; $tools/aapt2 dump badging $apk | grep -E "^(package|native-code|uses-permission|sdkVersion|targetSdk)"; done
           unzip -lv out/Mr-Postman-dev.apk | sort -k3 -n -r | head -30
       - uses: actions/upload-artifact@v4
-        with: {name: apk, path: android/out/*.apk}
+        with: {name: apk, path: android/out/Mr-Postman-dev.apk}
+      - uses: actions/upload-artifact@v4
+        with: {name: apk-for-the-try, path: android/out/try-x86_64.apk}
+      - uses: actions/cache@v4
+        id: sources
+        with: {path: android/build/ffmpeg-sources.tar.xz, key: "sources-${{ hashFiles('android/sources.sh', 'android/ffmpeg.sh') }}"}
+      - if: steps.sources.outputs.cache-hit != 'true'
+        run: bash android/sources.sh pack
+      - uses: actions/upload-artifact@v4  # the GPL asks for it wherever the app is
+        with: {name: ffmpeg-sources, path: android/build/ffmpeg-sources.tar.xz}
 
   try:
     needs: app
@@ -76,15 +85,15 @@ jobs:
         include:
           - {api: "36", target: google_apis}  # the newest Android that a Nothing Phone (2) gets
           - {api: "36", target: google_apis_ps16k}  # with the big pages of newer phones
-          - {api: "37.2", target: google_apis_ps16k, gpu: swangle_indirect}  # the newest there is
-          - {api: "37.2", target: google_apis_ps16k, gpu: swiftshader}
-          - {api: "37.2", target: google_apis, gpu: auto}
+          # The newest there is. Its screen asks for something that the emulator says it has and then does not do.
+          - {api: "37.2", target: google_apis_ps16k, flags: -feature -HasSharedSlotsHostMemoryAllocator}
+          - {api: "37.2", target: google_apis, flags: -feature -GLDirectMem}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {name: apk, path: android/out}
+        with: {pattern: "apk*", merge-multiple: true, path: android/out}
       - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - run: uv sync --frozen --python 3.12
       - name: Let the emulator use the processor directly
@@ -93,8 +102,8 @@ jobs:
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: bash android/try/emulator.sh "system-images;android-${{ matrix.api }};${{ matrix.target }};x86_64"
-        env: {GPU: "${{ matrix.gpu }}"}
+        env: {FLAGS: "${{ matrix.flags }}"}
       - run: bash android/try/run.sh
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}${{ matrix.gpu }}", path: android/out/seen}
+        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}

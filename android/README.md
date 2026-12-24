@@ -11,7 +11,7 @@ It needs Android 10 or newer and about 300 MB of free space, plus room for the c
 and a newer one can only be installed after deleting the older one, with everything in it. Do not keep work in it.
 
 1. On the phone, open the link to `Mr-Postman-dev.apk` and download it. (From a run of the workflow: on a computer, open the
-   run, download **apk** at the bottom, and send `Mr-Postman-dev.apk` from the zip to the phone.)
+   run, download **apk** at the bottom, and send the one file in that zip to the phone.)
 2. Tap the finished download. The first time, the phone says that your browser may not install apps: press **Settings**, switch
    **Allow from this source** on, go back.
 3. Press **Install**. If Play Protect says that it has not seen this app before, let it scan the app, then install.

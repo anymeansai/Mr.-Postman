@@ -232,7 +232,10 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     key("APP_SWITCH")
     time.sleep(2)
     picture("19 all apps")
-    shell("input swipe 540 1200 540 100 150")
+    for _ in range(3):  # a hint of the phone's own may lie in the way of the first
+        if find("Mr. Postman"):
+            shell("input swipe 540 1100 540 100 150")
+            time.sleep(2)
     until(lambda: not pid(), 40, "closing")
     time.sleep(6)
     assert not pid(), "Android started it again"
