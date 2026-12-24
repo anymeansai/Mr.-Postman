@@ -237,7 +237,7 @@ def connect_everything(w):
     assert known["tiktok"]["privacy_options"] == ["PUBLIC_TO_EVERYONE", "SELF_ONLY"]
 
 
-def check_on_the_beat(file, song, one, drop, video):
+def check_on_the_beat(file, song, one, drop, view):
     """Plays the finished file: every change of picture has to sit on a beat of the song as it is heard there, or half way
     between two: that is where the second kick of drum and bass is."""
     heard = ff.decode_audio(file, 22050)
@@ -256,58 +256,105 @@ def check_on_the_beat(file, song, one, drop, video):
     cuts = [c for c in changes if not 0 < c - hit_at <= 3]  # the white flash on the drop takes three frames to fade
     # Not every cut can be seen: in jump cuts a clip follows itself, and these clips have one colour from start to end. In
     # black and white two of them can look alike as well.
-    segments = video["segments"]
-    meant = [b["at"] for a, b in zip(segments, segments[1:]) if a["clip_id"] != b["clip_id"]]
-    # Big artwork darkens the pictures behind it from the cut where it comes in. That can be a cut within one clip.
-    if video["cover"] in ("center", "endcard"):
-        meant += [b["at"] for b in segments if b["at"] > hit_at and b["at"] in cuts and b["at"] not in meant][:1]
+    meant = [b["at"] for a, b in zip(view["segments"], view["segments"][1:]) if a["clip_id"] != b["clip_id"]]
+    if view["art"]["layout"] != "none" and view["art"]["soft"]:
+        meant.append(view["art"]["at"])  # everything behind big artwork goes dark, on the beat too
     off = [abs((start + c / 30 - one + BEAT / 4) % (BEAT / 2) - BEAT / 4) for c in cuts]
     good = set(cuts) <= set(meant) and len(cuts) > len(meant) / 2 and max(off) < 1 / 60 + 0.003
     assert good, "\n".join(  # which frames, how far off, and what was seen around them
         [f"{file.name}: starts at {start:.3f}, drop at frame {hit_at}, changes {changes.tolist()}, meant {meant}"]
         + [f"frame {c} is {x * 1000:.0f} ms off: {seen[c - 2:c + 3].round().tolist()}" for c, x in zip(cuts, off) if x > 1 / 60])
-    there = meant if video["grade"] == "mono" else cuts
-    assert hit_at in there or not 0 < hit_at < len(seen), (  # the drop has its own cut, unless the video begins with it
+    # The drop has its own cut. With one colour left, the two clips can look the same: then the plan has to say so.
+    assert hit_at in (meant if view["grade"] in ("mono", "gritty", "red") else cuts), (
         f"no cut on frame {hit_at}, the drop: {seen[hit_at - 2:hit_at + 5].round().tolist()}, changes {changes.tolist()}, meant {meant}")
+    # Nobody wants a post without a build-up: at least two bars of it, and then there is time for the drop.
+    assert hit_at == view["drop_frame"] and 8 * BEAT * 30 - 1 <= hit_at <= len(seen) * 2 / 3, (hit_at, len(seen))
     assert abs(len(heard) / 22050 - len(seen) / 30) < 0.05  # sound and picture stop together
 
 
+def picture_of(jpg_or_png, *size):
+    return np.asarray(Image.open(io.BytesIO(jpg_or_png)).convert("RGB").resize(size), float)
+
+
+def frame_of(file, frame, *size):
+    raw = subprocess.run([ff.exe(), "-loglevel", "error", "-i", file, "-vf", f"select=eq(n\\,{frame}),scale={size[0]}:{size[1]}",
+                          "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.uint8).reshape(size[1], size[0], 3).astype(float)
+
+
+def as_the_page_shows_it(program, film, view, frame):
+    """The film with the texts over it, put together like the browser does. And where the texts are."""
+    seen = Image.fromarray(frame_of(film, frame, 540, 960).astype(np.uint8))
+    where = Image.new("L", seen.size)
+    for text in view["texts"]:
+        if text["at"] <= frame < text["at"] + text["frames"]:
+            asked = {k: text[k] for k in ("text", "style", "color", "pos", "size") if text[k] is not None}
+            png = program.http.get("/api/text.png", params={**asked, "k": .5}).content
+            cut_out = Image.open(io.BytesIO(png)).convert("RGBA").rotate(-text["turn"], Image.BICUBIC, expand=True)
+            corner = round(text["x"] * 540 - cut_out.width / 2), round(text["y"] * 960 - cut_out.height / 2)
+            seen.paste(cut_out, corner, cut_out)
+            where.paste(255, (*corner, corner[0] + cut_out.width, corner[1] + cut_out.height))
+    return np.asarray(seen, float), np.asarray(where) > 0
+
+
 def edit_it(program, video):
-    """The person changes the words and the speed, the power goes, and only then they are happy with it."""
+    """The person changes the words, the artwork and the speed, the power goes, and only then they are happy with it."""
     path, old = f"/api/videos/{video['id']}", program.http.get(f"/api/videos/{video['id']}/file").content
-    before = program.ask("GET", f"{path}/edit")
-    assert (before["n"], before["state"], before["hook"]["text"]) == (0, "same", "my first line")
-    program.ask("POST", f"{path}/edit", {"hook": {"text": "my better line", "pos": "bottom"}})
+    see = lambda: program.ask("GET", f"{path}/edit")
+    film = lambda: until(lambda: (v := see())["film"]["state"] == "ready" and v, 60, "the film")
+    before = film()
+    assert (before["n"], before["changed"], before["texts"][0]["text"]) == (0, False, "my first line")
+    assert (before["seconds"], before["frames"], before["art"]["layout"] != "none") == (15, 450, True)
+
+    # What lies on top is there at once: it is the same film.
+    first = {"text": "my better\nline", "style": "white_box", "x": .45, "y": .4, "size": 1.3, "turn": -8}
+    more = {"text": "out now", "from": before["drop_frame"], "y": .62, "color": "#ff2d55"}
+    for change in ({"text": "hook", "set": first}, {"text": "new", "set": more}, {"art": {"layout": "corner", "from": 300}}):
+        view = program.ask("POST", f"{path}/edit", change)
+        assert view["film"] == before["film"] and view["changed"], change
+    assert {k: view["texts"][0][k] for k in first} == first and [t["at"] for t in view["texts"]] == [0, before["drop_frame"]]
+    shots = {shot["clip_id"]: shot["at"] + 3 for shot in view["segments"]}  # one of the clips is grey, but not two of them
+    colour = {grade: max(np.ptp(picture_of(program.http.get(f"{path}/edit/look/{grade}.jpg", params={"at": at}).content, 90, 160),
+                                axis=2).mean() for at in list(shots.values())[:2]) for grade in ("none", "mono")}
+    assert colour["mono"] < 6 and colour["none"] > 60, colour
+
     asked = program.ask("POST", f"{path}/edit", {"pace": "hard"})
-    assert asked["n"] > 0 and len(asked["segments"]) > len(before["segments"])
+    assert asked["film"]["key"] != before["film"]["key"] and len(asked["segments"]) > len(before["segments"])
     program.kill()
     program.launch_again()
     program.open_page()
-    view = until(lambda: (v := program.ask("GET", f"{path}/edit"))["state"] == "ready" and v, 60, "a preview")
-    assert (view["segments"], view["hook"]) == (asked["segments"], asked["hook"]) and view["changed"] and view["can_undo"]
-    preview = program.home.parent / "preview.mp4"
-    preview.write_bytes(program.http.get(f"{path}/edit/file", params={"n": view["n"]}).content)
-    seen = ff.probe(preview, measure=True)
-    assert (seen.width, seen.height, round(seen.duration * 30)) == (540, 960, view["frames"])
+    view = film()
+    assert [view[k] for k in ("segments", "texts", "art")] == [asked[k] for k in ("segments", "texts", "art")]
+    assert view["changed"] and view["can_undo"]
+    quick = program.home.parent / "film.mp4"
+    quick.write_bytes(program.http.get(f"{path}/edit/film", params={"key": view["film"]["key"]}).content)
+    seen = ff.probe(quick, measure=True)
+    assert (seen.width, seen.height, round(seen.duration * 30)) == (540, 960, 450)
     assert program.http.get(f"{path}/file").content == old
     no = program.http.post("/api/approve", json={"video_ids": [video["id"]], "platforms": ["instagram"], "when": "now",
                                                  "previewed": True, "consent": True})
     assert no.status_code == 409 and "“my first line” has changes that are not saved yet" in no.json()["error"], no.text
 
     saved = program.ask("POST", f"{path}/edit/save")
-    assert saved["rev"] == 2 and saved["hook"] == "my better line" and not saved["unsaved"]
+    assert saved["rev"] == 2 and saved["hook"] == "my better\nline" and not saved["unsaved"]
     program.finished([video["id"]])
-    after = program.ask("GET", f"{path}/edit")
-    assert (after["n"], after["segments"]) == (0, asked["segments"])
+    after = see()
+    assert after["n"] == 0 and [after[k] for k in ("segments", "texts", "art")] == [asked[k] for k in ("segments", "texts", "art")]
+
+    # What was seen is what goes out: both texts, in their place, in their size, turned.
+    saved = program.home / "Videos/Nova - Night Bus 01.mp4"
+    for frame in (view["drop_frame"] - 20, view["drop_frame"] + 40):
+        shown, where = as_the_page_shows_it(program, quick, view, frame)
+        real = frame_of(saved, frame, 540, 960)
+        bare = frame_of(quick, frame, 540, 960)
+        far, near = np.abs(real - bare)[where].mean(), np.abs(real - shown)[where].mean()
+        assert near < 10 and near < far / 3, (frame, near, far)
+
     # The cover is that very frame of the video, and what the slider in the editor shows.
     frame = after["segments"][3]["at"]  # the first one of a new picture: one too early would have another colour
     video = program.ask("PUT", f"{path}/cover", {"kind": "frame", "frame": frame})
-    whole = tuple(np.asarray(Image.open(io.BytesIO(program.http.get(f"{path}/{name}").content)).convert("RGB").resize((360, 640)),
-                             float) for name in ("cover", "thumb", f"frame/{frame}"))
-    raw = subprocess.run([ff.exe(), "-loglevel", "error", "-i", program.home / "Videos/Nova - Night Bus 01.mp4", "-vf",
-                          f"select=eq(n\\,{frame}),scale=360:640", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                         capture_output=True, check=True).stdout
-    real = np.frombuffer(raw, np.uint8).reshape(640, 360, 3).astype(float)
+    whole = [picture_of(program.http.get(f"{path}/{name}").content, 360, 640) for name in ("cover", "thumb", f"frame/{frame}")]
+    real = frame_of(saved, frame, 360, 640)
     assert all(np.abs(real - picture).mean() < 6 for picture in whole), [np.abs(real - p).mean() for p in whole]
     return video
 
@@ -341,8 +388,8 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert song["confirmed"] and song["analysis"]["first_downbeat"] == pytest.approx(found["first_downbeat"])
     program.ask("PATCH", f"/api/songs/{song['id']}", {"hashtags": ["#NightBus"], "link": "https://example.com/night-bus"})
 
-    # Two videos. The power goes while the first is being made; the program carries on by itself. Plain cuts only, because
-    # a fade has no one frame where the picture changes.
+    # Two videos, 15 seconds each because nobody said anything else. The power goes while the first is being made; the program
+    # carries on by itself. Plain cuts only, because a fade has no one frame where the picture changes.
     ids = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 2, "mode": "folder", "transitions": ["cut"],
                                                  "hooks": ["my first line"]})["video_ids"]
     until(lambda: program.videos(ids)[0]["progress"] > .1, 30, "making the first video")
@@ -350,13 +397,14 @@ def test_from_a_song_to_posts(world, tmp_path):
     program.launch_again()
     program.open_page()
     first, second = program.finished(ids)
-    assert first["hook"] == second["hook"] == "my first line" and first["bars"] != second["bars"]
+    assert first["hook"] == second["hook"] == "my first line" and first["duration"] == second["duration"] == 15
     first = edit_it(program, first)
     files = {v["id"]: program.http.get(f"/api/videos/{v['id']}/file").content for v in (first, second)}
     folder = program.home / "Videos"
     assert sorted(f.name for f in folder.iterdir()) == ["Nova - Night Bus 01.mp4", "Nova - Night Bus 02.mp4"]
+    view = lambda video: program.ask("GET", f"/api/videos/{video['id']}/edit")
     for video, file in zip((first, second), sorted(folder.iterdir()), strict=True):
-        check_on_the_beat(file, wav, one, drop, program.ask("GET", f"/api/videos/{video['id']}/edit"))
+        check_on_the_beat(file, wav, one, drop, view(video))
 
     # One text for all places, until the person wants them apart: then Facebook gets the link too.
     assert {w["caption"] for w in first["captions"].values()} == {"Nova - Night Bus\n\n#NightBus"}
@@ -368,22 +416,21 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert first["captions"]["tiktok"] == typed and "https://example.com/night-bus" in first["captions"]["facebook"]["caption"]
     assert {w["caption"] for w in second["captions"].values()} == {"Night Bus is out"}
 
-    # Approved for all four places. TikTok only gets every second one.
-    day = date.today() + timedelta(days=2)
+    # Approved for all four places, each on the day that was picked for it.
+    days = [date.today() + timedelta(days=n) for n in (2, 5)]
     everywhere = ["instagram", "tiktok", "youtube", "facebook"]
     go = {"platforms": everywhere, "tiktok": {"privacy": "SELF_ONLY", "allow_comment": True}, "previewed": True, "consent": True}
-    program.ask("POST", "/api/approve", {**go, "video_ids": ids, "when": "schedule", "start_date": day.isoformat(),
-                                         "time": "18:05", "cadence": {"tiktok": "every2"}})
+    program.ask("POST", "/api/approve", {**go, "video_ids": ids, "when": "schedule", "vary": 0,
+                                         "times": {video: f"{day}T18:05" for video, day in zip(ids, days)}})
     posts = program.settled()
-    assert [p["platform"] for p in posts if p["video_id"] == first["id"]] == everywhere
-    assert [p["platform"] for p in posts if p["video_id"] == second["id"]] == ["instagram", "youtube", "facebook"]
     assert {p["status"] for p in posts} == {"scheduled"}, posts
-    for number, video in enumerate((first, second)):
-        due = datetime.combine(day + timedelta(days=number), clock_time(18, 5), ZoneInfo(HERE)).astimezone(UTC)
+    for day, video in zip(days, (first, second), strict=True):
+        assert [p["platform"] for p in posts if p["video_id"] == video["id"]] == everywhere
+        due = datetime.combine(day, clock_time(18, 5), ZoneInfo(HERE)).astimezone(UTC)
         assert {datetime.fromisoformat(p["when"]) for p in posts if p["video_id"] == video["id"]} == {due}
-        check_arrived(w, video, files[video["id"]], due, tiktok=number == 0)
+        check_arrived(w, video, files[video["id"]], due)
     remembered = program.state()["settings"]["last_post"]
-    assert (remembered["time"], remembered["cadence"]["tiktok"], remembered["tiktok"]["privacy"]) == ("18:05", "every2", "SELF_ONLY")
+    assert (remembered["time"], remembered["vary"], remembered["tiktok"]["privacy"]) == ("18:05", 0, "SELF_ONLY")
     assert remembered["tiktok"]["account"] == program.state()["connections"]["tiktok"]["account"]
 
     # One more, from stock clips, posted right now. Each service makes the post and the program dies there and then.
@@ -394,7 +441,7 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert third["captions"]["youtube"]["tags"][:3] == ["liquid dnb", "Nova", "Night Bus"]
     third = program.ask("PUT", f"/api/videos/{third['id']}/cover", {"kind": "art"})
     (file,) = {*folder.iterdir()} - {folder / f"Nova - Night Bus {n:02d}.mp4" for n in (1, 2)}
-    check_on_the_beat(file, wav, one, drop, program.ask("GET", f"/api/videos/{third['id']}/edit"))
+    check_on_the_beat(file, wav, one, drop, view(third))
     credit = json.loads((program.home / "Clips/Pixabay/credit.json").read_text())
     assert {c["maker"] for c in credit.values()} == {f"maker{n}" for n in range(4)}
     assert any("Pixabay only had 4" in a["text"] for a in program.state()["alerts"])
@@ -406,7 +453,7 @@ def test_from_a_song_to_posts(world, tmp_path):
     program.open_page()
     posts = [p for p in program.settled() if p["video_id"] == third["id"]]
     assert [p["platform"] for p in posts] == everywhere
-    check_arrived(w, third, file.read_bytes(), None, tiktok=True)
+    check_arrived(w, third, file.read_bytes(), None)
 
     # The services finish their side, and the calendar says so.
     for post in w.zernio.posts.values():
@@ -422,8 +469,8 @@ def test_from_a_song_to_posts(world, tmp_path):
     sent = [v for fake in (w.youtube, w.facebook) for v in fake.live() if v.get("cover") == sha]
     assert len(sent) == 2 and [w.zernio.cover(p) for p in w.zernio.live() if "publishNow" in p["body"]] == [sha, sha]
 
-    # Everything went out exactly once: 7 planned and 4 now. Nothing broke a rule of a service, and no key was written down.
-    assert (len(w.zernio.live()), len(w.youtube.live()), len(w.facebook.live())) == (5, 3, 3)
+    # Everything went out exactly once: 8 planned and 4 now. Nothing broke a rule of a service, and no key was written down.
+    assert (len(w.zernio.live()), len(w.youtube.live()), len(w.facebook.live())) == (6, 3, 3)
     assert w.zernio.problems == w.youtube.problems == w.facebook.problems == []
     program.ask("POST", "/api/quit", {"force": True})
     assert program.process.wait(timeout=10) == 0
@@ -432,20 +479,19 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert not [s for s in (*fakes.SECRETS, PIXABAY_KEY) if s in told]
 
 
-def check_arrived(w, video, file, due, tiktok):
+def check_arrived(w, video, file, due):
     """The right file, words and time, at every service, once."""
     words, sha, stamp = video["captions"], hashlib.sha256(file).hexdigest(), due and due.strftime("%Y-%m-%dT%H:%M:%SZ")
     zernio = [p for p in w.zernio.live() if p["sha"] == sha]
     to = {p["body"]["platforms"][0]["platform"]: p["body"] for p in zernio}
-    assert len(zernio) == len(to) == 1 + tiktok and ("tiktok" in to) == tiktok
+    assert len(zernio) == 2 and set(to) == {"instagram", "tiktok"}
     for platform, body in to.items():
         assert body["content"] == words[platform]["caption"]
         assert (body.get("scheduledFor"), body.get("publishNow")) == (stamp, None if due else True)
     if video["cover"]["kind"] == "frame":
         assert {w.zernio.cover(p) for p in zernio} == {int((video["cover"]["frame"] + .5) * 1000 / 30)}
-    if tiktok:
-        chosen = to["tiktok"]["platforms"][0]["platformOptions"]
-        assert (chosen["privacyLevel"], chosen["allowComment"], chosen["allowDuet"]) == ("SELF_ONLY", True, False)
+    chosen = to["tiktok"]["platforms"][0]["platformOptions"]
+    assert (chosen["privacyLevel"], chosen["allowComment"], chosen["allowDuet"]) == ("SELF_ONLY", True, False)
 
     (youtube,) = [v for v in w.youtube.sessions.values() if v["video"] and v["got"] == file]
     body = youtube["body"]

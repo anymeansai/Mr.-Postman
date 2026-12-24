@@ -1,13 +1,17 @@
 """Cut plans: on the beat to half a frame, inside the song, as fast as the music, and no two videos alike."""
 import copy
+import itertools
 import json
 import math
 import random
+import time
+from collections import Counter
 
 import numpy as np
 import pytest
+from PIL import Image
 
-from postman import planner
+from postman import layers, planner, render, textart
 from postman.planner import FPS
 
 SONG = {"song_path": "/songs/a.wav", "cover_path": "/songs/a.jpg", "title": "Title", "artist": "Artist"}
@@ -51,66 +55,94 @@ def batch(a, lengths=TWELVE, count=28, seed=1, **options):
 
 def anywhere(a, lengths=TWELVE, count=28, seed=1, **options):
     """Videos from every part of the song, the way somebody can put them by hand. By itself it is always a drop."""
-    return batch(a, lengths, count, seed, only_drops=False, **options)
+    step = max(1, (a["bars"] - 12) // count)
+    return [change(p, a, lengths, seed, start_bar=k * step + seed % 3) for k, p in enumerate(batch(a, lengths, count, seed, **options))]
 
 
 PICTURES = {0: (1, 1), 1: (2, 2), 2: (3, 5), 3: (6, 8), 4: (9, 16)}      # in two bars, per level
 
 
-def check(plan, a, lengths):
-    """Everything that must hold for any plan."""
+def check(plan, a, lengths, by_hand=False):
+    """Everything that must hold for any plan. by_hand: somebody put the parts where they wanted them."""
     json.dumps(plan)
     bar = 4 * a["beat"]
-    assert set(plan) == {"song_path", "cover_path", "fps", "width", "height", "start", "start_bar", "frames", "bpm", "bars",
-                         "kind", "drop_frame", "flow", "pace", "transitions", "sections", "segments", "hook", "cover", "grade",
-                         "flash"}
-    assert plan["bars"] in (8, 12, 16) and plan["flow"] in planner.FLOWS and plan["pace"] in planner.PACES
-    assert plan["frames"] / FPS < 58
-    assert plan["start"] >= 0 and plan["start"] + plan["frames"] / FPS <= a["duration"] + 1e-6
+    assert set(plan) == {"song_path", "cover_path", "fps", "width", "height", "start", "start_bar", "frames", "seconds", "bpm",
+                         "bars", "kind", "drop_frame", "flow", "pace", "transitions", "sections", "segments", "hook", "texts",
+                         "cover", "grade", "amount", "flash"}
+    assert plan["flow"] in planner.FLOWS and plan["pace"] in planner.PACES
+    assert plan["frames"] == round(plan["seconds"] * FPS) and 5 <= plan["seconds"] <= 60
+    assert plan["bars"] - 1 < plan["frames"] / FPS / bar < plan["bars"] + .04
+    assert plan["start"] >= 0 and plan["start"] + plan["frames"] / FPS <= a["duration"] + 1e-5
     assert abs(plan["start"] - a["first_downbeat"] - plan["start_bar"] * bar) < 1e-4
     assert sum(s["frames"] for s in plan["segments"]) == plan["frames"]
-    assert abs(plan["frames"] - plan["bars"] * bar * FPS) <= 1
     cuts, places = cut_frames(plan), beat_places(plan)
     for at, beats, s in zip(cuts, places, plan["segments"]):
         assert set(s) - {"still"} == {"clip_id", "path", "clip_seconds", "src_start", "frames", "beats", "zoom", "into"}
         # Every cut within half a frame of a beat, or of a half beat.
         assert beats * 2 == int(beats * 2) and abs(at - beats * a["beat"] * FPS) <= .5 + 1e-6
+        assert s["frames"] > 0 and 1.0 <= s["zoom"] <= 1.15 and s["src_start"] >= 0
+        if s["clip_id"] == "artwork":
+            assert s["path"] == plan["cover_path"] and s["src_start"] == 0 and s["clip_seconds"] is None
+            continue
         length = lengths[int(s["clip_id"][1:])]
-        assert s["frames"] > 0 and 1.0 <= s["zoom"] <= 1.15 and s["src_start"] >= 0 and s["clip_seconds"] == length
+        assert s["clip_seconds"] == length
         # Too short: loops from its start. A picture that stands still needs one frame only.
         assert s["src_start"] + (1 if s.get("still") else s["frames"]) / FPS <= length + 1e-3 or s["src_start"] == 0
     for before, s in zip(plan["segments"], plan["segments"][1:]):
-        if "still" in s:                                 # it stops where the picture was, without a jump in size
+        if "still" in s and s["clip_id"] != "artwork":   # it stops where the picture was, without a jump in size
             end = before["src_start"] + before["frames"] / FPS
             looped = before["frames"] / FPS > s["clip_seconds"] - .2
             assert -.09 < s["src_start"] - end < .001 and before["zoom"] == s["zoom"] == 1 or looped
-    assert places[-1] == 4 * plan["bars"]
+    # The end is where the seconds say, and what is there can be seen.
+    assert abs(places[-1] * a["beat"] * FPS - plan["frames"]) <= 1.02 and plan["segments"][-1]["frames"] >= 6
     if plan["drop_frame"] is not None:
         assert plan["drop_frame"] in cuts
         t = plan["start"] + plan["drop_frame"] / FPS
         assert min(abs(t - d) for d in a["drops"]) <= .5 / FPS + 1e-5
         assert len(lengths) == 1 or not over_the_drop(plan), "the picture has to change on the drop"
-    check_speed(plan)
+    check_parts(plan, by_hand)
     check_transitions(plan)
-    assert plan["cover"]["from_frame"] in cuts
-    assert plan["hook"]["style"] in planner.STYLES and plan["hook"]["pos"] in planner.PLACES
-    assert plan["cover"]["layout"] in {"none", *planner.COVERS} and plan["grade"] in planner.GRADES
+    cover = plan["cover"]
+    assert set(cover) == {*layers.ART, "own"} and cover["layout"] in {"none", *planner.COVERS}
+    if cover["layout"] != "none" and not cover["own"]:   # on a cut, or on a beat where the pictures are long
+        assert cover["from"] in cuts or min(abs(cover["from"] - b * a["beat"] * FPS) for b in range(4 * plan["bars"])) <= .51
+    assert set(plan["hook"]) == {"text", *layers.TEXT}
+    assert plan["hook"]["style"] in planner.STYLES and plan["hook"]["pos"] in ("top", "center", "bottom")
+    assert plan["grade"] in planner.GRADES and 0 <= plan["amount"] <= 1
     assert plan["flash"] is False                        # only for plans from before 1.1
 
 
-def check_speed(plan):
-    """Every two bars start with a cut and have as many pictures as their level says."""
-    places = beat_places(plan)
-    assert len(plan["sections"]) == plan["bars"] // 2
-    for i, section in enumerate(plan["sections"]):
-        assert set(section) == {"level", "auto", "own"} and 8 * i in places
-        low, high = PICTURES[section["level"]]
-        inside = [k for k, b in enumerate(places[:-1]) if 8 * i <= b < 8 * i + 8]
-        drop = plan["drop_frame"] and places[cut_frames(plan).index(plan["drop_frame"])]
-        if any("still" in plan["segments"][k] for k in inside):
-            low -= 1                                     # the picture before a freeze is made long enough to be seen
-        if drop != 8 * i + 4:                            # a drop in the middle of the two bars is a cut of its own
-            assert low <= len(inside) and sum(k == inside[0] or not same_picture(plan, k) for k in inside) <= high
+def starts_of(plan):
+    """The beat every part starts on, and the end."""
+    return np.cumsum([0] + [s["beats"] for s in plan["sections"]]).tolist()
+
+
+def drop_beat(plan):
+    """The beat of the video that the drop is on, or None."""
+    return None if plan["drop_frame"] is None else round(plan["drop_frame"] / FPS * plan["bpm"] / 60)
+
+
+def check_parts(plan, by_hand=False):
+    """The parts cover the video in whole beats, start with a cut, and have as many pictures as their level says."""
+    places, starts, drop = beat_places(plan), starts_of(plan), drop_beat(plan)
+    assert abs(starts[-1] - .5 - places[-1]) <= .61
+    for k, (s, a, z) in enumerate(zip(plan["sections"], starts, starts[1:])):
+        assert set(s) == {"beats", "level", "auto", "own", "name"} and type(s["beats"]) is int and s["beats"] >= 1
+        assert s["level"] in range(5) and (s["own"] or s["level"] == s["auto"])
+        assert s["name"] == ("" if drop is None else "Drop" if a == drop else "Build-up" if z <= drop else "")
+        if by_hand:
+            continue
+        # By itself: on the bar lines, a bar or more, and neighbours differ. The drop always starts one.
+        last = k == len(plan["sections"]) - 1
+        assert a % 4 == 0 and (z - a >= 4 or last and z - a >= 3) and a in places
+        assert last or z == drop or s["level"] != plan["sections"][k + 1]["level"]
+        assert drop is None or drop in starts
+        if not (plan["flow"] == "runup" and z <= (drop or 0)):       # that one gets quicker inside the part
+            low, high = (n * (min(z, places[-1]) - a) / 8 for n in PICTURES[s["level"]])
+            inside = [k for k, b in enumerate(places[:-1]) if a <= b < z]
+            seen = sum(k == inside[0] or not same_picture(plan, k) for k in inside)
+            low -= 1.5 + (last and s["beats"] < 8)       # the last picture may stay a little
+            assert low <= len(inside) and seen <= high + 1, (plan["flow"], s, [plan["segments"][k]["beats"] for k in inside])
 
 
 def check_transitions(plan):
@@ -154,34 +186,38 @@ def cut_frames(plan):
 
 def test_windows_are_on_bars_and_inside_the_song():
     a = song()
-    for bars in (8, 12, 16):
-        found = planner.windows(a, bars)
-        assert len(found) == a["bars"] - bars + 1
+    for seconds in (5, 15, 40):
+        found = planner.windows(a, seconds)
+        bars = seconds / (4 * a["beat"])
+        assert len(found) == math.floor((a["duration"] - a["first_downbeat"] - seconds) / (4 * a["beat"])) + 1
         assert [w["score"] for w in found] == sorted((w["score"] for w in found), reverse=True)
         for w in found:
-            assert set(w) == {"start", "start_bar", "bars", "kind", "drop_bar", "levels", "score"}
+            assert set(w) == {"start", "start_bar", "frames", "bars", "kind", "drop_bar", "before", "after", "score"}
             n = (w["start"] - a["first_downbeat"]) / (4 * a["beat"])
-            assert abs(n - round(n)) < 1e-9 and w["start"] + bars * 4 * a["beat"] <= a["duration"] + 1 / FPS
+            assert abs(n - round(n)) < 1e-9 and w["frames"] == seconds * FPS and w["start"] + seconds <= a["duration"]
             inside = [d for d in (32, 96) if round(n) <= d < round(n) + bars]
             assert (w["drop_bar"] is None) == (not inside) and (w["kind"] == "drop") == bool(inside)
             if inside:
                 assert round(n) + w["drop_bar"] in inside
-        assert found[0]["kind"] == "drop" and found[0]["drop_bar"] in (4, 8)       # a build first, then the drop
-    kinds = {w["kind"] for w in planner.windows(a, 8)}
+                assert sum(beats for beats, _ in w["before"]) == 4 * w["drop_bar"]
+        assert found[0]["kind"] == "drop" and found[0]["drop_bar"] == {5: 2, 15: 4, 40: 4}[seconds]   # a build first, then the drop
+    kinds = {w["kind"] for w in planner.windows(lively(), 11.04)}
     assert kinds == {"drop", "build", "loud", "quiet"}
 
 
 @pytest.mark.parametrize("bpm", [174., 172.5, 87., 40., 300.])
 def test_a_loop_of_exactly_eight_bars_is_enough(bpm):
+    """A song that is shorter than the video should be gives what it has."""
     a = song(bpm=bpm, seconds=32 * 60 / bpm, first=0., drops=())
-    assert len(planner.windows(a, 8)) == 1 and planner.windows(a, 12) == []
-    plan, = batch(a, count=1)
+    plan, = batch(a, count=1, seconds=60)
     check(plan, a, TWELVE)
+    assert plan["start_bar"] == 0 and plan["frames"] == int(a["duration"] * FPS + 1e-6) and plan["bars"] == 8
+    assert len(planner.windows(a, 60)) == 1 and planner.describe(plan, a)["most_seconds"] == math.floor(10 * a["duration"]) / 10
 
 
 def test_too_short_silent_or_without_clips_is_said_in_plain_words():
-    with pytest.raises(planner.PlanError, match="too short.*12 seconds"):
-        batch(song(seconds=9., drops=()))
+    with pytest.raises(planner.PlanError, match="too short.*5 seconds"):
+        batch(song(seconds=5., drops=()))
     with pytest.raises(planner.PlanError, match="silent"):
         batch({**song(), "energy": [0.] * song()["bars"]})
     with pytest.raises(planner.PlanError, match="Add some clips"):
@@ -202,33 +238,89 @@ def test_every_cut_is_within_half_a_frame_of_its_beat(bpm):
     assert halves > 200                                  # and many of them fall between two beats
 
 
-def test_cut_speed_follows_the_song():
-    a = lively()
-    seen = {}
-    for seed in range(4):
-        for p in anywhere(a, seed=seed):
-            for i, s in enumerate(p["sections"]):
-                kinds = a["kinds"][p["start_bar"] + 2 * i:][:2]
-                lifted = i == 0 or p["flow"] == "runup"  # the first picture never stands for two bars
-                if kinds[0] == kinds[1] and not lifted:
-                    seen.setdefault(kinds[0], set()).add(s["level"])
-                assert s["auto"] == s["level"] and not s["own"]
-    assert seen["pad"] == {0} and seen["intro"] == {0}
-    assert seen["half"] == {2} and seen["drop"] == {3} and seen["wild"] == {4}
-    assert seen["build"] <= {1, 2}
+def test_the_parts_are_the_parts_of_the_song():
+    """"Your speeds aren't matching up to the song sections." """
+    a, seen, later = lively(), {}, 0
+    kinds = ["pad" if kind == "intro" else kind for kind in a["kinds"]]      # the same to the ear
+    changes = {b for b in range(1, len(kinds)) if kinds[b] != kinds[b - 1]}
+    # A build creeps in: its first bar may still go with what was before it.
+    creeping = {b for b in changes if kinds[b] == "build"}
+    changes |= {b + 1 for b in creeping}
+    for seed in range(3):
+        for seconds in (15, 30, 60):
+            for p in anywhere(a, seed=seed, seconds=seconds):
+                for s, at in zip(p["sections"], starts_of(p)):
+                    first = p["start_bar"] + at // 4
+                    last = p["start_bar"] + int(beat_places(p)[-1] / 4)            # not the piece of a bar at the end
+                    bars = range(first, max(first + 1, min(first + s["beats"] // 4, last)))
+                    here = {kinds[b] for b in bars if b not in creeping} or {"build"}
+                    assert s["auto"] == s["level"] and not s["own"]
+                    # The first picture never stands for two bars, so a calm part and a build are one there.
+                    assert len(here) == 1 or at == 0 and here == {"pad", "build"}, (here, at)
+                    assert at in (0, drop_beat(p)) or first in changes
+                    if at:
+                        later += 1
+                        seen.setdefault(here.pop(), set()).add(s["level"])
+    assert seen == {"pad": {0}, "build": {1}, "half": {2}, "drop": {3}, "wild": {4}} and later > 300
+
+
+def test_a_stop_and_a_fill_before_the_drop_are_parts():
+    parts = [("intro", 12), ("half", 7), ("pad", 1), ("drop", 16), ("pad", 8), ("half", 7), ("wild", 1), ("drop", 9),
+             ("pad", 2), ("drop", 13)]
+    a = lively(parts=parts)
+    a["drops"] = [a["first_downbeat"] + b * 4 * a["beat"] for b in (20, 52)]
+    found = [(z - y, level) for y, z, _, level in planner._song_parts(a)]
+    assert found == [(12, 0), (7, 2), (1, 0), (16, 3), (8, 0), (7, 2), (1, 3), (9, 3), (2, 0), (13, 3)]
+    seen = set()
+    for p in batch(a, seconds=20):
+        check(p, a, TWELVE)
+        seen.add(tuple(s["level"] for s in p["sections"]))
+    # The stop holds its breath, the fill goes for it, and the hole in the middle of the drop is there too.
+    assert {s[:3] for s in seen} == {(2, 0, 3), (2, 3, 3)} and any(0 in s[3:] for s in seen)
+
+
+def test_the_parts_survive_a_real_recording():
+    """No two bars of a real song are equal. That must not make parts out of nothing, or move their edges."""
+    a, dice = lively(), np.random.default_rng(5)
+    clean, starts = planner._song_parts(a), {32, 88}
+    bar = ((np.arange(len(a["pulse"])) + .5) / 20 - a["first_downbeat"]) / (4 * a["beat"])
+    for _ in range(20):
+        per_bar, per_beat = dice.normal(1, .06, a["bars"] + 9), dice.normal(1, .1, 4 * a["bars"] + 36)
+        noisy = {**a, "pulse": np.clip(np.array(a["pulse"]) * per_bar[bar.astype(int)] * per_beat[(4 * bar).astype(int)], 0, 1).tolist()}
+        found = planner._song_parts(noisy)
+        assert len(found) <= len(clean) + 3 and starts <= {y for y, *_ in found}
+        same = sum(level == m for y, z, _, level in found for v, w, _, m in clean for b in range(max(y, v), min(z, w)))
+        assert same >= .9 * a["bars"], (same, found)
+
+
+def test_calm_and_busy_parts_of_a_video_differ_clearly():
+    """In every single video the drop has a lot more pictures than what comes before it."""
+    usual = many(lively()) + many(song()) + many(lively(), seconds=30)
+    for p in usual + many(lively(), pace="calm") + many(lively(), pace="hard"):
+        drop, places = drop_beat(p), beat_places(p)
+        build = drop / 2 if p["flow"] == "runup" else drop               # that one gets quicker and quicker up to the drop
+        new = [b for k, b in enumerate(places[:-1]) if not k or not same_picture(p, k)]
+        slow, fast = sum(b < build for b in new) / build, sum(b >= drop for b in new) / (places[-1] - drop)
+        assert fast > (1.3 if p["pace"] == "auto" else 1.1) * slow, (p["flow"], slow, fast)
+        assert max(s["level"] for s in p["sections"] if s["name"] == "Build-up") <= next(
+            s["level"] for s in p["sections"] if s["name"] == "Drop")
+
+
+def levels(plan):
+    """The level of every beat."""
+    return [s["level"] for s in plan["sections"] for _ in range(s["beats"])]
 
 
 def test_the_pace_moves_everything_one_step():
     a = lively()
-    auto, calm, hard = (batch(a, pace=pace) for pace in ("auto", "calm", "hard"))
+    auto, calm, hard = (batch(a, pace=pace, seconds=30) for pace in ("auto", "calm", "hard"))
     for p, c, h in zip(auto, calm, hard):
         assert p["start"] == c["start"] == h["start"] and p["flow"] == c["flow"] == h["flow"]
-        for s, t, u in zip(p["sections"], c["sections"], h["sections"]):
-            assert t["level"] == max(0, s["level"] - 1) and u["level"] == min(4, s["level"] + 1)
+        for s, t, u in zip(levels(p), levels(c), levels(h), strict=True):
+            assert t == max(0, s - 1) and u == min(4, s + 1)
     pictures = [sum(len(p["segments"]) for p in plans) for plans in (calm, auto, hard)]
     assert 1.3 * pictures[0] < pictures[1] and 1.2 * pictures[1] < pictures[2]
-    assert batch(a, energy_style="hard") == hard         # what 1.0 called it
-    assert batch(a, pace="nonsense") == auto
+    assert batch(a, pace="nonsense", seconds=30) == auto
 
 
 def test_a_song_from_before_1_1_goes_by_its_loudness():
@@ -236,16 +328,17 @@ def test_a_song_from_before_1_1_goes_by_its_loudness():
     a["energy"] = [{"pad": .2, "intro": .2, "build": .3}.get(kind, 1.) for kind in a["kinds"]]
     for p in batch(a):
         check(p, a, TWELVE)
-        for i, s in enumerate(p["sections"][1:], 1):
-            kinds = set(a["kinds"][p["start_bar"] + 2 * i:][:2])
-            assert p["flow"] == "runup" or not kinds <= {"pad", "intro", "build"} or s["level"] <= 1
-            assert not kinds <= {"drop", "wild"} or s["level"] >= 3
+        assert [s["level"] for s in p["sections"]] == [1, 3]
 
 
 # ---------------------------------------------------------------- the shapes
 
-def in_section(plan, i):
-    return [s for b, s in zip(beat_places(plan), plan["segments"]) if 8 * i <= b < 8 * i + 8]
+def two_bars(plan):
+    """The pictures of every two bars, counted from the drop."""
+    out, zero = {}, drop_beat(plan) or 0
+    for b, s in zip(beat_places(plan), plan["segments"]):
+        out.setdefault((b - zero) // 8, []).append(s)
+    return list(out.values())
 
 
 def before_the_drop(plan):
@@ -264,12 +357,12 @@ def rows(plan, *pattern):
 
 def runs_faster(plan):
     b = [s["beats"] for s in before_the_drop(plan)]
-    return b[0] >= 2 and b[-1] == .5 and np.mean(b[:len(b) // 2]) > 1.5 * np.mean(b[len(b) // 2:])
+    return b[0] >= 2 and b[-1] == .5 and b == sorted(b, reverse=True) and np.mean(b[:len(b) // 2]) > 2 * np.mean(b[len(b) // 2:])
 
 
 def one_clip_at_a_time(plan):
-    """Two bars, one clip. A drop in the middle, or a last picture that leads back to the start, makes it two."""
-    return all(len({s["clip_id"] for s in in_section(plan, i)}) <= 2 for i in range(len(plan["sections"])))
+    """Two bars, one clip. A last picture that leads back to the start makes it two."""
+    return all(len({s["clip_id"] for s in pictures}) <= 2 for pictures in two_bars(plan))
 
 
 def in_turns(plan):
@@ -306,14 +399,15 @@ LOOKS_LIKE = {
 def test_every_shape_looks_like_its_name():
     a, seen = lively(), {}
     for seed in range(8):
-        for p in anywhere(a, [30] * 40, seed=seed):
-            seen.setdefault(p["flow"], []).append(p)
+        for p in anywhere(a, [30] * 40, seed=seed) + batch(a, [30] * 40, seed=seed):
+            if beat_places(p)[-1] - (drop_beat(p) or 0) >= 8:            # by hand the drop can be on the last few beats
+                seen.setdefault(p["flow"], []).append(p)
     assert set(seen) == set(planner.FLOWS) == set(LOOKS_LIKE)
     for flow, plans in seen.items():
         assert len(plans) >= 5 and all(LOOKS_LIKE[flow](p) for p in plans), flow
     # And no other shape looks the same: that is what made every video feel like the last one.
-    others = [p for flow, plans in seen.items() if flow not in ("freeze", "straight") for p in plans]
-    assert not any(LOOKS_LIKE["freeze"](p) for p in others if p["drop_frame"])
+    others = [p for seed in range(8) for p in batch(a, [30] * 40, seed=seed)]
+    assert not any(LOOKS_LIKE["freeze"](p) for p in others if p["flow"] != "freeze")
     assert not any(LOOKS_LIKE["answer"](p) for p in others if p["flow"] != "answer")
     # Twelve clips for a month run dry now and then. The shapes that live from staying in a clip survive that.
     plans = [p for seed in range(8) for p in anywhere(a, [10] * 12, seed=seed) if p["flow"] in ("jump", "answer")]
@@ -330,7 +424,7 @@ def test_the_quick_pictures_are_where_the_track_is_busier():
         for p in anywhere(b) + anywhere(b, seed=2):
             check(p, b, TWELVE)
             for at, s in zip(beat_places(p), p["segments"]):
-                if p["sections"][int(at // 8)]["level"] >= 3 and 0 < at < 4 * p["bars"] - 8:
+                if levels(p)[int(at)] >= 3 and 0 < at < 4 * p["bars"] - 8:
                     mean.setdefault((at + 4 * p["start_bar"]) // 4 % 2 == odd, []).append(s["beats"])
     assert np.mean(mean[True]) < .95 * np.mean(mean[False])
 
@@ -338,9 +432,8 @@ def test_the_quick_pictures_are_where_the_track_is_busier():
 def test_the_pattern_changes_within_a_video():
     """Not the same few lengths over and over: the speeds go up and down, and so does the way they are cut."""
     a = lively()
-    for p in batch(a, seed=5):
-        bars = {tuple(s["beats"] for s in in_section(p, i)) for i in range(len(p["sections"]))}
-        assert len(bars) >= 2 + (p["bars"] == 16)
+    for p in batch(a, seed=5) + batch(a, seed=5, seconds=30):
+        assert len({tuple(s["beats"] for s in pictures) for pictures in two_bars(p)}) >= (5 if p["seconds"] > 15 else 3)
     ends = {tuple(lengths_of(p)[-3:]) for p in batch(a, seed=5)}
     assert len(ends) >= 6
 
@@ -357,7 +450,7 @@ def test_transitions_fit_the_moment():
     for seed in range(4):
         for p in batch(a, seed=seed):
             for k, (at, b, s) in enumerate(zip(cut_frames(p), beat_places(p), p["segments"])):
-                level, kind = p["sections"][int(b // 8)]["level"], s["into"]["type"]
+                level, kind = levels(p)[int(b)], s["into"]["type"]
                 seen.setdefault(kind, []).append(level)
                 assert kind != "fade" or level <= 1 and s["into"]["frames"] >= 8
                 assert kind not in ("flash", "glitch", "shake") or level >= 2 or at == p["drop_frame"]
@@ -388,11 +481,11 @@ def test_videos_made_one_at_a_time_differ_from_each_other():
         p, = batch(a, count=1, seed=seed, before=[planner.facts(q) for q in made])
         check(p, a, TWELVE)
         made.insert(0, p)
-    # Two drops, and 2, 4, 6 or 8 bars before them: every way to build up gets its turn.
-    assert len({p["flow"] for p in made}) >= 9 and len({p["start_bar"] for p in made}) == 8
+    # Two drops, and 2, 3 or 4 bars before them: every way to build up gets its turn.
+    assert len({p["flow"] for p in made}) >= 9 and len({p["start_bar"] for p in made}) == 6
     assert all(p["drop_frame"] for p in made)            # somebody who makes one now and then never gets one without a build
     for p, q in zip(made, made[1:]):
-        assert p["flow"] != q["flow"] and p["bars"] != q["bars"] and p["start"] != q["start"]
+        assert p["flow"] != q["flow"] and p["start"] != q["start"]
         assert p["hook"]["style"] != q["hook"]["style"] and p["cover"]["layout"] != q["cover"]["layout"] and p["grade"] != q["grade"]
     assert len({(p["hook"]["style"], p["cover"]["layout"], p["grade"]) for p in made}) == 12
     # Neighbours do not lean on the same transition, only a fade may come back: calm parts have nothing else.
@@ -418,7 +511,7 @@ def test_a_month_of_videos(lengths):
     assert len(plans) == 28
     for p in plans:
         check(p, a, lengths)
-    assert {p["bars"] for p in plans} == {8, 12, 16}
+    assert {(p["seconds"], p["frames"], p["bars"]) for p in plans} == {(15, 450, 11)}    # 15 seconds, exactly
     assert plans[0]["kind"] == "drop" and sum(p["kind"] == "drop" for p in plans) >= 10
     assert len({p["flow"] for p in plans}) >= 8
     assert plans == batch(a, lengths) == batch(a, lengths, seed=1)
@@ -436,26 +529,56 @@ def test_any_number_of_days(count):
 
 def test_neighbours_never_look_alike():
     for seed in range(5):
-        plans = anywhere(song(), seed=seed)
+        plans = batch(song(), seed=seed)
         for p, q in zip(plans, plans[1:]):
-            assert p["bars"] != q["bars"] and p["start"] != q["start"]
+            assert p["flow"] != q["flow"] and p["start"] != q["start"]
             assert p["hook"]["style"] != q["hook"]["style"]
-            assert p["cover"]["layout"] != q["cover"]["layout"]
-            assert p["grade"] != q["grade"]
+            assert p["cover"]["layout"] != q["cover"]["layout"] and p["grade"] != q["grade"]
             assert p["segments"][0]["clip_id"] != q["segments"][0]["clip_id"]
-        looks = {(p["hook"]["style"], p["cover"]["layout"], p["grade"]) for p in plans}
-        assert len(looks) == 28
-        assert len({(p["start"], p["bars"]) for p in plans}) >= 26
+        for three in zip(plans, plans[1:], plans[2:]):   # most people make three at a time
+            assert len({p["flow"] for p in three}) == len({p["hook"]["style"] for p in three}) == 3
+            assert len({p["cover"]["layout"] for p in three}) == 3
+        assert len({(p["hook"]["style"], p["cover"]["layout"], p["grade"]) for p in plans}) == 28
+        # Six places to start from make a month. Hardly ever is one of them cut in the same shape again.
+        assert len({p["start"] for p in plans}) == 6 and len({(p["start"], p["flow"]) for p in plans}) >= 26
 
 
 def test_a_build_first_then_the_drop():
-    """Somebody made three videos, and the first one played the drop right away."""
-    for a in (song(), lively()):
-        for count in (1, 3, 7):
-            for seed in range(6):
-                plans = batch(a, seed=seed, count=count)
-                assert all(p["drop_frame"] and p["drop_frame"] / FPS >= 2 * 4 * a["beat"] - .1 for p in plans)
+    """Somebody made three videos, and the first one played the drop right away. Now every single one builds up first."""
+    waits = Counter()
+    for a in (song(), lively(), song(bpm=140.), lively(bpm=172.5)):
+        for seconds in (10, 15, 24, 45, 60):
+            for seed in range(3):
+                for p in batch(a, seed=seed, count=7, seconds=seconds):
+                    first, wait = p["sections"][0], p["drop_frame"] / FPS / a["beat"] / 4
+                    assert first["name"] == "Build-up" and wait >= .99 and p["drop_frame"] / p["frames"] <= 2 / 3
+                    waits[seconds, round(wait)] += 1
         assert all(p["drop_frame"] for p in batch(a, [30] * 40, count=30))      # and in a month of them too
+    short = [waits[15, n] for n in (2, 3, 4)]
+    assert sum(short) == 84 and short[2] == max(short) and min(short) > 0       # 2 to 4 bars, 4 most often
+    assert max(n for s, n in waits if s == 60) == 8
+
+
+@pytest.mark.parametrize("bars, drop, seconds", [(32, 24, 30), (28, 24, 15), (28, 24, 30), (56, 40, 60), (96, 88, 60)])
+def test_a_drop_near_the_end_of_the_song(bars, drop, seconds):
+    """There is no room for the usual build and the rest of the video after it. Then the wait is longer: a video that is over
+    just before the drop is the worst of all."""
+    a = song(seconds=.417 + bars * 240 / 174 + .1, drops=(drop,))
+    last = planner.windows(a, seconds)[0]["bars"]
+    for p in batch(a, count=7, seconds=seconds):
+        check(p, a, TWELVE)
+        assert p["drop_frame"] and last - drop_beat(p) / 4 >= 3
+
+
+def test_no_video_starts_in_a_hole():
+    """Two bars of silence before the drop: somebody who sees the video first hears nothing for three seconds."""
+    a = lively(parts=[("intro", 16), ("build", 8), ("pad", 2), ("drop", 32), ("pad", 8), ("build", 8), ("drop", 16)])
+    a["drops"] = [a["first_downbeat"] + b * 4 * a["beat"] for b in (26, 74)]
+    at = [(k / 10 - a["first_downbeat"]) / (4 * a["beat"]) for k in range(int(a["duration"] * 10))]
+    a["level"] = [.004 if 24.2 < b < 26 else .5 for b in at]             # the last snare rings on for a moment
+    for seconds in (8, 15):
+        plans = batch(a, count=9, seconds=seconds)
+        assert {p["start_bar"] for p in plans} & {21, 22, 23, 72} and all(p["drop_frame"] and p["start_bar"] != 24 for p in plans)
 
 
 def test_a_stutter_never_gets_a_whip():
@@ -468,7 +591,7 @@ def test_no_video_opens_white():
     """Instagram takes the first frame as the cover of the Reel, and that cannot be changed later."""
     a = song()
     plans = [p for seed in range(5) for p in batch(a, seed=seed, transitions=["flash"])]
-    straight_in = [planner.replan(p, SONG, a, clips(TWELVE), {"start_bar": 32}, 1) for p in plans[:12]]  # by hand
+    straight_in = [change(p, a, start_bar=32) for p in plans[:12]]      # by hand
     assert all(p["drop_frame"] == 0 for p in straight_in)
     assert all(p["segments"][0]["into"]["type"] == "cut" for p in plans + straight_in)
     later = [p["segments"][cut_frames(p).index(p["drop_frame"])] for p in plans if p["drop_frame"]]
@@ -492,20 +615,42 @@ def many(a, **options):
 
 def test_the_artwork_never_hides_the_drop():
     """At least half of what comes after the drop is pictures, also when somebody changes the video afterwards."""
-    a, big = lively(), 0
-    for p in many(a):
-        for q in (p, change(p, a, cover="poster"), change(p, a, bars=8 if p["bars"] > 8 else 16)):
-            if q["drop_frame"] is not None and q["cover"]["layout"] not in ("none", "corner"):
-                big, beat = big + 1, a["beat"] * FPS
-                assert q["cover"]["from_frame"] - q["drop_frame"] >= (q["frames"] - q["drop_frame"]) / 2 - 2.5 * beat
-                assert q["cover"]["from_frame"] >= q["drop_frame"] + 4 * beat - 1
-    assert big > 150
+    a, seen = lively(), Counter()
+    for p in many(a) + many(a, seconds=30):
+        for q in (p, change(p, a, seconds=10 if p["seconds"] > 10 else 20), change(p, a, start_bar=p["start_bar"] - 1)):
+            if q["drop_frame"] is not None:
+                beat, start = a["beat"] * FPS, q["cover"]["from"]
+                seen[q["cover"]["layout"]] += 1
+                assert start - q["drop_frame"] >= (q["frames"] - q["drop_frame"]) / 2 - 2 * beat
+                assert .55 * q["frames"] <= start <= q["frames"] - 2 * beat and q["cover"]["to"] is None
+    assert set(seen) == set(planner.COVERS) and min(seen.values()) > 50
 
 
-def test_nobody_waits_long_for_a_drop():
+def test_artwork_only_where_it_was_asked_for():
     a = lively()
-    waits = [p["drop_frame"] / FPS / a["beat"] / 4 for p in many(a) if p["drop_frame"]]
-    assert len(waits) > 40 and {round(w) for w in waits} == {2, 4, 6, 8}
+    assert all(p["cover"]["layout"] != "none" and not p["cover"]["mixed"] for p in batch(a))        # near the end is how it starts out
+    for over in (True, False):
+        for mixed in (True, False):
+            for p in batch(a, seed=4, art={"over": over, "mixed": mixed}) + batch(a, count=3, seconds=6, art={"over": over, "mixed": mixed}):
+                check(p, a, TWELVE)
+                assert (p["cover"]["layout"] != "none") == over and p["cover"]["mixed"] == mixed
+                assert any(s["clip_id"] == "artwork" for s in p["segments"]) == mixed
+
+
+def test_the_artwork_between_the_clips():
+    """A picture here and there, for a beat or two where the drop plays, and never two in a row."""
+    a = lively()
+    for p in batch(a, art={"mixed": True}) + batch(a, seconds=40, art={"over": False, "mixed": True}):
+        art = [k for k, s in enumerate(p["segments"]) if s["clip_id"] == "artwork"]
+        assert 0 not in art
+        new = [k for k in range(len(p["segments"])) if not k or not same_picture(p, k)]
+        long = [k for k in new if p["segments"][k]["beats"] >= 1]        # never for the blink of an eye
+        assert art and set(art) <= set(long)
+        for j, k in zip(art, art[1:]):
+            assert sum(j < i < k for i in new) >= 2 and sum(j < i < k for i in long) <= 9
+        assert p["drop_frame"] not in [cut_frames(p)[k] for k in art]    # that is the moment for the best clip
+        over = p["cover"]["from"] if p["cover"]["layout"] != "none" else p["frames"]
+        assert all(cut_frames(p)[k] < over for k in art)                 # it is on the screen from there on anyway
 
 
 def test_the_first_hit_is_the_drop():
@@ -564,8 +709,12 @@ def test_quick_ones_are_one_answer():
 
 def test_words_leave_the_faces_alone():
     """Faces are in the middle, so nobody gets words there who did not ask for it. Not the very big ones either."""
-    hooks = [p["hook"] for p in many(song())]
+    plans = many(song())
+    hooks = [p["hook"] for p in plans]
     assert {h["pos"] for h in hooks} == {"top"} and {h["style"] for h in hooks} == set(planner.STYLES)
+    assert all({k: h[k] for k in layers.TEXT} == {**layers.TEXT, "style": h["style"], "to": h["to"]} for h in hooks)       # nothing moved
+    assert all(p["hook"]["to"] is None or p["cover"]["layout"] in planner.BIG and p["hook"]["style"] == "big_center"
+               and p["hook"]["to"] == p["cover"]["from"] for p in plans)                                    # two very big lines reach the artwork
 
 
 def test_flashes_stay_special():
@@ -623,7 +772,7 @@ def test_order_of_the_clips_does_not_matter():
 
 def test_one_video_at_a_time_still_varies():
     a = song()
-    assert len({(p["start"], p["bars"]) for s in range(12) for p in batch(a, count=1, seed=s)}) >= 4
+    assert len({(p["start"], p["flow"]) for s in range(12) for p in batch(a, count=1, seed=s)}) >= 6
     assert all(batch(a, count=1, seed=s)[0]["kind"] == "drop" for s in range(12))
 
 
@@ -638,7 +787,7 @@ def test_odd_songs(kw):
 def test_no_cover_art_and_own_hooks():
     plans = planner.plan_batch({"path": "/s.wav"}, song(), clips(TWELVE), 4, 1, {"hooks": ["one", "two", "three", "four"]})
     assert [p["hook"]["text"] for p in plans] == ["one", "two", "three", "four"]
-    assert all(p["cover_path"] is None and p["cover"] == {"layout": "none", "from_frame": 0} for p in plans)
+    assert all(p["cover_path"] is None and p["cover"]["layout"] == "none" and not p["cover"]["mixed"] for p in plans)
     assert all(p["cover"]["layout"] != "none" for p in batch(song(), count=8))      # with art, every video shows it
 
 
@@ -678,44 +827,115 @@ def moments(plan):
 def one_of_each():
     """A plan of every shape."""
     a = lively()
-    return a, list({p["flow"]: p for seed in range(3) for p in anywhere(a, seed=seed)}.values())
+    return a, list({p["flow"]: p for seed in range(3) for p in anywhere(a, seed=seed) + batch(a, seed=seed)}.values())
 
 
-def test_changing_one_section_leaves_the_rest_alone():
+def outside(plan, *stretches):
+    """All pictures that do not start in one of these stretches of beats. One right after it may come in a little quicker,
+    when there is less room for its fade."""
+    ends = [z for _, z in stretches]
+    return [(at, {**s, "into": s["into"]["type"]} if b in ends else s)
+            for at, b, s in zip(cut_frames(plan), beat_places(plan), plan["segments"]) if not any(a <= b < z for a, z in stretches)]
+
+
+def test_changing_one_part_leaves_the_rest_alone():
     a, plans = one_of_each()
     assert len(plans) == len(planner.FLOWS)
     for p in plans:
-        for i, old in enumerate(p["sections"]):
+        for i, (old, x, z) in enumerate(zip(p["sections"], starts_of(p), starts_of(p)[1:])):
             for level in (0, 1, 2, 3, 4):
                 q = change(p, a, section=i, level=level)
-                check(q, a, TWELVE)
-                assert q["sections"][i] == {"level": level, "auto": old["auto"], "own": True}
+                check(q, a, TWELVE, by_hand=True)
+                assert q["sections"][i] == {**old, "level": level, "own": True}
                 assert [s for k, s in enumerate(q["sections"]) if k != i] == [s for k, s in enumerate(p["sections"]) if k != i]
                 assert without(q, "sections", "segments", "cover") == without(p, "sections", "segments", "cover")
-
-                def outside(plan):
-                    # The picture right after it may come in a little quicker, when there is less room for its fade.
-                    return [(at, s if b != 8 * i + 8 else {**s, "into": s["into"]["type"]})
-                            for at, b, s in zip(cut_frames(plan), beat_places(plan), plan["segments"]) if not 8 * i <= b < 8 * i + 8]
-                assert outside(q) == outside(p)
+                assert outside(q, (x, z)) == outside(p, (x, z))
                 if level == old["level"]:
                     assert q["segments"] == p["segments"]
                 back = change(q, a, section=i, level=None)                       # "back to the track"
                 assert back["sections"] == p["sections"]
 
 
+def parts_of(plan):
+    return [{"beats": s["beats"], "level": s["level"]} for s in plan["sections"]]
+
+
+def test_stretching_only_touches_what_changed():
+    """The edge between two parts was dragged: every picture that is not on the way stays to the frame."""
+    a, seen = lively(), 0
+    for seed in range(3):
+        for p in batch(a, seed=seed, count=13):
+            x, wish = starts_of(p)[1], parts_of(p)
+            for by in (-5, -4, -1, 1, 2, 7):             # any beat will do, not only a bar line
+                if wish[0]["beats"] + by < 1:
+                    continue
+                now = [{**wish[0], "beats": wish[0]["beats"] + by}, {**wish[1], "beats": wish[1]["beats"] - by}, *wish[2:]]
+                q = change(p, a, sections=now)
+                check(q, a, TWELVE, by_hand=True)
+                assert parts_of(q) == now and q["sections"][2:] == p["sections"][2:]
+                changed = (min(x, x + by), max(x, x + by))
+                kept = [(at, s["clip_id"], s["src_start"]) for at, s in outside(p, changed)]
+                assert {k[:2] for k in kept} <= {(at, s["clip_id"]) for at, s in outside(q, changed)}
+                # A picture that went on over the new edge is shorter now. No other one changed its length.
+                before = {at: s["frames"] for at, s in outside(p, changed)}
+                other = [at for at, s in outside(q, changed) if before.get(at) != s["frames"]]
+                assert len(other) <= 1 and q["frames"] == p["frames"] and q["drop_frame"] == p["drop_frame"]
+                assert without(q, "sections", "segments", "cover") == without(p, "sections", "segments", "cover")
+                assert parts_of(change(q, a, sections=wish)) == wish
+                seen += 1
+    assert seen > 200
+
+
+def test_parts_split_and_joined():
+    a = lively()
+    p = batch(a, count=1, seconds=30)[0]
+    first, second, *rest = parts_of(p)
+    split = change(p, a, sections=[first, {"beats": 6, "level": second["level"]}, {"beats": second["beats"] - 6, "level": 1}, *rest])
+    check(split, a, TWELVE, by_hand=True)
+    start, end = first["beats"] + 6, first["beats"] + second["beats"]
+    assert outside(split, (start, end)) == outside(p, (start, end))      # six beats with the level they had: nothing new there
+    assert [s["own"] for s in split["sections"]][:3] == [False, True, True] and split["sections"][2]["auto"] == second["level"]
+    assert [s["name"] for s in split["sections"]][:3] == ["Build-up", "Drop", ""]
+    joined = change(split, a, sections=[{"beats": end, "level": 2}, *rest])
+    check(joined, a, TWELVE, by_hand=True)
+    assert joined["sections"][0]["name"] == "" and joined["drop_frame"] == p["drop_frame"]
+    assert not any(over_the_drop({**joined, "segments": q["segments"]}) for q in (joined, split))
+    # Back to the way the track wants it: one part, or all of them.
+    alone = change(joined, a, sections=[{"beats": end, "level": None}, *rest])
+    assert alone["sections"][0]["own"] is False and alone["sections"][0]["level"] == alone["sections"][0]["auto"]
+    assert change(joined, a, sections="auto")["sections"] == p["sections"]
+
+
+def test_the_parts_somebody_sends_may_be_untidy():
+    a = lively()
+    p = batch(a, count=1)[0]
+    total = sum(s["beats"] for s in p["sections"])
+    for wish, beats in [([{"beats": 5, "level": 2}], [total]), ([{"beats": 10, "level": 1}, {"beats": 3, "level": 4}], [10, total - 10]),
+                        ([{"beats": 10, "level": 1}, {"beats": 999, "level": 4}, {"beats": 4, "level": 0}], [10, total - 10]),
+                        ([{"beats": 1, "level": 4}] * 60, [1] * total)]:
+        q = change(p, a, sections=wish)
+        check(q, a, TWELVE, by_hand=True)
+        assert [s["beats"] for s in q["sections"]] == beats
+    for wish in ([], "x", None, [3], {}, [{"level": 2}], [{"beats": 0, "level": 1}], [{"beats": -4, "level": 1}],
+                 [{"beats": 4.5, "level": 1}, {"beats": 8, "level": 1}], [{"beats": 4, "level": 5}], [{"beats": 4, "level": "2"}],
+                 [{"beats": True, "level": 2}], [{"beats": float("nan"), "level": 2}]):
+        with pytest.raises(planner.PlanError):
+            change(p, a, sections=wish)
+
+
 def test_the_pace_only_recuts_what_changes_speed():
     a, plans = one_of_each()
     for p in plans:
-        mine = change(p, a, section=1, level=2)          # set by hand: the pace leaves it alone
+        mine = change(p, a, section=0, level=2)          # set by hand: the pace leaves it alone
+        x, z = 0, starts_of(p)[1]
         for pace in ("calm", "hard"):
             q = change(mine, a, pace=pace)
-            check(q, a, TWELVE)
-            assert q["pace"] == pace and q["sections"][1] == {**q["sections"][1], "level": 2, "own": True}
-            assert [without(s, "into") for s in in_section(q, 1)] == [without(s, "into") for s in in_section(mine, 1)]
+            check(q, a, TWELVE, by_hand=True)
+            assert q["pace"] == pace and q["sections"][0] == {**q["sections"][0], "beats": z, "level": 2, "own": True}
+            part = [[without(s, "into") for b, s in zip(beat_places(r), r["segments"]) if x <= b < z] for r in (q, mine)]
+            assert part[0] == part[1]
             step = planner.PACES[pace]
-            for s, t in list(zip(mine["sections"], q["sections"]))[2:]:
-                assert t["level"] == t["auto"] == min(max(s["auto"] + step, 0), 4)
+            assert levels(q)[z:] == [min(max(n + step, 0), 4) for n in levels(p)[z:]]
             assert change(q, a, pace="auto")["sections"] == mine["sections"]
 
 
@@ -723,36 +943,127 @@ def test_another_part_length_or_shape_keeps_the_pictures():
     a, plans = one_of_each()
     kept = []
     for p in plans:
-        for kw in ({"start_bar": p["start_bar"] + 2}, {"start_bar": max(0, p["start_bar"] - 3)}, {"bars": 8}, {"bars": 12},
-                   {"bars": 16}, {"flow": "other"}):
+        for kw in ({"start_bar": p["start_bar"] + 2}, {"start_bar": max(0, p["start_bar"] - 3)}, {"seconds": 9}, {"seconds": 22.4},
+                   {"flow": "other"}):
             q = change(p, a, **kw)
             check(q, a, TWELVE)
-            last = a["bars"] - q["bars"]
-            assert q["start_bar"] == min(kw.get("start_bar", p["start_bar"]), last) and q["bars"] == kw.get("bars", p["bars"])
-            assert q["hook"] == p["hook"] and q["grade"] == p["grade"] and q["cover"]["layout"] == p["cover"]["layout"]
-            assert (q["flow"] != p["flow"]) >= ("flow" in kw)
+            assert q["seconds"] == kw.get("seconds", p["seconds"]) and q["hook"] == p["hook"] and q["grade"] == p["grade"]
+            if "start_bar" in kw:                        # dragged too far: as far as it goes
+                assert q["start_bar"] == min(kw["start_bar"], planner.describe(p, a)["last_start_bar"])
+            assert q["cover"]["layout"] == p["cover"]["layout"] and (q["flow"] != p["flow"]) >= ("flow" in kw)
             n = min(len(moments(p)), len(moments(q)))
             kept.append(len(moments(p) & moments(q)) / n)
-            if q["start"] == p["start"] and q["bars"] == p["bars"] and "flow" not in kw:
+            if q["start"] == p["start"] and q["seconds"] == p["seconds"] and "flow" not in kw:
                 assert q == p
     assert np.mean(kept) > .7
     p = plans[0]
-    assert change(p, a, start_bar=9999)["start_bar"] == a["bars"] - p["bars"]    # dragged too far: as far as it goes
-    assert change(p, a, start_bar=-5)["start_bar"] == 0
+    end = change(p, a, start_bar=9999)
+    check(end, a, TWELVE)
+    bar = 4 * a["beat"]
+    assert end["start"] + 15 <= a["duration"] < end["start"] + 15 + bar and change(p, a, start_bar=-5)["start_bar"] == 0
+
+
+def test_another_length_only_changes_the_end():
+    a, longer = lively(), 0
+    for p in batch(a, count=26):
+        for seconds in (15.5, 21, 33.3, 60):
+            q = change(p, a, seconds=seconds)
+            check(q, a, TWELVE)
+            if p["start"] + seconds > a["duration"]:     # the song is over before that: then it starts earlier
+                assert q["frames"] == round(seconds * FPS) and q["start_bar"] == planner.describe(q, a)["last_start_bar"]
+                continue
+            assert q["start"] == p["start"] and q["frames"] == round(seconds * FPS) and q["drop_frame"] == p["drop_frame"]
+            # All pictures up to the last few are the same to the frame. The end was made for an end, so that is new.
+            same = sum(s == t for s, t in itertools.takewhile(lambda x: x[0] == x[1], zip(p["segments"], q["segments"])))
+            assert cut_frames(p)[same] > p["frames"] - 8.6 * a["beat"] * FPS, (p["flow"], same)
+            longer += 1
+        for seconds in (8.2, 12):
+            q = change(p, a, seconds=seconds)
+            check(q, a, TWELVE)
+            if q["start"] == p["start"]:
+                same = [s == t for s, t in zip(p["segments"], q["segments"])]
+                assert all(same[:-1]) and abs(p["segments"][len(same) - 1]["src_start"] - q["segments"][-1]["src_start"]) < .5
+            else:                                        # or the drop would come when the video is nearly over
+                assert p["drop_frame"] / FPS > 2 / 3 * seconds
+            assert q["drop_frame"] and q["drop_frame"] / FPS <= 2 / 3 * seconds
+    assert longer > 80
+
+
+@pytest.mark.parametrize("bpm", [128, 174, 200, 300])
+def test_a_shorter_video_ends_with_a_picture_that_can_be_seen(bpm):
+    """Wherever the end falls: nothing for the blink of an eye, and a picture that takes over what is left does not run
+    over the end of its clip."""
+    a, longer = lively(bpm), 0
+    for p in batch(a, [10] * 40, count=6):
+        for s in p["segments"]:                          # all of them show the very end of their clips
+            if s["clip_id"] != "artwork" and not s.get("still"):
+                s["src_start"] = round(10 - .12 - s["frames"] / FPS, 4)
+        for hundredths in range(813, 1300, 37):
+            q = change(p, a, [10] * 40, seconds=hundredths / 100)
+            last = q["segments"][-1]
+            assert last["frames"] >= 6 and last["src_start"] + last["frames"] / FPS <= 10
+            assert starts_of(q)[-1] - 1 < beat_places(q)[-1] <= starts_of(q)[-1] + 1e-6      # as long as the parts are
+            longer += last["frames"] > p["segments"][len(q["segments"]) - 1]["frames"]
+    assert longer > 5
+
+
+def test_a_drop_needs_room_to_be_seen():
+    """Three frames of the drop at the very end are no drop: then the video has none."""
+    a = lively(128)                                      # a bar is 56 frames and a bit
+    p = batch(a, count=1)[0]
+    for seconds, drop in ((7.6, None), (7.8, 225)):
+        q = change(change(p, a, seconds=seconds), a, start_bar=28)
+        check(q, a, TWELVE, by_hand=True)
+        assert q["start_bar"] == 28 and q["drop_frame"] == drop
+
+
+def test_a_picture_that_stops_after_the_artwork():
+    """Somebody put the artwork where a clip was that stops on its last picture. There is no last picture then."""
+    a, seen = lively(), 0
+    for p in batch(a, [10] * 40):
+        for k, s in enumerate(p["segments"]):
+            if s.get("still") and s["clip_id"] != "artwork":
+                q = change(p, a, [10] * 40, segment=k - 1, clip_id="artwork")
+                for r in (q, change(q, a, [10] * 40, sections="auto"), change(q, a, [10] * 40, pace="hard"), change(q, a, [10] * 40, clips="other")):
+                    check(r, a, [10] * 40, by_hand=True)
+                seen += 1
+    assert seen
+
+
+def test_seconds_somebody_types():
+    a = lively()
+    p = batch(a, count=1)[0]
+    for wrong in (4.9, 61, 0, -3, "20", None, float("nan"), float("inf"), True):
+        with pytest.raises(planner.PlanError):
+            change(p, a, seconds=wrong)
+    with pytest.raises(planner.PlanError, match="5 to 60 seconds"):
+        change(p, a, seconds=90)
+    short = song(seconds=21.3, drops=(4,))               # a song shorter than what was asked for gives what it has
+    q = change(batch(short, count=1)[0], short, seconds=60)
+    check(q, short, TWELVE)
+    d = planner.describe(q, short)
+    assert q["seconds"] == pytest.approx(21.3 - .417, abs=1 / FPS) and abs(d["most_seconds"] - q["seconds"]) < .1
+    assert d["last_start_bar"] == 0
+    # What was made for another length says so: anything odd in the options is 15 seconds.
+    for odd in (None, "30", float("nan"), []):
+        assert batch(a, count=1, seconds=odd)[0]["seconds"] == 15
+    assert batch(a, count=1, seconds=1000)[0]["seconds"] == 60 and batch(a, count=1, seconds=.1)[0]["seconds"] == 5
 
 
 def test_a_speed_set_by_hand_moves_with_the_music():
     a = lively()
-    p = next(p for p in batch(a) if p["bars"] == 16 and 8 <= p["start_bar"] <= 100)
-    p = change(p, a, section=3, level=1)
-    q = change(p, a, start_bar=p["start_bar"] + 4)       # what was bar 7 of the video is bar 3 now
-    assert [i for i, s in enumerate(q["sections"]) if s["own"]] == [1] and q["sections"][1]["level"] == 1
-    assert not any(s["own"] for s in change(p, a, start_bar=p["start_bar"] + 8)["sections"])        # it is outside now
+    p = next(p for p in batch(a, seconds=30) if drop_beat(p) == 16)
+    n = [s["name"] for s in p["sections"]].index("Drop")
+    p = change(p, a, section=n, level=1)
+    q = change(p, a, start_bar=p["start_bar"] + 3)       # what was bar 4 of the video is bar 1 now
+    k, = [i for i, s in enumerate(q["sections"]) if s["own"]]
+    assert starts_of(q)[k] == starts_of(p)[n] - 12 and q["sections"][k] == p["sections"][n]
+    assert not any(s["own"] for s in change(p, a, start_bar=p["start_bar"] + 40)["sections"])       # it is outside now
 
 
 def test_other_shapes_come_round():
     a = lively()
-    p = next(p for p in batch(a) if p["drop_frame"] and p["bars"] == 16)
+    p = batch(a, count=1, seconds=20)[0]
     fits, seen = set(planner.describe(p, a)["flows"]), [p["flow"]]
     for _ in fits:
         p = change(p, a, flow="other", clips="other")    # "New version"
@@ -832,40 +1143,245 @@ def test_changing_how_a_picture_comes_in():
             check_transitions({**q, "transitions": planner.TRANSITIONS})
 
 
-def test_words_artwork_and_colours():
+def test_words_and_colours():
     a = lively()
     p = batch(a, count=1)[0]
-    q = change(p, a, hook={"text": " two  lines\nhere ", "pos": "bottom"}, grade="mono", cover="endcard")
-    assert q["hook"] == {"text": "two lines here", "style": p["hook"]["style"], "pos": "bottom",
-                         "until": "end"} and q["grade"] == "mono"
-    assert q["cover"]["layout"] == "endcard" and q["cover"]["from_frame"] in cut_frames(q)
-    assert abs((q["frames"] - q["cover"]["from_frame"]) / FPS / a["beat"] - 8) <= 2       # about the last two bars
-    assert q["segments"] == p["segments"]
-    assert change(q, a, hook={"text": ""})["hook"] == {**q["hook"], "text": ""}
-    big = change(q, a, hook={"style": "big_center"})     # those belong in the middle, the others do not
-    assert big["hook"]["pos"] == "center" and change(big, a, hook={"style": "outline"})["hook"]["pos"] == "top"
-    assert change(big, a, hook={"style": "big_center", "pos": "top"})["hook"]["pos"] == "top"
-    assert change(q, a, cover="none")["cover"] == {"layout": "none", "from_frame": 0}
-    bare = {**p, "cover_path": None, "cover": {"layout": "none", "from_frame": 0}}
-    assert change(bare, a, cover="corner")["cover_path"] == SONG["cover_path"]        # artwork that was added since
+    q = change(p, a, text="hook", set={"text": " two  lines \n here\n", "pos": "bottom"}, grade="mono", amount=.4)
+    assert q["hook"] == {**p["hook"], "text": "two lines\nhere", "pos": "bottom", "to": q["cover"]["from"]}
+    assert (q["grade"], q["amount"]) == ("mono", .4) and q["segments"] == p["segments"]
+    assert change(q, a, text="hook", set={"text": ""})["hook"] == {**q["hook"], "text": ""} == change(q, a, text="hook", set=None)["hook"]
+    big = change(q, a, text="hook", set={"style": "big_center"})         # those belong in the middle, the others do not
+    assert big["hook"]["pos"] == "center" and change(big, a, text="hook", set={"style": "outline"})["hook"]["pos"] == "top"
+    assert change(big, a, text="hook", set={"style": "big_center", "pos": "top"})["hook"]["pos"] == "top"
+    put = change(p, a, text="hook", set={"x": .3, "y": .62, "size": 1.8, "turn": -12, "color": "#ff0055"})
+    assert put["hook"] == {**p["hook"], "x": .3, "y": .62, "size": 1.8, "turn": -12, "color": "#ff0055"}
+    assert change(put, a, text="hook", set={"style": "big_center"})["hook"]["y"] == .62           # where somebody put it
+    assert change(put, a, text="hook", set={"pos": "top"})["hook"]["y"] is None                   # unless they want the usual place
+    # The words of another video, the way Review sends them.
+    sent = change(p, a, hook={"text": "from there", "style": "neon", "pos": "center", "until": "drop"})
+    assert (sent["hook"]["text"], sent["hook"]["style"], sent["hook"]["pos"], sent["hook"]["to"]) == ("from there", "neon", "center", "drop")
+    assert change(sent, a, hook={"until": "end"})["hook"]["to"] is None
+
+
+def test_more_texts():
+    a = lively()
+    p = batch(a, count=1)[0]
+    q = change(p, a, text="new", set={"text": "out now"})
+    check(q, a, TWELVE)
+    first, = q["texts"]
+    assert first["id"] == "t1" and first["text"] == "out now" and first["pos"] == "bottom"      # the hook is at the top
+    assert without(q, "texts") == without(p, "texts")
+    q = change(q, a, text="new", set={"text": "two", "from": 60, "to": 90, "style": "plain"})
+    q = change(q, a, text="new", set={"text": "three", "x": .5, "y": .5})
+    assert [t["id"] for t in q["texts"]] == ["t1", "t2", "t3"] and [t["pos"] for t in q["texts"]] == ["bottom", "center", "bottom"]
+    with pytest.raises(planner.PlanError, match="4 texts. Take one off first"):
+        change(q, a, text="new", set={"text": "four"})
+    q = change(q, a, text="t2", set=None)
+    assert [t["text"] for t in q["texts"]] == ["out now", "three"]
+    q = change(q, a, text="new", set={"text": "again"})
+    assert [t["id"] for t in q["texts"]] == ["t1", "t3", "t2"]           # a name that is free, and nothing else moves
+    q = change(q, a, text="t3", set={"to": 200, "color": "#00ffcc"})
+    assert q["texts"][1] == {**q["texts"][1], "text": "three", "to": 200, "color": "#00ffcc", "y": .5}
+    with pytest.raises(planner.PlanError, match="not there any more"):
+        change(p, a, text="t1", set={"text": "x"})
+    for wrong in ({"x": 7}, {"size": "big"}, {"style": "comic"}, {"color": "red"}, {"from": -5}, {"nonsense": 1}, {"text": 5}, "x", 3, []):
+        with pytest.raises(planner.PlanError):
+            change(q, a, text="t1", set=wrong)
+
+
+def test_the_artwork_over_the_video():
+    a = lively()
+    p = batch(a, count=1, art={"over": False})[0]
+    assert p["cover"]["layout"] == "none" and planner.describe(p, a)["art"]["layout"] == "none"
+    q = change(p, a, art={"layout": "poster"})
+    check(q, a, TWELVE)
+    assert .7 * q["frames"] <= q["cover"]["from"] <= .85 * q["frames"] and q["segments"] == p["segments"]
+    assert change(q, a, art={"layout": "none"})["cover"]["layout"] == "none"
+    # Dragged and pulled: from then on it is where somebody put it, whatever else changes.
+    mine = change(q, a, art={"x": .2, "y": .8, "size": .5, "turn": 8})
+    assert mine["cover"] == {**q["cover"], "x": .2, "y": .8, "size": .5, "turn": 8}
+    mine = change(mine, a, art={"from": 30, "to": 100})
+    for kw in ({"pace": "hard"}, {"start_bar": p["start_bar"] - 1}, {"seconds": 20}, {"art": {"layout": "corner"}}, {"flow": "other"}):
+        now = change(mine, a, **kw)
+        assert (now["cover"]["from"], now["cover"]["to"], now["cover"]["x"]) == (30, 100, .2)
+    # One that nobody moved keeps its place near the end.
+    longer = change(q, a, seconds=40)
+    assert .7 * 1200 <= longer["cover"]["from"] <= .85 * 1200
+    bare = {**p, "cover_path": None}
+    assert change(bare, a, art={"layout": "corner"})["cover_path"] == SONG["cover_path"]          # artwork that was added since
+    for wish in ({"layout": "corner"}, {"mixed": True}):
+        with pytest.raises(planner.PlanError, match="no cover art yet"):
+            planner.replan(bare, {"path": "/s.wav"}, a, clips(TWELVE), {"art": wish}, 1)
+    for wrong in ({"layout": "x"}, {"size": 99}, {"mixed": "yes"}, {"from": "drop", "to": -3}, {"own": True}, "poster", None):
+        with pytest.raises(planner.PlanError):
+            change(p, a, art=wrong)
+
+
+def test_words_and_big_artwork_do_not_lie_on_top_of_each_other():
+    a = lively()
+    p = batch(a, count=1, art={"over": False})[0]
+    p = change(change(p, a, text="hook", set={"pos": "center"}), a, text="new", set={"text": "down here"})
+    q = change(p, a, art={"layout": "endcard"})
+    at = q["cover"]["from"]
+    assert q["hook"]["to"] == at and q["texts"][0]["to"] == at           # they go when it comes
+    longer = change(q, a, seconds=30)
+    assert longer["hook"]["to"] == longer["cover"]["from"] > at          # and go with it when it moves
+    for off in ({"layout": "none"}, {"layout": "corner"}):               # the small one is in nobody's way
+        assert change(q, a, art=off)["hook"]["to"] is None
+    assert change(q, a, text="hook", set={"to": None})["hook"]["to"] is None     # somebody wants both
+    top = batch(a, count=9)
+    assert all(t["hook"]["to"] is None for t in top) and {"endcard", "poster"} <= {t["cover"]["layout"] for t in top}
+
+
+LONG = "this one goes out to everybody on the last night bus home"
+
+
+def test_long_words_at_the_top_go_before_they_lie_on_big_artwork():
+    """Four lines reach down into it: nobody can read words on somebody else's letters."""
+    top = {"endcard": 590, "center": 630, "poster": 688}                                                # where they start, of 1920
+    def lie_on_it(p):
+        """Are the letters lower than where the artwork starts, while both are there?"""
+        img, at = textart.on_frame(p["hook"], "text", 540, 960)
+        lowest = at[1] + img.getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()[3]  # without the shadow
+        there = layers.span(p["hook"], p["frames"], p["drop_frame"])[1] > layers.span(p["cover"], p["frames"], p["drop_frame"])[0]
+        return there and lowest * 2 > top[p["cover"]["layout"]] + 6
+    a, seen = lively(), set()
+    for p in batch(a, count=24, hooks=[LONG] * 24):
+        if p["cover"]["layout"] in planner.BIG:
+            assert not lie_on_it(p) and p["hook"]["to"] in (None, p["cover"]["from"])
+            seen.add((p["cover"]["layout"], p["hook"]["to"] is None))
+    assert {(k, False) for k in ("endcard", "poster")} <= seen                                          # not a test of nothing
+    p = next(p for p in batch(a, count=24) if p["cover"]["layout"] == "endcard")
+    p = change(p, a, text="hook", set={"style": "white_box"})
+    at = p["cover"]["from"]
+    assert p["hook"]["to"] is None
+    longer = change(p, a, text="hook", set={"text": LONG})
+    assert longer["hook"]["to"] == at and change(longer, a, text="hook", set={"text": "short"})["hook"]["to"] is None
+    assert change(longer, a, art={"layout": "corner"})["hook"]["to"] is None                            # there is room again
+    assert change(change(longer, a, art={"layout": "corner"}), a, art={"layout": "endcard"})["hook"]["to"] == at
+    assert change(longer, a, text="hook", set={"to": None})["hook"]["to"] is None                       # somebody wants both
+    assert change(p, a, text="hook", set={"text": LONG, "y": .9})["hook"]["to"] is None                 # or put them there
+
+
+def test_the_words_of_another_video_go_when_the_artwork_comes_here():
+    a = lively()
+    plans = {p["cover"]["layout"]: p for p in batch(a, count=24, hooks=["words"] * 24)[::-1]}
+    end, corner = change(plans["endcard"], a, art={"from": 300}), plans["corner"]
+    other, middle = change(plans["poster"], a, art={"from": 380}), {"pos": "center"}
+    words = change(end, a, text="hook", set=middle)
+    words = change(words, a, text="new", set={"text": "gone soon", "from": 30, "to": 90})
+    assert words["hook"]["to"] == 300
+    for plan, to in ((other, 380), (corner, None), (end, 300)):
+        got = planner.words_of(words, plan)
+        assert got["hook"] == {**words["hook"], "to": to} and got["texts"] == words["texts"]                # the others keep their time
+        assert planner.words_of(words, {**plan, **got}) == got
+    got = planner.words_of(change(corner, a, text="hook", set=middle), end)                                # and nothing lies on it
+    assert got["hook"]["to"] == 300 and end["hook"]["to"] is None
+    old = {"frames": 300, "hook": {"text": "x", "style": "outline", "pos": "center", "until": "end"}, "cover": {"layout": "endcard", "from_frame": 9}}
+    assert planner.words_of(old, corner) == {"hook": old["hook"], "texts": []}
+
+
+def test_a_video_of_1_1_can_get_the_words_of_today():
+    a = lively()
+    model = change(batch(a, count=1)[0], a, text="hook", set={"text": LONG, "size": 1.7, "x": .3, "y": .7})
+    old = {**old_plan(a), "cover": {"layout": "endcard", "from_frame": 0}}
+    assert planner.describe({**old, **planner.words_of(model, old)}, a)["texts"][0].items() >= model["hook"].items()
+
+
+def test_artwork_in_and_out_from_between_the_clips():
+    a = lively()
+    for p in batch(a, count=13, seed=4):
+        q = change(p, a, art={"mixed": True})
+        check(q, a, TWELVE)
+        art = {k for k, s in enumerate(q["segments"]) if s["clip_id"] == "artwork"}
+        # The cuts and the way pictures come in stay, and so do all other pictures.
+        assert art and cut_frames(q) == cut_frames(p) and without(q, "segments", "cover") == without(p, "segments", "cover")
+        for k, (s, t) in enumerate(zip(p["segments"], q["segments"])):
+            assert s == t if k not in art else (s["frames"], s["beats"]) == (t["frames"], t["beats"])
+        hard = change(q, a, pace="hard")                 # and it is still a part of the video after other changes
+        assert any(s["clip_id"] == "artwork" for s in hard["segments"])
+        back = change(q, a, art={"mixed": False})
+        check(back, a, TWELVE)
+        assert not back["cover"]["mixed"] and cut_frames(back) == cut_frames(p)
+        assert all(s["clip_id"] != "artwork" for s in back["segments"])
+        assert [s for k, s in enumerate(back["segments"]) if k not in art] == [s for k, s in enumerate(q["segments"]) if k not in art]
+
+
+def test_artwork_that_moves_to_the_end_leaves_room_for_it_between_the_clips():
+    """While it lies over the video from the drop on, there is hardly a place for it between the clips. Then it moves, or goes."""
+    a = lively()
+    for p in batch(a, count=4, seed=4):
+        early = change(change(p, a, art={"layout": "endcard", "from": "drop"}), a, art={"mixed": True})
+        count = lambda q: sum(s["clip_id"] == "artwork" for s in q["segments"])
+        assert count(early) <= 1
+        for where in ({"from": p["cover"]["from"]}, {"layout": "none"}):
+            late = change(early, a, art=where)
+            check(late, a, TWELVE)
+            assert count(late) >= 3 and cut_frames(late) == cut_frames(p)
+            again = change(late, a, art={"layout": "endcard", "from": p["cover"]["from"] + 20})      # only the overlay moves
+            assert again["segments"] == late["segments"]
+
+
+def test_one_picture_becomes_the_artwork():
+    a = lively()
+    p = batch(a, count=1)[0]
+    q = change(p, a, segment=3, clip_id="artwork")
+    check(q, a, TWELVE)
+    assert q["segments"][3] == {**p["segments"][3], "clip_id": "artwork", "path": "/songs/a.jpg", "clip_seconds": None, "src_start": 0}
+    assert [s for k, s in enumerate(q["segments"]) if k != 3] == [s for k, s in enumerate(p["segments"]) if k != 3]
+    assert change(q, a, segment=3, clip="other")["segments"][3]["clip_id"] != "artwork"
+    assert change(q, a, segment=3, clip_id="c4")["segments"][3]["clip_id"] == "c4"
+    other = change(q, a, clips="other")
+    assert other["segments"][3]["clip_id"] == "artwork" and other["segments"][2]["clip_id"] != q["segments"][2]["clip_id"]
+    with pytest.raises(planner.PlanError):               # there are no other moments in a picture
+        change(q, a, segment=3, src_start=2)
     with pytest.raises(planner.PlanError, match="no cover art yet"):
-        planner.replan(bare, {"path": "/s.wav"}, a, clips(TWELVE), {"cover": "corner"}, 1)
+        planner.replan({**p, "cover_path": None}, {"path": "/s.wav"}, a, clips(TWELVE), {"segment": 3, "clip_id": "artwork"}, 1)
 
 
 def test_words_that_go_at_the_drop():
+    """They follow the drop. What has a time of its own stays where it is."""
     a = lively()
-    p = batch(a, count=1)[0]
-    assert p["hook"]["until"] == "end" and planner.describe(p, a)["hook"]["until"] == "end"
-    q = change(p, a, hook={"until": "drop"})
-    assert q == {**p, "hook": {**p["hook"], "until": "drop"}} and planner.describe(q, a)["hook"] == q["hook"]
-    assert change(q, a, hook={"text": "other words"}, bars=8)["hook"]["until"] == "drop"
-    assert change(q, a, hook={"until": "end"}) == p
-    for wrong in ("later", None, 5):
+    p = next(p for p in batch(a) if drop_beat(p) == 16)
+    q = change(change(p, a, text="hook", set={"to": "drop"}), a, text="new", set={"text": "now", "from": "drop", "to": 400})
+    assert q["hook"]["to"] == "drop" and q["texts"][0]["from"] == "drop"
+
+    def shown(plan):
+        return [(t["at"], t["at"] + t["frames"]) for t in planner.describe(plan, a)["texts"]]
+    assert shown(q) == [(0, q["drop_frame"]), (q["drop_frame"], 400)]
+    later = change(q, a, start_bar=p["start_bar"] + 2)
+    assert later["drop_frame"] < q["drop_frame"] and shown(later) == [(0, later["drop_frame"]), (later["drop_frame"], 400)]
+    # Without a drop there is nothing to go at, so they stay. And a shorter video never leaves a text without an end.
+    assert shown(change(q, a, start_bar=64))[0] == (0, 450)
+    assert all(z <= 180 for _, z in shown(change(q, a, seconds=6)))
+    for wrong in ("later", 5, None):
         with pytest.raises(planner.PlanError):
             change(p, a, hook={"until": wrong})
-    before_1_1 = {**p, "hook": without(p["hook"], "until")}
-    assert planner.describe(before_1_1, a)["hook"]["until"] == "end"
-    assert change(before_1_1, a, grade="cold")["hook"] == p["hook"]
+
+
+@pytest.mark.parametrize("until", ["end", "drop", None])
+def test_words_in_plans_from_before_1_2(until):
+    a = lively()
+    p = batch(a, count=1)[0]
+    old = {**without(p, "texts"), "hook": {"text": "old", "style": "outline", "pos": "top", **({"until": until} if until else {})}}
+    q = change(old, a, grade="cold")
+    assert q["hook"] == {"text": "old", **layers.TEXT, "style": "outline", "to": "drop" if until == "drop" else None}
+    assert planner.describe(old, a)["texts"][0]["frames"] == (p["drop_frame"] if until == "drop" else p["frames"])
+
+
+def test_the_color_can_be_a_little():
+    a = lively()
+    plans = many(a)
+    assert all(p["amount"] == 1 for p in plans)
+    # Most videos are left alone or only a bit clearer, and nobody gets an old camera without asking for it.
+    grades = Counter(p["grade"] for p in plans)
+    assert grades["none"] + grades["punch"] >= .5 * len(plans) and not {"vhs", "night", "red"} & set(grades)
+    for name in planner.GRADES:
+        q = change(plans[0], a, grade=name, amount=.35)
+        assert (q["grade"], q["amount"]) == (name, .35) and without(q, "grade", "amount") == without(plans[0], "grade", "amount")
+    for wrong in (-.1, 1.2, "x", None, True):
+        with pytest.raises(planner.PlanError):
+            change(plans[0], a, amount=wrong)
 
 
 def test_what_cannot_be_changed_is_said_in_plain_words():
@@ -876,14 +1392,14 @@ def test_what_cannot_be_changed_is_said_in_plain_words():
             (dict(segment=0, into="fade"), "first picture has nothing before it"),
             (dict(segment=k + 1, into="flash"), "flash close to this one"),
             (dict(segment=999, clip="other"), "not there any more"), (dict(segment=-1, clip="other"), "not there any more"),
-            (dict(segment=1, clip_id="gone"), "not with your clips any more"),
-            (dict(bars=10), "too short for a video that long")]:
+            (dict(segment=1, clip_id="gone"), "not with your clips any more")]:
         with pytest.raises(planner.PlanError, match=words):
             change(p, a, **kw)
     for kw in ({}, dict(nonsense=1), dict(level=2), dict(section=99, level=2), dict(section=0), dict(section=0, level=7), dict(pace="x"),
                dict(flow="x"), dict(transitions="flash"), dict(transitions=["x"]), dict(start_bar="4"), dict(start_bar=float("nan")),
-               dict(segment=1), dict(segment=1, into="x"), dict(segment=1, src_start=-3), dict(grade="x"), dict(cover="x"), dict(hook={}),
-               dict(hook={"pos": "x"}), dict(hook="x"), dict(clips="x"), dict(segment=True, clip="other"), dict(clip="other")):
+               dict(segment=1), dict(segment=1, into="x"), dict(segment=1, src_start=-3), dict(grade="x"), dict(cover="corner"),
+               dict(hook={}), dict(hook={"pos": "x"}), dict(hook="x"), dict(clips="x"), dict(segment=True, clip="other"),
+               dict(clip="other"), dict(bars=12), dict(text="hook"), dict(set={"text": "x"}), dict(text=5, set={"text": "x"})):
         with pytest.raises(planner.PlanError):
             change(p, a, **kw)
     with pytest.raises(planner.PlanError, match="too short for another moment"):
@@ -897,17 +1413,41 @@ def test_changes_on_top_of_each_other():
     a = lively()
     for seed, p in enumerate(batch(a, [6, 9, 4, 12], count=6, seed=8)):
         rng = random.Random(seed)
-        for step in range(25):
+        for step in range(40):
             i, k = rng.randrange(len(p["sections"])), rng.randrange(1, len(p["segments"]))
+            row, total = [], int(beat_places(p)[-1])
+            while sum(s["beats"] for s in row) < total:
+                row.append({"beats": rng.randint(1, 20), "level": rng.choice([0, 1, 2, 3, 4, None])})
             kw = rng.choice([dict(section=i, level=rng.choice([0, 1, 2, 3, 4, None])), dict(pace=rng.choice(["calm", "auto", "hard"])),
-                             dict(start_bar=rng.randrange(120)), dict(bars=rng.choice([8, 12, 16])), dict(flow="other"),
+                             dict(start_bar=rng.randrange(120)), dict(seconds=rng.choice([5, 9.7, 15, 31, 60])), dict(flow="other"),
                              dict(clips="other"), dict(transitions=rng.sample(planner.TRANSITIONS, 3)), dict(segment=k, into="zoom"),
-                             dict(segment=k, clip="other")])
+                             dict(segment=k, clip="other"), dict(segment=k, clip_id="artwork"), dict(sections=row), dict(sections="auto"),
+                             dict(art={"mixed": rng.random() < .5}), dict(art={"layout": rng.choice(["none", "poster", "corner"])}),
+                             dict(text="hook", set={"to": rng.choice([None, "drop", 100])})])
             p = change(p, a, [6, 9, 4, 12], seed=step, **kw)
-            check_speed(p)
             check_transitions({**p, "transitions": planner.TRANSITIONS})
             if p["drop_frame"] is None or not over_the_drop(p):
-                check({**p, "transitions": planner.TRANSITIONS}, a, [6, 9, 4, 12])
+                check({**p, "transitions": planner.TRANSITIONS}, a, [6, 9, 4, 12], by_hand=True)
+            json.dumps(planner.describe(p, a))
+
+
+@pytest.mark.parametrize("bpm", [87, 128, 174, 300])
+def test_whatever_somebody_does_the_video_stays_a_good_one(bpm):
+    """Long chains of changes in songs with odd parts: this is where a picture ran over the end of its clip, stood still
+    without the one before it, or was there for the blink of an eye at the end."""
+    rng, ten = random.Random(bpm), [10] * 40
+    kinds = ["pad", "intro", "build", "drop", "wild", "half"]
+    for round_ in range(14):
+        a = lively(bpm, [(rng.choice(kinds), rng.choice([1, 2, 4, 7, 8, 16])) for _ in range(rng.randint(4, 9))] + [("drop", 8)])
+        for p in batch(a, ten, 2, round_, seconds=rng.choice([7.77, 15, 31.4]), art={"mixed": rng.random() < .5, "over": True}):
+            for step in range(6):
+                picture = {"segment": rng.randrange(1, len(p["segments"]))}
+                p = change(p, a, ten, step, **rng.choice([
+                    {"sections": [{"beats": rng.randint(1, 13), "level": rng.randint(0, 4)} for _ in range(rng.randint(1, 8))]},
+                    {"section": rng.randrange(len(p["sections"])), "level": rng.randint(0, 4)}, {"sections": "auto"},
+                    {"seconds": rng.choice([5, 8.13, 15, 40])}, {"flow": rng.choice(list(planner.FLOWS))},
+                    {"start_bar": rng.randrange(60)}, {"art": {"mixed": rng.random() < .5}}, {**picture, "clip_id": "artwork"}]))
+                check(p, a, ten, by_hand=True)
 
 
 def test_a_clip_was_deleted_since():
@@ -918,11 +1458,11 @@ def test_a_clip_was_deleted_since():
         left = [c for c in clips(TWELVE) if c["id"] != gone]
         k = next(k for k, s in enumerate(p["segments"]) if s["clip_id"] == gone)
         assert planner.describe(p, a, left)["segments"][k]["clip_seconds"] == p["segments"][k]["clip_seconds"]
-        for kw in (dict(segment=k, clip="other"), dict(segment=k, clip_id=left[0]["id"]), dict(section=0, level=2), dict(section=1, level=4),
-                   dict(section=2, level=3), dict(pace="hard"), dict(pace="calm"), dict(start_bar=p["start_bar"] + 2),
-                   dict(bars=16), dict(flow="other"), dict(flow="stutter"), dict(clips="other"), dict(transitions=["fade"]), dict(grade="warm")):
+        for kw in (dict(segment=k, clip="other"), dict(segment=k, clip_id=left[0]["id"]), dict(section=0, level=2), dict(section=0, level=4),
+                   dict(sections=[{"beats": 7, "level": 0}, {"beats": 9, "level": 3}]), dict(pace="hard"), dict(pace="calm"), dict(start_bar=p["start_bar"] + 2),
+                   dict(seconds=22), dict(flow="other"), dict(flow="stutter"), dict(clips="other"), dict(transitions=["fade"]), dict(grade="warm")):
             q = planner.replan(p, ART, a, left, kw, 3)
-            check_speed(q)
+            check_parts(q, by_hand=True)
             check_transitions(q)
             if {"start_bar", "flow", "clips"} & set(kw) or "segment" in kw and p["segments"][k + 1:k + 2] != p["segments"][k:k + 1]:
                 changed = q["segments"] if "segment" not in kw else q["segments"][k:k + 1]
@@ -963,73 +1503,168 @@ def test_an_old_video_can_be_shown_and_changed():
         p = old_plan(a, flash=flash)
         d = planner.describe(p, a, clips(TWELVE))
         assert d["flow"] == "old" and d["flows"]["old"] == planner.OLD_LABEL and len(d["flows"]) > 3
-        assert d["start_bar"] == 28 and [s["level"] for s in d["sections"]] == [1, 1, 3, 2]
-        assert [s["beats"] for s in d["segments"]] == [4, 8, 4, 1, 1, 1, 1, 2, 2, 2, 2, 4]
+        assert d["start_bar"] == 28 and [(s["beats"], s["level"]) for s in d["sections"]] == [(8, 1), (8, 1), (8, 3), (8, 2)]
+        assert [s["name"] for s in d["sections"]] == ["Build-up", "Build-up", "Drop", ""]
+        assert [s["beats"] for s in d["segments"]] == [4, 8, 4, 1, 1, 1, 1, 2, 2, 2, 2, 4] and d["beats"] == 32
         assert [s["into"] for s in d["segments"]] == ["cut"] * 3 + ["flash" if flash else "zoom"] + ["cut"] * 8    # as it looked
         assert d["segments"][1]["clip_seconds"] == 30 and planner.describe(p, a)["segments"][1]["clip_seconds"] is None
+        assert (d["art"]["layout"], d["art"]["at"], d["art"]["frames"], d["amount"]) == ("corner", 0, p["frames"], 1)
         d = planner.describe(old_plan(a, flash, (4, 4, 8)), a)
         assert [s["level"] for s in d["sections"]] == [1, 0, 3, 2]
         # Pictures and cuts stay until something about them is changed.
         q = change(p, a, grade="mono")
-        assert [without(s, "beats", "into", "clip_seconds") for s in q["segments"]] == p["segments"]
+        assert as_they_were(q["segments"]) == p["segments"]
         assert q["grade"] == "mono" and q["flash"] is False and q["segments"][3]["into"]["type"] == ("flash" if flash else "zoom")
-        # One section: the picture that ran over its edge is cut there, but shows the same.
+        # One part: the rest stays, and a picture that ran over its edge is cut there and shows the same.
         q = change(p, a, section=3, level=4)
-        assert [without(s, "beats", "into", "clip_seconds") for s in q["segments"]][:3] == [
-            p["segments"][0], {**p["segments"][1], "frames": cut_frames(q)[2] - cut_frames(q)[1]}, q_piece(p, q)]
-        assert 9 <= len(in_section(q, 3)) <= 16
+        n = beat_places(q).index(24)
+        assert as_they_were(q["segments"][:n]) == p["segments"][:beat_places(q).index(24)] and 9 <= len(q["segments"]) - n <= 16
+        for old in (p, old_plan(a, flash, (4, 4, 8))):   # the screen sends all of them, and a level only for those set by hand
+            sent = [{"beats": 8, "level": level} for level in (None, None, None, 4)]
+            assert change(old, a, sections=sent) == change(old, a, section=3, level=4)
+            assert as_they_were(change(old, a, seconds=15)["segments"])[:11] == old["segments"][:11]     # longer: only the end is new
+            assert as_they_were(change(old, a, seconds=10)["segments"])[:10] == old["segments"][:10]
+        q = change(p, a, section=0, level=2)
+        n, edge = beat_places(q).index(8), round(8 * a["beat"] * FPS)
+        s, whole = p["segments"][1], cut_frames(p)[2]
+        rest = {**s, "src_start": round(s["src_start"] + (edge - cut_frames(p)[1]) / FPS, 4), "frames": whole - edge}
+        assert as_they_were(q["segments"][n:]) == [rest, *p["segments"][2:]]
         # Something bigger makes it a video of today, with the clips it had.
         q = change(p, a, start_bar=30)
-        check(q, a, TWELVE)
+        check(q, a, TWELVE, by_hand=True)
         assert q["flow"] != "old" and len(moments(p) & moments(q)) >= .6 * len(moments(p))
-        for kw in (dict(bars=16), dict(flow="other"), dict(pace="hard"), dict(clips="other"), dict(transitions=["fade"]),
-                   dict(segment=4, clip="other"), dict(segment=4, into="whip"), dict(section=0, level=None)):
+        for kw in (dict(seconds=25), dict(flow="other"), dict(pace="hard"), dict(clips="other"), dict(transitions=["fade"]),
+                   dict(segment=4, clip="other"), dict(segment=4, into="whip"), dict(section=0, level=None), dict(sections="auto"),
+                   dict(art={"mixed": True}), dict(text="new", set={"text": "x"})):
             q = change(p, a, **kw)
-            json.dumps(q)
             json.dumps(planner.describe(q, a))
             assert sum(s["frames"] for s in q["segments"]) == q["frames"]
 
 
-def q_piece(p, q):
-    """The second half of the old picture that lay over the edge of a section, as it should look now."""
-    s, n = p["segments"][1], cut_frames(q)[2] - cut_frames(q)[1]
-    return {**s, "src_start": round(s["src_start"] + n / FPS, 4), "frames": s["frames"] - n}
+def as_they_were(segments):
+    """Without what 1.0 did not write down."""
+    return [without(s, "beats", "into", "clip_seconds") for s in segments]
 
 
-# ---------------------------------------------------------------- for the screen
+def test_a_video_from_1_1_can_be_shown_and_changed():
+    """Two bars for every part, whole bars, a hook "until" and artwork "from_frame" on."""
+    a = lively()
+    p = {**change(old_plan(a), a, grade="mono"), "flow": "drums"}
+    old = {**without(p, "texts", "seconds", "amount"), "sections": [without(s, "beats", "name") for s in p["sections"]],
+           "hook": {"text": "words", "style": "big_center", "pos": "center", "until": "end"},
+           "cover": {"layout": "endcard", "from_frame": 250}}
+    old["sections"][2]["own"] = True
+    d = planner.describe(old, a)
+    assert [(s["at"], s["beats"], s["own"]) for s in d["sections"]] == [
+        (round(b * a["beat"] * FPS), 8, b == 16) for b in (0, 8, 16, 24)]
+    assert (d["art"]["at"], d["art"]["frames"]) == (250, old["frames"] - 250) and (d["texts"][0]["at"], d["texts"][0]["frames"]) == (0, 250)
+    q = change(old, a, grade="cold")
+    assert q["segments"] == p["segments"] and q["sections"] == [{**s, "own": k == 2} for k, s in enumerate(p["sections"])]
+    q = change(old, a, sections=[{"beats": 16, "level": 1}, {"beats": 10, "level": 3}, {"beats": 6, "level": 2}])
+    assert outside(q, (24, 26)) == outside({**q, "segments": p["segments"]}, (24, 26))
+    q = change(old, a, seconds=15)
+    assert q["old_grade"] and "old_grade" not in change(q, a, grade="mono")      # the colours of 1.1, until somebody picks others
+    check(without(q, "old_grade"), a, TWELVE, by_hand=True)
+    assert q["segments"][:6] == p["segments"][:6] and q["cover"]["from"] > 300 and q["hook"]["to"] == q["cover"]["from"]
+
+
+def test_pictures_of_an_older_video_stay_when_something_else_changes():
+    """An older version heard other parts in the song. The page sends null for every part that nobody touched."""
+    a = lively()
+    p = change(old_plan(a), a, grade="mono")
+    p["sections"][1].update(level=2, auto=2)             # the track wants 1 there now
+    heard = [(s["beats"], s["level"]) for s in p["sections"]]
+    assert heard == [(8, 1), (8, 2), (8, 3), (8, 2)] != [(s["beats"], s["auto"]) for s in p["sections"]]
+    q = change(p, a, sections=[{"beats": 8, "level": None}, {"beats": 8, "level": None}, {"beats": 10, "level": 3}, {"beats": 6, "level": 2}])
+    assert [(s["beats"], s["level"], s["own"]) for s in q["sections"]] == [(8, 1, False), (8, 2, False), (10, 3, True), (6, 2, True)]
+    assert outside(q, (24, 26)) == outside(p, (24, 26))
+    for seconds in (9, 10.5, 20):
+        q = change(p, a, seconds=seconds)
+        n = beat_places(p).index(20 if seconds < 11 else 28)
+        assert [s["level"] for s in q["sections"]][:3] == [1, 2, 3] and q["segments"][:n] == p["segments"][:n]
+
+
+def words_on(plan, frame):
+    """The words of one frame as the video gets them."""
+    out = Image.new("RGBA", (270, 480), "#787878")
+    for thing in render._on_top(plan):
+        if thing.kind == "text" and thing.first <= frame < thing.last:
+            img, at = textart.on_frame(thing.about, "text", 270, 480, box=thing.box)
+            out.alpha_composite(img, at)
+    return np.asarray(out.convert("L")).astype(int)
+
+
+@pytest.mark.parametrize("layout,start", [("none", 0), ("corner", 0), ("endcard", 250), ("center", 0), ("poster", 250)])
+def test_the_words_of_an_old_video_stay_as_they_were(layout, start):
+    """1.1 had less room for them next to the artwork. The editor shows them as a video of today, and so does the next change."""
+    a = lively()
+    for style in ("outline", "white_box", "black_box", "big_center"):
+        if style == "big_center" and start:
+            continue                                                         # those had two sizes: now they go when it comes
+        for text in (LONG, "wait for the drop", "one more \U0001f525 for\n\nthe crew at the back who never stop"):
+            old = {**old_plan(a), "hook": {"text": text, "style": style, "pos": "top"}, "cover": {"layout": layout, "from_frame": start}}
+            new = change(old, a, grade="mono")
+            for frame in (start - 10, start + 10) if start else (10,):
+                was, now = words_on(old, frame), words_on(new, frame)
+                seen, other = np.abs(was - 120).mean(), np.abs(was - now).mean()
+                assert seen > 2 and other < .1 * seen, (style, text, frame)          # one more line, or smaller: .4 and up
+            shown = planner.describe(old, a)["texts"][0]
+            assert all(shown[k] == new["hook"][k] for k in ("text", "size", "pos"))
+
 
 def test_describe_tells_the_editor_everything():
     a, plans = one_of_each()
     for p in plans:
+        p = change(p, a, text="new", set={"text": "more", "from": 60, "to": 90})
         before = copy.deepcopy(p)
         d = planner.describe(p, a)
         json.dumps(d)
         assert p == before
-        assert set(d) == {"start_bar", "bars", "lengths", "last_start_bar", "frames", "fps", "bpm", "beat", "drop_frame", "flow", "flows",
-                          "pace", "transitions", "sections", "segments", "hook", "cover", "has_art", "grade"}
-        assert d["lengths"] == [8, 12, 16] and d["last_start_bar"] == a["bars"] - p["bars"] and d["has_art"]
+        assert set(d) == {"start_bar", "last_start_bar", "seconds", "most_seconds", "beats", "frames", "fps", "bpm", "beat", "drop_frame",
+                          "flow", "flows", "pace", "transitions", "sections", "segments", "texts", "art", "has_art", "grade", "amount"}
+        assert d["seconds"] == 15 and d["most_seconds"] == 60 and d["frames"] == 450 and d["has_art"]
+        assert d["beats"] == pytest.approx(15 / a["beat"], abs=.001)
+        assert planner.windows(a, 15)[0]["frames"] == 450 and d["last_start_bar"] == max(w["start_bar"] for w in planner.windows(a, 15))
         assert [s["at"] for s in d["segments"]] == cut_frames(p)[:-1] and [s["into"] for s in d["segments"]] == [
             s["into"]["type"] for s in p["segments"]]
         assert set(d["segments"][0]) == {"at", "frames", "beats", "clip_id", "src_start", "clip_seconds", "into"}
-        assert set(d["sections"][0]) == {"at", "frames", "level", "auto", "own"}
+        assert [without(s, "at", "frames") for s in d["sections"]] == p["sections"]
         assert {s["at"] for s in d["sections"]} <= set(cut_frames(p)) and sum(s["frames"] for s in d["sections"]) == p["frames"]
         assert d["flow"] in d["flows"] and set(d["flows"].items()) <= set(planner.FLOWS.items())
-        assert d["cover"] == p["cover"]["layout"] and d["hook"] == p["hook"]
+        hook, more = d["texts"]
+        assert without(hook, "at", "frames") == {"id": "hook", **p["hook"]} and (hook["at"], hook["frames"]) == (0, 450)
+        assert without(more, "at", "frames") == p["texts"][0] and (more["at"], more["frames"]) == (60, 30)
+        assert set(d["art"]) == {*layers.ART, "at", "frames"} and d["art"]["at"] == p["cover"]["from"]
+        assert (d["grade"], d["amount"]) == (p["grade"], 1)
+    assert planner.describe({**p, "cover_path": None}, a)["art"] is None
     short = song(bpm=174., seconds=32 * 60 / 174, first=0., drops=())
     d = planner.describe(batch(short, count=1)[0], short)
-    assert d["lengths"] == [8] and d["last_start_bar"] == 0
+    assert d["most_seconds"] == 11 and d["last_start_bar"] == 0
 
 
 def test_the_shapes_on_offer_suit_that_part_of_the_song():
     a = lively()
     p = batch(a, count=1)[0]
 
-    def offered(start_bar, bars):
-        return set(planner.describe(change(p, a, start_bar=start_bar, bars=bars), a)["flows"])
-    assert offered(64, 16) == {"drift"}                  # only a pad
-    assert not offered(56, 16) & {"drift", "freeze", "runup", "quick", "breakdown"}        # drums that stop, no drop
-    assert offered(24, 16) >= {"freeze", "runup", "drums"} and not offered(24, 16) & {"straight", "quick", "drift"}
-    assert "straight" in offered(32, 8) and "quick" in offered(30, 12)
+    def offered(start_bar, seconds=15):
+        return set(planner.describe(change(p, a, start_bar=start_bar, seconds=seconds), a)["flows"])
+    assert offered(66) == {"drift"}                      # only a pad
+    assert not offered(56) & {"drift", "freeze", "runup", "quick", "breakdown"}            # drums that stop, no drop
+    assert offered(28) >= {"freeze", "runup", "drums"} and not offered(28) & {"straight", "quick", "drift"}
+    assert "straight" in offered(32) and "quick" in offered(30)
+
+
+def test_quick_enough_to_drag_with():
+    """The editor asks after every drag, and a whole month is planned while somebody waits. Far more than it takes."""
+    a, plans = one_of_each()
+    clock = time.perf_counter()
+    batch(a, [10] * 60, count=30)
+    assert time.perf_counter() - clock < 5
+    clock = time.perf_counter()
+    for p in plans:
+        planner.replan(p, ART, a, clips(TWELVE), {"section": 0, "level": 3}, 1)
+        planner.describe(p, a)
+    assert (time.perf_counter() - clock) / len(plans) < .3
 
 
 def test_labels_are_short_and_plain():

@@ -90,6 +90,7 @@ async def read_json(request: Request) -> dict:
             raise Refused("That is too much text.", 413)
     try:
         data = json.loads(body or b"{}")
+        json.dumps(data, allow_nan=False)  # a number that is none would be kept, and nobody could be shown it again
     except ValueError:
         data = None
     if not isinstance(data, dict):
@@ -230,6 +231,12 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
             return await run_in_threadpool(act, *request.path_params.values(), *body)
         route(method, path)(run)
 
+    def asked(path: str, act: Callable):
+        """The same for a file or a picture whose address says more after the question mark."""
+        async def run(request: Request):
+            return await run_in_threadpool(act, *request.path_params.values(), dict(request.query_params))
+        route("GET", path)(run)
+
     async def uploaded(request: Request, act: Callable):
         upload = Upload(engine.uploads)
         try:
@@ -284,6 +291,8 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
         engine.song_file(id, "audio"), "The song file is gone from your Songs folder. Add the song again."))
     simple("GET", "/api/songs/{id}/cover",
            lambda id: send_file(engine.song_file(id, "cover"), "This song has no cover art yet."))
+    asked("/api/songs/{id}/art.png", lambda id, wish: Response(
+        engine.art_png(id, wish), media_type="image/png", headers={"cache-control": "no-cache"}))  # the artwork may change
 
     # clips
 
@@ -303,6 +312,14 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
         engine.clip(id)["thumb"], "This clip has no picture.", "max-age=86400"))  # a changed clip gets a new id
     simple("GET", "/api/clips/{id}/file", lambda id: send_file(engine.clip(id)["path"], "That clip is gone."))
 
+    @route("GET", "/api/stock")
+    async def stock(request: Request):
+        return await run_in_threadpool(engine.see_stock, request.query_params.get("q"))
+
+    simple("POST", "/api/stock/{id}", engine.skip_stock)
+    simple("GET", "/api/stock/{id}/thumb", lambda id: send_file(
+        engine.stock_picture(id), "This clip has no picture right now.", "max-age=86400"))
+
     # videos and posts
 
     simple("POST", "/api/batches", engine.make_batch)
@@ -319,11 +336,11 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
     simple("POST", "/api/videos/{id}/edit/save", lambda id, body: engine.save_edit(id))
     simple("DELETE", "/api/videos/{id}/edit", engine.forget_edit)
 
-    @route("GET", "/api/videos/{id}/edit/file")
-    async def preview(request: Request):
-        file = await run_in_threadpool(engine.edit_file, request.path_params["id"], request.query_params.get("n"))
-        return send_file(file, "This preview is not ready yet.")
-
+    asked("/api/videos/{id}/edit/film", lambda id, wish: send_file(engine.film_file(id, wish.get("key")), "This is not ready yet."))
+    asked("/api/videos/{id}/edit/look/{grade}.jpg", lambda id, grade, wish: send_file(
+        engine.look_picture(id, grade, wish), "Try that again."))
+    asked("/api/text.png", lambda wish: Response(
+        engine.text_png(wish), media_type="image/png", headers={"cache-control": "max-age=600"}))
     simple("GET", "/api/videos/{id}/cover", lambda id: send_file(engine.cover_picture(id), "This video has no cover yet."))
     simple("PUT", "/api/videos/{id}/cover", engine.change_cover)
     simple("GET", "/api/videos/{id}/frame/{n}", lambda id, n: send_file(engine.frame_picture(id, n), "Try that again."))

@@ -166,63 +166,102 @@ def _link(link: str | None) -> str:
 
 # --- clip search terms -----------------------------------------------------------------
 
+# Everything searched for is something a camera can see, in one or two plain words, the way stock clips are labelled.
 STOCK_TERMS: dict[str, list[str]] = {
     "city at night": ["city night", "neon street", "city traffic night", "rain window night"],
     "night drive": ["car driving night", "highway night", "tunnel driving", "car headlights"],
     "rave": ["laser lights", "concert crowd", "dj party", "strobe light", "dancing club"],
-    "dark": ["dark smoke", "lightning storm", "foggy forest", "abandoned building"],
+    "dark": ["dark smoke", "abandoned building", "dark tunnel", "lightning storm"],
     "nature": ["mountain drone", "ocean waves", "waterfall", "northern lights"],
     "fast": ["skateboard", "motorcycle", "drift car", "train window", "running street"],
     "abstract": ["abstract neon", "ink in water", "glitch", "particles", "liquid metal"],
     "space": ["galaxy stars", "earth space", "nebula", "moon"],
 }
+MIX = ("rave", "city at night", "night drive", "dark", "fast", "abstract")  # nothing typed: no nature shots for drum & bass
 
-
-# Nobody films "heavy". What a feeling looks like, so that a search for one does not come back with whatever is left.
-_LOUD, _FIGHT = ["mosh pit", "rock concert", "metal band", "concert crowd"], ["angry man", "screaming", "boxing", "fire flames"]
+# Nobody films "heavy": that word finds heavy rain and heavy machines, "energy" finds wind turbines, "wild" finds animals.
+# So for a feeling, or a kind of music, what it looks like is searched, and the word itself only where that is what it shows.
 FEELINGS: dict[tuple[str, ...], list[str]] = {
-    ("anger", "angry", "rage", "fury", "furious", "mad"): [*_FIGHT, "lightning storm"],
-    ("hardcore", "hard", "brutal", "aggressive", "aggression"): ["mosh pit", "boxing", "strobe light", "metal band"],
-    ("heavy", "power", "powerful", "intense"): ["metal band", "explosion", "dark smoke", "boxing"],
-    ("head banging", "headbanging", "headbang", "head bang", "headbanger", "headbangers"): _LOUD,
-    ("energy", "energetic", "hype", "hyped", "wild", "crazy"): ["concert crowd", "dancing club", "strobe light", "parkour"],
-    ("drum and bass", "drum & bass", "dnb", "drum n bass", "neurofunk", "jump up", "dubstep"): [
-        "dj party", "laser lights", "concert crowd", "strobe light"],
-    ("sad", "sadness", "lonely", "melancholy", "heartbreak"): ["rain window", "alone street night", "sad woman", "empty road"],
-    ("chill", "calm", "relaxed", "relaxing", "liquid"): ["night drive", "ocean waves", "city sunset", "slow smoke"],
-    ("scary", "horror", "creepy", "evil", "sinister"): ["horror", "abandoned building", "foggy forest", "dark tunnel"],
-    ("happy", "joy", "fun", "euphoric", "euphoria", "summer"): ["friends party", "festival crowd", "dancing", "confetti"],
-    ("trippy", "psychedelic", "acid"): ["kaleidoscope", "liquid metal", "abstract neon", "ink in water"],
-    ("epic", "cinematic"): ["mountain drone", "storm clouds", "lightning storm", "explosion"],
+    ("anger", "angry", "rage", "raging", "fury", "furious", "mad", "hate", "hatred"): [
+        "angry man", "fire flames", "screaming", "boxing", "punching bag", "lightning storm"],
+    ("hardcore", "hard", "brutal", "harsh", "savage", "raw", "aggressive", "aggression", "violent", "violence", "ruthless"): [
+        "mosh pit", "boxing", "strobe light", "drummer", "martial arts", "explosion"],
+    ("heavy", "power", "powerful", "strong", "strength", "intense", "intensity", "massive", "huge", "big"): [
+        "rock band", "explosion", "drummer", "dark smoke", "welding sparks", "boxing"],
+    ("head banging", "headbanging", "headbang", "head bang", "headbanger", "headbangers", "mosh", "moshing", "mosh pit",
+     "moshpit", "mosh pits", "circle pit", "wall of death"): [
+        "concert crowd", "rock concert", "mosh pit", "electric guitar", "drummer", "festival crowd"],
+    ("hype", "hyped", "energy", "energetic", "wild", "crazy", "insane", "going off", "turnt", "lit"): [
+        "festival crowd", "dancing club", "strobe light", "parkour", "motorcycle", "concert crowd"],
+    ("chaos", "chaotic", "riot", "mayhem", "madness", "insanity", "panic", "destruction", "destroy", "war", "apocalypse"): [
+        "explosion", "glitch", "broken glass", "fire flames", "lightning storm", "crowd running"],
+    ("bass", "heavy bass", "sub", "sub bass", "subwoofer", "808", "drop", "the drop", "bass drop"): [
+        "speaker music", "stage lights", "explosion", "sound waves", "concert crowd", "dj party"],
+    ("drum and bass", "drum & bass", "drum n bass", "drum 'n' bass", "dnb", "d&b", "d'n'b", "jump up", "rollers", "roller",
+     "dubstep", "bass music", "techno", "edm"): [
+        "dj party", "laser lights", "concert crowd", "strobe light", "stage lights", "dancing club"],
+    ("jungle", "junglist", "ragga", "breakbeat", "breaks", "old school", "oldschool", "90s"): [
+        "vinyl record", "dj turntable", "graffiti", "dancing club", "speaker music", "laser lights"],
+    ("neuro", "neurofunk", "techstep", "cyber", "cyberpunk", "futuristic", "industrial", "mechanical", "robotic", "sci fi"): [
+        "glitch", "robot", "neon city", "circuit board", "welding sparks", "laser lights"],
+    ("gritty", "grimy", "grime", "dirty", "filthy", "filth", "nasty", "sick", "underground"): [
+        "graffiti", "abandoned building", "subway", "dark smoke", "strobe light", "urban street"],
+    ("darkness", "darker", "dark vibes", "moody", "gothic", "goth", "mysterious", "mystery", "shadow", "shadows"):
+        STOCK_TERMS["dark"],
+    ("night", "at night", "late night", "midnight", "nighttime", "night city"): STOCK_TERMS["city at night"],
+    ("night ride", "driving at night", "late night drive", "midnight drive", "car at night", "cars at night"):
+        STOCK_TERMS["night drive"],
+    ("speed", "speeding", "adrenaline", "rush"): ["motorcycle", "race car", "parkour", "drift car", "skateboard", "roller coaster"],
+    ("club", "clubbing", "nightclub", "party", "partying", "raving", "warehouse", "warehouse rave"): [
+        "dancing club", "dj party", "disco lights", "laser lights", "concert crowd"],
+    ("scary", "horror", "creepy", "evil", "sinister", "spooky", "demon", "demonic", "hell", "nightmare", "fear", "paranoia"): [
+        "horror", "skull", "abandoned building", "dark tunnel", "fire flames", "dark forest"],
+    ("sad", "sadness", "lonely", "loneliness", "melancholy", "heartbreak", "broken heart", "pain", "depressed", "depression"): [
+        "rain window", "sad woman", "lonely man", "empty street", "candle dark"],
+    ("chill", "calm", "relaxed", "relaxing", "smooth", "liquid", "liquid dnb", "vibes", "vibe", "dreamy"): [
+        "city sunset", "highway night", "rain window", "slow smoke", "ink in water", "ocean waves"],
+    ("happy", "joy", "fun", "euphoric", "euphoria", "summer", "good vibes", "feel good"): [
+        "festival crowd", "friends party", "confetti", "dancing people", "fireworks"],
+    ("trippy", "psychedelic", "acid", "weird", "surreal", "strange"): [
+        "kaleidoscope", "abstract neon", "ink in water", "fractal", "liquid metal", "smoke colorful"],
+    ("epic", "cinematic", "dramatic"): ["storm clouds", "lightning storm", "city aerial", "explosion", "volcano lava"],
+    ("badass", "gangster", "gangsta", "swag", "attitude", "rebel", "punk"): [
+        "motorcycle", "graffiti", "skateboard", "sports car", "tattoo", "smoke man"],
 }
+_KNOWN = {name: terms for names, terms in FEELINGS.items() for name in names} | STOCK_TERMS
+_SMALL = {"a", "an", "the", "in", "on", "at", "of", "to", "with", "for", "from", "by", "into"}
+_AND = r"(?:and|or|&|\+)"
 
 
-def wishes(text: str | None) -> list[list[str]]:
-    """"anger, neon city" is two wishes. For each one its search terms, the best one first."""
+def wishes(text: str | None) -> dict[str, list[str]]:
+    """"anger, neon city" is two wishes. Each one as it was typed, with its search terms, the best one first."""
     out: dict[str, list[str]] = {}
-    for part in re.split(r"[,;\n#/|]+", str(text or "")):
-        for wish in _apart(" ".join(part.split())):
-            seen = next((terms for names, terms in FEELINGS.items() if wish.lower() in names), [])
-            out.setdefault(wish.lower(), STOCK_TERMS.get(wish.lower()) or list(dict.fromkeys([wish, *seen])))
-    return list(out.values())
+    for piece in re.split(r"[,;\n#/|]+", str(text or "")):
+        for wish in _apart(" ".join(piece.split())):
+            if wish.lower() not in map(str.lower, out):
+                out[wish] = list(_KNOWN.get(wish.lower().replace("-", " "), [wish]))
+    return out
 
 
 def _apart(text: str) -> list[str]:
     """Without commas: "anger heavy head banging" is three wishes, because each of them is one that is known. "car driving
-    in the rain" is one."""
-    known = sorted({*STOCK_TERMS, *(name for names in FEELINGS for name in names)}, key=len, reverse=True)
-    pieces = re.split(rf"(?<!\w)({'|'.join(map(re.escape, known))})(?!\w)", text, flags=re.I)
-    found, rest = pieces[1::2], [p for p in map(str.strip, pieces[::2]) if p]
-    if len(found) + len(rest) < 3 or not found:          # "dark forest" and "angry dog" say one thing
+    in the rain" is one, and so are "dark forest" and "angry dog"."""
+    names = "|".join(re.escape(name).replace(r"\ ", r"[\s-]") for name in sorted(_KNOWN, key=len, reverse=True))
+    pieces = [p for p in map(str.strip, re.split(rf"(?<!\w)({names})(?!\w)", text, flags=re.I)) if p]
+    known = [p for p in pieces if p.lower().replace("-", " ") in _KNOWN]
+    others = [p for p in pieces if p not in known]
+    linked = any(re.search(rf"^{_AND}(\s|$)|(^|\s){_AND}$", p, re.I) for p in others)
+    scene = _SMALL & {word for p in others for word in p.lower().split()}
+    if not known or scene or others and not linked and len(pieces) < 3:
         return [text] if text else []
-    return [p for p in map(str.strip, pieces) if p]
+    return [p for p in (re.sub(rf"^{_AND}(\s+|$)|\s+{_AND}$", "", p, flags=re.I) for p in pieces) if p]
 
 
-def in_turns(lists: list[list[str]]) -> list[str]:
+def in_turns(lists) -> list[str]:
     """The first of each, then the second of each, without doubles."""
     return list(dict.fromkeys(t for row in itertools.zip_longest(*lists) for t in row if t))
 
 
 def terms_for(text: str | None) -> list[str]:
     """Search terms for a mood, for the person's own words, or a mix when it is empty."""
-    return in_turns(wishes(text)) or [STOCK_TERMS[mood][0] for mood in ("city at night", "night drive", "rave", "dark")]
+    return in_turns(wishes(text).values() or [STOCK_TERMS[mood] for mood in MIX])

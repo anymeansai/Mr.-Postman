@@ -5,7 +5,7 @@ import wave
 import numpy as np
 import pytest
 
-from postman import beats
+from postman import beats, planner
 
 SR = 44100
 PATTERNS = {                      # 16th-note steps: kicks, snares, quiet snares
@@ -57,6 +57,9 @@ def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=F
             for q in range(0, 16, (4, 4, 2, 1)[k // 2]):
                 hit(snare, at + q * beat / 4, .15 + .05 * k)
             x[i:z] += .01 * (k + 1) * rng.standard_normal(z - i)
+        elif kind == "roll":                             # the fill before a drop: loud snares, still without bass
+            for q in range(16):
+                hit(snare, at + q * beat / 4, .5 + .3 * (q % 4 == 0))
         elif kind != "pad":
             for q in range(0, 16, 2):
                 hit(hat, at + q * beat / 4, .1)
@@ -260,6 +263,53 @@ def test_busy_follows_the_grid_and_old_songs_can_get_it(long, tmp_path):
     assert new["pulse"] == a["pulse"]
     silent = beats.listen_again(save(tmp_path / "silence.wav", np.zeros(SR * 10)), {"bars": 7})
     assert silent["pulse"] == [0.] * 200
+
+
+def test_how_much_goes_on_between_two_places(long):
+    a = beats._analyse_audio(long)
+    halves = beats.between(a, np.arange(0, 4 * a["bars"] + 1, 2))
+    assert np.allclose(halves / halves.max(), beats.busy(a), atol=.001)
+    per_beat = beats.between(a, range(4 * a["bars"] + 1))
+    assert np.allclose((per_beat[::2] + per_beat[1::2]) / 2, halves)     # a mean, however long the stretch is
+    assert len(beats.between(a, [0])) == 0 and beats.between(a, [8, 8, 12])[0] == 0
+    assert np.all(beats.between(a, [-400, -200]) == 0) and np.all(beats.between(a, [9000, 9100]) == 0)   # outside the song
+    assert len(beats.between({**a, "pulse": None}, [0, 4])) == 0 and beats.busy({**a, "bars": 0}) == []
+
+
+# What is in the song, and which speed every bar of it should get. A build is calm, whatever its last bars do.
+SPEEDS = {"pad": {0}, "intro": {0, 1}, "build": {0, 1, 2}, "roll": {2, 3}, "half": {1, 2}, "drop": {3, 4}, "wild": {3, 4}}
+
+
+@pytest.mark.parametrize("parts, edges", [
+    (LONG, {32, 88}),
+    # A stop, and a fill of loud snares, for one bar before the drop. And the drums go out for two bars in the middle of one.
+    ([("intro", 16), ("build", 7), ("pad", 1), ("drop", 16), ("half", 8), ("drop", 8), ("pad", 8)], {23, 24, 40, 48}),
+    ([("intro", 16), ("build", 7), ("roll", 1), ("drop", 16), ("pad", 2), ("drop", 14), ("half", 16), ("drop", 8)], {23, 24, 40, 42, 56, 72}),
+], ids=["long", "stop", "fill"])
+def test_the_parts_of_a_song_are_heard(parts, edges):
+    a = beats._analyse_audio(track(parts=parts)[0])
+    found = planner._song_parts(a)
+    kinds = [kind for kind, n in parts for _ in range(n)]
+    assert [y for y, *_ in found] == [0, *(z for _, z, *_ in found[:-1])] and found[-1][1] == a["bars"]
+    assert edges <= {y for y, *_ in found} and len(found) <= len(parts) + 4
+    wrong = [b for y, z, _, level in found for b in range(y, min(z, len(kinds))) if level not in SPEEDS[kinds[b]]]
+    assert len(wrong) <= 2, (wrong, found)               # an edge may be heard a bar early or late
+
+
+@pytest.mark.parametrize("parts, drops", [
+    # Two bars without drums between two halves of a drop: the second half starts right after them, not two bars later.
+    ([("intro", 16), ("build", 8), ("drop", 16), ("pad", 2), ("wild", 16), ("pad", 16), ("build", 8), ("drop", 16)], [24, 42, 82]),
+    ([("intro", 16), ("build", 8), ("half", 16), ("build", 2), ("drop", 16), ("pad", 16), ("build", 8), ("drop", 16)], [24, 42, 82]),
+    # A bar of drums after a quiet part is only the fill: the bass comes in one bar later.
+    ([("intro", 15), ("roll", 1), ("drop", 32), ("pad", 8)], [16]),
+    # Chords that come in after a quiet start are louder too, but the song has one drop, near its end.
+    ([("intro", 16), ("pad", 32), ("build", 8), ("drop", 8)], [56]),
+], ids=["double", "double half time", "after a fill", "one near the end"])
+def test_a_drop_is_where_the_drums_come_in(parts, drops):
+    x, one, _, bar = track(parts=parts)
+    a = beats._analyse_audio(x)
+    check_shape(a)
+    assert np.allclose((np.array(a["drops"]) - one) / bar, drops, atol=.02) and a["drop_ok"]
 
 
 # ---------------------------------------------------------------- the person's corrections

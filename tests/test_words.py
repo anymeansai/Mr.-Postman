@@ -136,18 +136,43 @@ def test_a_line_that_needs_a_drop():
 def test_terms_for():
     assert words.terms_for("Rave") == words.STOCK_TERMS["rave"]
     assert words.terms_for("  drifting   car ") == ["drifting car"]
-    assert len(words.terms_for("")) >= 3
-    assert all(0 < len(t) <= 91 for terms in words.STOCK_TERMS.values() for t in terms)
+    mix = [words.STOCK_TERMS[mood] for mood in words.MIX]
+    assert words.terms_for("")[:len(mix)] == [terms[0] for terms in mix]  # nothing typed: every mood in its turn
+    assert "nature" in words.STOCK_TERMS and "nature" not in words.MIX
 
 
 def test_every_wish_is_a_search_of_its_own():
     """"anger, hardcore, heavy, head banging" went out as one search, and came back with flowers."""
     asked = words.wishes(" anger, hardcore,heavy ,, Head  Banging")
-    assert [w[0] for w in asked] == ["anger", "hardcore", "heavy", "Head Banging"]
-    assert "boxing" in asked[0] and "mosh pit" in asked[1] and "concert crowd" in asked[3]  # what a feeling looks like
-    assert words.terms_for("anger, heavy")[:2] == ["anger", "heavy"]
-    assert [w[0] for w in words.wishes("anger hardcore heavy head banging")] == ["anger", "hardcore", "heavy", "head banging"]
-    assert [w[0] for w in words.wishes("car driving in the rain")] == ["car driving in the rain"]
-    assert [w[0] for w in words.wishes("dark forest, angry dog")] == ["dark forest", "angry dog"]
-    assert words.wishes("neon city\nrave") == [["neon city"], words.STOCK_TERMS["rave"]] and words.wishes(" , ") == []
-    assert all(0 < len(t) <= 91 and "," not in t for terms in words.FEELINGS.values() for t in terms)
+    assert list(asked) == ["anger", "hardcore", "heavy", "Head Banging"]
+    assert asked["anger"][0] == "angry man" and asked["hardcore"][0] == "mosh pit" and "concert crowd" in asked["Head Banging"]
+    assert words.terms_for("anger, heavy")[:2] == ["angry man", "rock band"]
+    for one in ("car driving in the rain", "dark forest", "angry dog", "black and white", "heavy metal", "neon city"):
+        assert words.wishes(one) == {one: [one]}  # a scene is searched as it is, also with a feeling in it
+    for text, several in (("anger hardcore heavy head banging", ["anger", "hardcore", "heavy", "head banging"]),
+                          ("fire and anger", ["fire", "anger"]), ("Drum and Bass & fire", ["Drum and Bass", "fire"]),
+                          ("dark rave", ["dark", "rave"]), ("neon city\nrave", ["neon city", "rave"]),
+                          ("rage; RAGE, Rage", ["rage"]), ("head-banging #dnb", ["head-banging", "dnb"]), (" , ", []), (None, [])):
+        assert list(words.wishes(text)) == several, text
+
+
+FOR_DRUM_AND_BASS = """anger, rage, fury, hate, hardcore, brutal, aggressive, heavy, power, massive, head banging, headbanging, headbang,
+    mosh, moshing, mosh pit, dark, darkness, evil, horror, creepy, neuro, neurofunk, industrial, cyberpunk, jungle, ragga, breaks, dnb,
+    drum and bass, drum & bass, d&b, jump up, rollers, liquid, bass, sub bass, the drop, hype, energy, crazy, insane, chaos, riot,
+    destruction, night drive, driving at night, midnight, rave, warehouse, party, club, underground, gritty, filthy, speed, adrenaline,
+    trippy, epic, sad, chill, euphoria, badass"""
+
+
+def test_a_feeling_leads_to_things_a_camera_sees():
+    """Nobody labels a clip "heavy" for what a musician means by it: that finds rain and lorries."""
+    not_to_be_seen = set("""anger rage fury hate hardcore brutal aggressive heavy power massive headbanging moshing evil creepy neuro
+        neurofunk jungle ragga breaks dnb rollers bass hype energy crazy insane chaos riot gritty epic chill vibe mood""".split())
+    for wish in map(str.strip, FOR_DRUM_AND_BASS.split(",")):
+        ((typed, terms),) = words.wishes(wish).items()
+        assert typed == wish and len(terms) >= 3, f"{wish} is only searched as it is"
+        assert not [t for t in terms if {*t.split()} & not_to_be_seen], (wish, terms)
+    names = [name for names in words.FEELINGS for name in names]
+    assert len(names) == len(set(names)) and not {*names} & {*words.STOCK_TERMS}, "one would hide the other"
+    for terms in (*words.FEELINGS.values(), *words.STOCK_TERMS.values()):
+        assert len(terms) == len(set(terms)) >= 3
+        assert all(0 < len(t) <= 40 and t == t.lower() and len(t.split()) <= 3 for t in terms)

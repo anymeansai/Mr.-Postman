@@ -294,6 +294,8 @@ def test_choose(box):
     assert mix[1] == "pixabay-0.mp4" and len(mix) == 5
     assert len(names("mix")) == 6 == len(set(names("mix")))
     assert len(names("mix", [], {}, {"stock": []})) == 4  # Pixabay was down: their own still work
+    known = [by_name["mine0.mp4"], by_name["pixabay-0.mp4"]]  # what is known is enough for somebody who cannot wait
+    assert names("folder", [], {}, {"clips": known}) == ["mine0.mp4"] and len(names("mix", [], {}, {"clips": known})) == 2
 
 
 def test_choose_explains_when_there_is_nothing(box):

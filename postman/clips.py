@@ -369,11 +369,12 @@ def choose(mode: str, ids: list[str] | None = None, analysis: dict | None = None
     mix     both, taking turns
 
     options: "stock" = the clips pixabay.fetch() returned for this batch. Without it, every
-    Pixabay clip on disk counts, or those saved for options["stock_term"] when that is set.
+    Pixabay clip on disk counts, or those saved for options["stock_term"] when that is there.
+    "clips" = what is in the folder as far as it is known, for when nobody can wait for reading it.
     `analysis` is part of the contract and not needed here.
     """
     options = options or {}
-    everything = scan()
+    everything = scan() if options.get("clips") is None else options["clips"]
     if mode == "pick":
         by_id = {c["id"]: c for c in everything}
         chosen = [by_id[i] for i in dict.fromkeys(ids or ()) if i in by_id]
@@ -395,7 +396,7 @@ def choose(mode: str, ids: list[str] | None = None, analysis: dict | None = None
     stock = options.get("stock")
     if stock is None:
         stock = [c for c in everything if c["source"] == "pixabay"]
-        if options.get("stock_term"):
+        if "stock_term" in options:  # "" is the mix, and not what other searches brought
             from . import pixabay, words
             fitting = {c["id"] for c in pixabay.saved(words.terms_for(options["stock_term"]))}
             stock = [c for c in stock if c["id"] in fitting] or stock

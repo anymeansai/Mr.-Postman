@@ -1,10 +1,14 @@
-"""Draws what sits on top of the footage: the hook text and the cover art.
+"""Draws what lies on top of the pictures: the texts and the artwork.
 
-All sizes are written for a 1080 x 1920 frame and scaled to the frame that is asked for.
+All sizes are written in units: a frame is 1080 x 1920 of them, however many pixels it has.
 Everything is drawn at double size and shrunk, which is what makes the edges smooth.
+
+There is one way to draw each thing, `_draw_text` and `_draw_art`: a window of any size that knows where the middle of the
+thing is. The pictures for the editor and the ones in the video both come from it, so they are the same.
 """
 
 import io
+import math
 import os
 import re
 import unicodedata
@@ -13,14 +17,17 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
+import numpy as np
+from PIL import Image, ImageChops, ImageCms, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
 
 from .ff import FFError
 
 FONTS = Path(__file__).parent / "fonts"
 SAFE = (90, 230, 890, 1380)      # the apps put their own buttons and captions outside this
 COMPACT = 530                    # how tall a hook should get, unless that makes a long one too small to read
+WIDE, TALL = 1080, 1920
 SS = 2                           # drawing scale
+MOST = 10e6                      # pixels of one drawing. Only huge things need more, and those get less than double size
 Image.MAX_IMAGE_PIXELS = 400_000_000  # labels ask for huge covers; Pillow's default refuses them
 
 
@@ -32,14 +39,21 @@ class Style:
     pad_x: float = 0.0           # room around the letters, as a share of the text size
     pad_y: float = 0.0
     upper: bool = False
+    stroke: float = 0.0          # the edge around the letters
+    spill: tuple = (0.36, 0.24)  # how far the shadow or the glow comes out, sideways and up, all of these as a share of the
+                                 # text size. No more than needed: the editor draws its frame there
 
 
 STYLES = {
-    "outline": Style("ArchivoBlack-Regular.ttf", 108, 1.10, 0.10, 0.10),
-    "white_box": Style("ArchivoBlack-Regular.ttf", 76, 1.42, 0.38, 0.0),
-    "black_box": Style("Poppins-ExtraBoldItalic.ttf", 82, 1.38, 0.38, 0.0),
-    "big_center": Style("Anton-Regular.ttf", 330, 1.10, 0.05, 0.05, upper=True),
+    "outline": Style("ArchivoBlack-Regular.ttf", 108, 1.10, 0.10, 0.10, stroke=0.085),
+    "white_box": Style("ArchivoBlack-Regular.ttf", 76, 1.42, 0.38, 0.0, spill=(0.45, 0.45)),
+    "black_box": Style("Poppins-ExtraBoldItalic.ttf", 82, 1.38, 0.38, 0.0, spill=(0.45, 0.45)),
+    "big_center": Style("Anton-Regular.ttf", 330, 1.10, 0.05, 0.05, upper=True, stroke=0.018, spill=(0.28, 0.24)),
+    "plain": Style("ArchivoBlack-Regular.ttf", 104, 1.12, 0.06, 0.06, spill=(0.34, 0.24)),
+    "neon": Style("Poppins-ExtraBoldItalic.ttf", 104, 1.18, 0.10, 0.06, spill=(0.44, 0.34)),
 }
+NEON = "#ff2e93"
+WHITE, BLACK = (255, 255, 255), (8, 8, 10)
 SMALLEST = 30
 READABLE = 54
 # Only for letters our own fonts do not have (Cyrillic, Japanese, ...).
@@ -50,7 +64,7 @@ OTHER_FONTS = (
 
 
 @lru_cache(maxsize=256)
-def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
+def _font(path: str, size: float) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(path, size, layout_engine=ImageFont.Layout.BASIC)
 
 
@@ -72,7 +86,7 @@ def _clean(text: str, style: Style) -> tuple[str, str]:
     font = max(options, key=lambda f: sum(_has(f, c) for c in letters))  # the first one wins a tie: the style's own font
     lines = [" ".join("".join(c for c in line if c.isspace() or c == "\u200c" or _has(font, c)).split()) for line in text.splitlines()]
     # The half-space of Persian (200c) is never seen itself, but the letters on both sides of it must not join.
-    return _join("\n".join(line for line in lines if line), font).replace("\u200c", ""), font
+    return _join("\n".join(lines).strip("\n"), font).replace("\u200c", ""), font
 
 
 # ---------------------------------------------------------------- Hebrew and Arabic
@@ -183,27 +197,28 @@ def _wrap(text: str, font, width: float, split: bool) -> list[str] | None:
                 lines.append(word[:cut])
                 word = word[cut:]
             line = word
-        lines.append(line)
-    return [line for line in lines if line]
+        lines.append(line)  # an empty one is a gap that somebody made
+    return lines
 
 
-def _fit(text: str, face: str, style: Style, box) -> tuple[list[str], int]:
-    """The biggest text that fits the box. Words are only split, or dropped at the end, when nothing else works."""
-    room_w, room_h = box[2] - box[0], box[3] - box[1]
+def _fit(text: str, face: str, style: Style, box, whole: bool) -> tuple[list[str], int]:
+    """The biggest text that fits the box. whole: lines that somebody typed stay whole while that can be read. Words are only
+    split, or dropped at the end, when nothing else works."""
+    room_w, room_h, typed = box[2] - box[0], box[3] - box[1], whole * text.count("\n")
 
-    def lines_at(size: int, split: bool) -> list[str] | None:
+    def lines_at(size: int, split: bool, most: int) -> list[str] | None:
         lines = _wrap(text, _font(face, size), room_w - 2 * style.pad_x * size, split)
-        return lines if lines and (len(lines) * style.line + 2 * style.pad_y) * size <= room_h else None
+        return lines if lines and len(lines) <= most and (len(lines) * style.line + 2 * style.pad_y) * size <= room_h else None
 
     while True:
-        for split in (False, True):
-            if not lines_at(SMALLEST, split):
+        for split, most, least in ((False, typed and typed + 1, READABLE), (False, 999, SMALLEST), (True, 999, SMALLEST)):
+            if not lines_at(least, split, most):
                 continue
-            size, too_big = SMALLEST, style.biggest + 1
+            size, too_big = least, style.biggest + 1
             while too_big - size > 1:
                 mid = (size + too_big) // 2
-                size, too_big = (mid, too_big) if lines_at(mid, split) else (size, mid)
-            lines, font = lines_at(size, split), _font(face, size)
+                size, too_big = (mid, too_big) if lines_at(mid, split, most) else (size, mid)
+            lines, font = lines_at(size, split, most), _font(face, size)
             low, high = 0.0, room_w - 2 * style.pad_x * size  # squeeze the lines to even lengths: no lonely last word
             while high - low > 4:
                 mid = (low + high) / 2
@@ -225,74 +240,124 @@ def _layer(mask: Image.Image, colour, strength: float = 1.0) -> Image.Image:
     return out
 
 
-def _shadow(mask: Image.Image, blur: float, drop: float, strength: float) -> Image.Image:
+def _shadow(mask: Image.Image, blur: float, drop: float, strength: float, colour=(0, 0, 0)) -> Image.Image:
     small = mask.resize((mask.width // 8, mask.height // 8), Image.BOX)  # a blur this soft needs no detail
     small = small.filter(ImageFilter.GaussianBlur(blur / 8)).resize(mask.size, Image.BICUBIC)
-    return _layer(ImageChops.offset(small, 0, round(drop)), (0, 0, 0), strength)
+    fallen = Image.new("L", mask.size, 0)
+    fallen.paste(small, (0, round(drop)))
+    return _layer(fallen, colour, strength)
 
 
-def hook_png(hook: dict, w: int = 1080, h: int = 1920, box: tuple | None = None) -> Image.Image:
-    """The hook as a see-through picture the size of the frame. `box` narrows where it may go (1080 x 1920 units)."""
-    style_name = hook.get("style") if hook.get("style") in STYLES else "outline"
-    style, pos = STYLES[style_name], hook.get("pos") or "top"
-    text, face = _clean(hook.get("text", ""), style)
+def _light(colour) -> float:
+    """How bright a colour is for the eye, 0 to 1."""
+    r, g, b = ((v / 255) ** 2.2 for v in colour)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+@dataclass(frozen=True)
+class _Block:
+    """A text at size 1: its lines and how big they are. Scaling only makes this bigger, so no word ever jumps to another line."""
+    style: str
+    face: str
+    lines: tuple                 # as they stand from left to right
+    size: int
+    widths: tuple
+    wide: float                  # all of it, in units, without the shadow
+    tall: float
+
+
+@lru_cache(maxsize=256)
+def _block(text: str, style_name: str, pos: str, box: tuple, whole: bool = True) -> _Block | None:
+    style = STYLES[style_name]
+    text, face = _clean(text, style)
     if not text:
-        return Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    box = box or SAFE
-    box = (box[0] + 1, box[1] + 1, box[2] - 1, box[3] - 1)  # smoothing the edges can add a pixel
-    lines, size = _fit(text, face, style, (*box[:3], min(box[3], box[1] + COMPACT)))
+        return None
+    if not whole:
+        text = re.sub("\n+", "\n", text)
+    lines, size = _fit(text, face, style, (*box[:3], min(box[3], box[1] + COMPACT)), whole)
     if (style_name, pos) == ("big_center", "center") or size < READABLE:
-        lines, size = _fit(text, face, style, box)
-
+        lines, size = _fit(text, face, style, box, whole)
     side = _side(text)
-    lines = [_drawn(line, side) for line in lines]
-    font = _font(face, size * SS)
-    widths = [font.getlength(line) for line in lines]
-    step, pad_x = style.line * size * SS, style.pad_x * size * SS
-    block_w, block_h = max(widths) + 2 * pad_x, len(lines) * step + 2 * style.pad_y * size * SS
-    # In the middle of the frame when it fits there, otherwise just far enough left to clear the buttons.
-    middle = min(540 * SS, box[2] * SS - block_w / 2)
-    y0 = {"top": box[1] * SS, "bottom": box[3] * SS - block_h}.get(pos, ((box[1] + box[3]) * SS - block_h) / 2)
-    cap = -font.getbbox("H", anchor="ls")[1]
-    spill = size * 1.2 * SS  # room for the shadow
-    strip = int(y0 - spill) // 8 * 8  # only this part of the frame is drawn; steps of 8 keep it sharp when shrunk
-    y0 -= strip
-    base = [y0 + style.pad_y * size * SS + step * i + (step + cap) / 2 for i in range(len(lines))]
+    lines = tuple(_drawn(line, side) for line in lines)
+    widths = tuple(_font(face, size * SS).getlength(line) / SS for line in lines)
+    return _Block(style_name, face, lines, size, widths, max(widths) + 2 * style.pad_x * size,
+                  (len(lines) * style.line + 2 * style.pad_y) * size)
 
-    canvas = (1080 * SS, (int(block_h + 2 * spill) // 8 + 2) * 8)
-    ink = Image.new("L", canvas, 0)
-    pen = ImageDraw.Draw(ink)
-    stroke = {"outline": 0.085, "big_center": 0.018}.get(style_name, 0) * size * SS
-    for line, y in zip(lines, base):
-        pen.text((middle, y), line, fill=255, font=font, anchor="ms")
 
-    art = Image.new("RGBA", canvas, (0, 0, 0, 0))
-    if stroke:
-        edge = Image.new("L", canvas, 0)
-        pen = ImageDraw.Draw(edge)
-        for line, y in zip(lines, base):
-            pen.text((middle, y), line, fill=255, font=font, anchor="ms", stroke_width=round(stroke), stroke_fill=255)
-        art.alpha_composite(_shadow(edge, size * 0.16 * SS, size * 0.05 * SS, 0.75))
-        art.alpha_composite(_layer(edge, (0, 0, 0)))
-        art.alpha_composite(_layer(ink, (255, 255, 255)))
+def _draw_text(block: _Block, colour: str | None, px: float, at: tuple, canvas: tuple, ss: int = SS) -> Image.Image:
+    """A window of `canvas` pixels with the text in it. `at`: where its middle is. px: pixels for a unit, its own size counted in."""
+    style, size, f = STYLES[block.style], block.size, _finer(px, canvas, ss)
+    u = px * f                                               # what is drawn for one unit
+    wide, tall = (math.ceil(n * f / 8) * 8 for n in canvas)  # steps of 8 keep the shadow the same, wherever the window is
+    middle, top = round(at[0] * f, 3), round(at[1] * f - block.tall * u / 2, 3)
+    step, em = style.line * size * u, size * u
+    font = _font(block.face, em)
+    cap = -_font(block.face, size * SS).getbbox("H", anchor="ls")[1] * u / SS
+    base = [top + style.pad_y * em + step * i + (step + cap) / 2 for i in range(len(block.lines))]
+    own = ImageColor.getrgb(colour) if colour else None
+    dark = own is not None and _light(own) < 0.05             # dark letters in a black edge are a black patch, so then the edge is white
+
+    def letters(**how) -> Image.Image:
+        mask = Image.new("L", (wide, tall), 0)
+        pen = ImageDraw.Draw(mask)
+        for line, y in zip(block.lines, base):
+            pen.text((middle, y), line, fill=255, font=font, anchor="ms", **how)
+        return mask
+
+    ink, layers = letters(), []
+    if block.style == "plain":
+        behind = WHITE if dark else (0, 0, 0)
+        layers = [_shadow(ink, em * 0.05, em * 0.03, 0.55, behind), _shadow(ink, em * 0.17, em * 0.05, 0.75, behind), _layer(ink, own or WHITE)]
+    elif block.style == "neon":
+        own = own or ImageColor.getrgb(NEON)
+        pale = tuple(round(v + (255 - v) * 0.86) for v in own)
+        core = ink.filter(ImageFilter.GaussianBlur(em * 0.035)).point([max(0, min(255, round((v - 150) * 3.2))) for v in range(256)])
+        layers = [_shadow(ink, em * 0.24, em * 0.03, 0.5), _shadow(ink, em * 0.24, 0, 1, own), _shadow(ink, em * 0.09, 0, 1, own),
+                  _layer(ink, own), _layer(ImageChops.multiply(core, ink), pale)]
+    elif style.stroke:
+        around = round(style.stroke * size * SS) * u / SS
+        edge = letters(stroke_width=around, stroke_fill=255)
+        layers = [_shadow(edge, em * 0.16, em * 0.05, 0.75), _layer(edge, WHITE if dark else (0, 0, 0)), _layer(ink, own or WHITE)]
     else:
-        halves = [x / 2 + pad_x for x in widths]
+        halves = [x * u / 2 + style.pad_x * em if x else 0 for x in block.widths]
         for _ in halves:  # boxes of nearly the same width look like a mistake: make them the same
             for i in range(1, len(halves)):
-                if abs(halves[i] - halves[i - 1]) < size * 0.45 * SS:
+                if halves[i] and halves[i - 1] and abs(halves[i] - halves[i - 1]) < em * 0.45:
                     halves[i] = halves[i - 1] = max(halves[i], halves[i - 1])
-        slab = Image.new("L", canvas, 0)
+        slab = Image.new("L", (wide, tall), 0)
         pen = ImageDraw.Draw(slab)
         for i, half in enumerate(halves):
-            pen.rectangle((middle - half, y0 + step * i, middle + half, y0 + step * (i + 1)), fill=255)
-        slab = _blob(slab, size * 0.17 * SS)
-        dark = style_name == "black_box"
-        art.alpha_composite(_shadow(slab, size * 0.3 * SS, size * 0.08 * SS, 0.35))
-        art.alpha_composite(_layer(slab, (8, 8, 10) if dark else (255, 255, 255)))
-        art.alpha_composite(_layer(ink, (255, 255, 255) if dark else (8, 8, 10)))
-    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    out.paste(art.resize((w, max(1, round(canvas[1] * h / (1920 * SS)))), Image.LANCZOS), (0, round(strip * h / (1920 * SS))))
-    return out
+            if half:
+                pen.rectangle((middle - half, top + step * i, middle + half, top + step * (i + 1)), fill=255)
+        slab = _blob(slab, em * 0.17)
+        own = own or (BLACK if block.style == "black_box" else WHITE)
+        layers = [_shadow(slab, em * 0.3, em * 0.08, 0.35), _layer(slab, own), _layer(ink, BLACK if _light(own) > 0.3 else WHITE)]
+    art = layers[0]
+    for layer in layers[1:]:
+        art.alpha_composite(layer)
+    across, up = (n * size * px for n in style.spill)
+    return _ended(_shrunk(art, f, canvas), at, block.wide * px / 2 + across, block.tall * px / 2 + up, up * 0.4)
+
+
+def _finer(px: float, canvas: tuple, ss: int) -> float:
+    """How many pixels are drawn for each one that is asked for."""
+    f = ss * max(1, 1 / px)
+    return f if canvas[0] * canvas[1] * f * f <= MOST else max(1, min(f, math.sqrt(MOST / canvas[0] / canvas[1])))
+
+
+def _shrunk(img: Image.Image, f: float, canvas: tuple) -> Image.Image:
+    return img.resize(canvas, Image.LANCZOS, (0, 0, canvas[0] * f, canvas[1] * f)) if f != 1 else img.crop((0, 0, *canvas))
+
+
+def _ended(img: Image.Image, at: tuple, half_w: float, half_h: float, soft: float) -> Image.Image:
+    """Lets the shadow run out before the edge of the picture, however far it would reach by itself."""
+    def share(n, middle, half):
+        x = np.arange(n) + 0.5
+        return ((half - np.abs(x - middle)) / soft).clip(0, 1)
+    fade = np.outer(share(img.height, at[1], half_h), share(img.width, at[0], half_w))
+    if fade.min() < 1:
+        img.putalpha(Image.fromarray(np.rint(np.asarray(img.getchannel("A")) * fade).astype(np.uint8)))
+    return img
 
 
 # ---------------------------------------------------------------- cover art
@@ -313,6 +378,9 @@ CARDS = {
     "endcard": Card(780, (540, 980), radius=20, hook_box=(190, 230, 890, 550)),
     "poster": Card(560, (540, 1010), border=22, tilt=4.0, hook_box=(190, 230, 890, 650)),
 }
+
+
+ART_SPILL = 0.085                # how far the shadow of the artwork comes out, as a share of its size
 
 
 def open_cover(path, side: int, what: str = "cover art", whole: bool = False) -> Image.Image:
@@ -358,34 +426,201 @@ def open_cover(path, side: int, what: str = "cover art", whole: bool = False) ->
     return img
 
 
-def cover_png(cover_path, layout: str, w: int = 1080, h: int = 1920) -> Image.Image | None:
-    """The cover art for a layout as a see-through picture the size of the frame. None when there is nothing to show."""
-    card = CARDS.get(layout)
-    if not card or not cover_path:
-        return None
-    side = card.size * SS
-    img = open_cover(cover_path, side)
+@lru_cache(maxsize=4)
+def _kept_cover(path: str, changed: int, side: int) -> Image.Image:
+    return open_cover(path, side)
+
+
+def _artwork(path, side: int) -> Image.Image:
+    """Opening a big picture takes a while, and while somebody scales the artwork it is needed again and again."""
+    changed = os.stat(path).st_mtime_ns if os.path.isfile(path) else 0
+    return _kept_cover(str(path), changed, side)
+
+
+def _card_size(card: Card, path) -> tuple[float, float]:
+    """How wide and tall the artwork is in its layout, in units, border and tilt and all. A square one when it is gone."""
+    try:
+        w, h = _artwork(path, card.size * SS).size
+    except FFError:
+        w = h = 1
+    w, h = (n * card.size / max(w, h) + 2 * card.border for n in (w, h))
+    cos, sin = math.cos(math.radians(card.tilt)), math.sin(math.radians(card.tilt))
+    return w * cos + h * sin, w * sin + h * cos
+
+
+def _draw_art(path, layout: str, px: float, at: tuple, canvas: tuple, ss: int = SS) -> Image.Image:
+    """A window of `canvas` pixels with the artwork in it, like _draw_text."""
+    card = CARDS[layout]
+    f = max(min(_finer(px, canvas, ss), 1.4 * math.sqrt(MOST) / card.size / px), 1)
+    u = px * f
+    side = card.size * u
+    img = _artwork(path, card.size * SS * 2 ** max(0, math.ceil(math.log2(side / card.size / SS) - 1e-6)))
     scale = side / max(img.size)
     img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
     mask = Image.new("L", img.size, 255)
     if card.radius:
         mask = Image.new("L", img.size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, img.width - 1, img.height - 1), card.radius * SS, fill=255)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, img.width - 1, img.height - 1), card.radius * u, fill=255)
     if card.border:
-        edge = card.border * SS
-        img = ImageOps.expand(img, edge, (252, 252, 250))
+        img = ImageOps.expand(img, round(card.border * u), (252, 252, 250))
         mask = Image.new("L", img.size, 255)
     piece = img.convert("RGBA")
     piece.putalpha(mask)
     if card.tilt:
         piece = ImageOps.expand(piece, 4, (252, 252, 250, 0)).rotate(card.tilt, Image.BICUBIC, expand=True)
 
-    at = (round(card.middle[0] * SS - piece.width / 2), round(card.middle[1] * SS - piece.height / 2))
-    shape = Image.new("L", (1080 * SS, 1920 * SS), 0)
-    shape.paste(piece.getchannel("A"), at)
-    art = _shadow(shape, card.size * 0.055 * SS, card.size * 0.03 * SS, 0.6)
-    art.alpha_composite(piece, at)
-    return art.resize((w, h), Image.LANCZOS)
+    whole = Image.new("RGBA", tuple(math.ceil(n * f / 8) * 8 for n in canvas), (0, 0, 0, 0))
+    whole.paste(piece, (round(at[0] * f - piece.width / 2), round(at[1] * f - piece.height / 2)))
+    art = _shadow(whole.getchannel("A"), side * 0.055, side * 0.03, 0.6)
+    art.alpha_composite(whole)
+    spill, (w, h) = ART_SPILL * card.size * px, _card_size(card, path)
+    return _ended(_shrunk(art, f, canvas), at, w * px / 2 + spill, h * px / 2 + spill, spill * 0.6)
+
+
+# ---------------------------------------------------------------- where things are, and how they lie on the picture
+
+def _shape(thing: dict, kind: str, cover=None, box: tuple | None = None):
+    """What there is to draw, where its middle is by itself, and how big it is with its shadow: all in units, at size 1.
+    None for the first when there is nothing. box: the room that 1.1 had for the words, and then its lines too."""
+    if kind == "art":
+        card = CARDS.get(thing.get("layout"))
+        if not card or not cover:
+            return None, (WIDE / 2, TALL / 2), (0, 0)
+        w, h = _card_size(card, cover)
+        return thing["layout"], card.middle, tuple(n + 2 * ART_SPILL * card.size for n in (w, h))
+    style_name, pos = thing.get("style") if thing.get("style") in STYLES else "outline", thing.get("pos") or "top"
+    whole, box = not box, box or SAFE
+    box = (box[0] + 1, box[1] + 1, box[2] - 1, box[3] - 1)  # smoothing the edges can add a pixel
+    block = _block(thing.get("text") or "", style_name, pos, box, whole)
+    wide, tall = (block.wide, block.tall) if block else (0, STYLES[style_name].biggest)
+    top = {"top": box[1], "bottom": box[3] - tall}.get(pos, (box[1] + box[3] - tall) / 2)
+    # In the middle of the frame when it fits there, otherwise just far enough left to clear the buttons.
+    middle = min(WIDE / 2, box[2] - wide / 2), top + tall / 2
+    if not block:
+        return None, middle, (0, 0)
+    across, up = STYLES[style_name].spill
+    return block, middle, (wide + 2 * across * block.size, tall + 2 * up * block.size)
+
+
+def _place(thing: dict, middle: tuple) -> tuple[float, float]:
+    return tuple(m if thing.get(k) is None else thing[k] * n for k, m, n in zip("xy", middle, (WIDE, TALL)))
+
+
+def placed(thing: dict, plan: dict, kind: str = "text") -> dict:
+    """Where a text or the artwork is: its middle, and how wide and tall its picture is before it is turned."""
+    _, middle, (w, h) = _shape(thing, kind, plan.get("cover_path"))
+    (x, y), size = _place(thing, middle), thing.get("size") or 1
+    return {"x": x / WIDE, "y": y / TALL, "w": w * size / WIDE, "h": h * size / TALL}
+
+
+def meets(text: dict, plan: dict) -> bool:
+    """Do these words lie on the artwork? Their shadows and the air above and below the letters may. Nothing counts as turned."""
+    cover, path = plan.get("cover") or {}, plan.get("cover_path")
+    (block, at, _), (layout, middle, _) = _shape(text, "text"), _shape(cover, "art", path)
+    if not block or not layout:
+        return False
+    sizes = zip((block.wide, block.tall - .3 * block.size), _card_size(CARDS[layout], path))
+    return all(abs(a - b) < (m * (text.get("size") or 1) + n * (cover.get("size") or 1)) / 2
+               for a, b, (m, n) in zip(_place(text, at), _place(cover, middle), sizes))
+
+
+def without_room(text: dict, box: tuple) -> dict:
+    """Up to 1.1 the words had a smaller room next to the artwork. The same words, just as they looked in it, said the way of
+    today: how big, where, and with a new line where they had one."""
+    (old, (x, y), _), (now, middle, _) = _shape(text, "text", box=box), _shape(text, "text")
+    if not old or (old, x, y) == (now, *middle):
+        return text
+    words, room = text["text"].split(), [len(line.split()) for line in old.lines]
+    drawn = [bool(_clean(word, STYLES[old.style])[0]) for word in words]     # an emoji is not
+    if old.lines != now.lines and sum(drawn) == sum(room):                   # not when a word was cut in two
+        typed = ""
+        for word, seen in zip(words, drawn):
+            if seen and not room[0]:
+                room, typed = room[1:], typed + "\n"
+            room[0] -= seen
+            typed += word if typed[-1:] in ("", "\n") else " " + word
+        text = {**text, "text": typed}
+        now = _shape(text, "text")[0]
+    return {**text, "size": round(min(old.tall / now.tall, old.wide / now.wide), 4), "x": round(x / WIDE, 4), "y": round(y / TALL, 4)}
+
+
+def _drawn_thing(what, thing: dict, cover, px: float, at: tuple, canvas: tuple, ss: int = SS) -> Image.Image:
+    if isinstance(what, _Block):
+        return _draw_text(what, thing.get("color"), px, at, canvas, ss)
+    return _draw_art(cover, what, px, at, canvas, ss)
+
+
+def _cut_out(thing: dict, kind: str, k: float, cover=None) -> Image.Image:
+    what, _, (w, h) = _shape(thing, kind, cover)
+    if not what:
+        return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+    px = k * (thing.get("size") or 1)
+    px = min(px, math.sqrt(4 * MOST / w / h))              # nobody has a screen for more
+    canvas = max(1, round(w * px)), max(1, round(h * px))
+    return _drawn_thing(what, thing, cover, px, (canvas[0] / 2, canvas[1] / 2), canvas)
+
+
+def text_png(text: dict, k: float = 1.0) -> Image.Image:
+    """Only the text, cut out, k pixels for a unit of the frame. Its middle is the middle of the picture. Not turned."""
+    return _cut_out(text, "text", k)
+
+
+def art_png(cover_path, art: dict, k: float = 1.0) -> Image.Image:
+    """The same for the artwork, in its layout."""
+    return _cut_out(art, "art", k, cover_path)
+
+
+def hook_png(hook: dict, w: int = 1080, h: int = 1920) -> Image.Image:
+    """The words as a see-through picture the size of the frame."""
+    out, there = Image.new("RGBA", (w, h), (0, 0, 0, 0)), on_frame(hook, "text", w, h)
+    if there:
+        out.paste(*there)
+    return out
+
+
+def on_frame(thing: dict, kind: str, w: int, h: int, cover=None, box: tuple | None = None, grow: float = 1.0) -> tuple[Image.Image, tuple] | None:
+    """The part of a frame of w x h pixels that has the thing on it, exactly as it lies there, and where that part starts.
+    None when nothing of it is in sight. grow: a bit bigger or smaller, for a move."""
+    what, middle, (tw, th) = _shape(thing, kind, cover, box)
+    if not what:
+        return None
+    k, size, turn = w / WIDE, thing.get("size") or 1, math.radians(thing.get("turn") or 0)
+    x, y = (n * k for n in _place(thing, middle))
+    cos, sin = math.cos(turn), math.sin(turn)
+    half = [size * grow * k * n / 2 for n in (tw, th)]
+    reach = abs(half[0] * cos) + abs(half[1] * sin), abs(half[0] * sin) + abs(half[1] * cos)
+    # Only what can be seen is drawn, with a rim for the shadow of what is just outside. Steps of 8: see _draw_text.
+    rim = 64
+    x0, y0 = (math.floor(max(m - r, -rim) / 8) * 8 for m, r in zip((x, y), reach))
+    x1, y1 = (math.ceil(min(m + r, n + rim) / 8) * 8 for m, r, n in zip((x, y), reach, (w, h)))
+    if x1 <= 0 or y1 <= 0 or x0 >= w or y0 >= h:
+        return None
+    canvas, px = (x1 - x0, y1 - y0), k * size
+    if grow == 1 and not turn:
+        img = _drawn_thing(what, thing, cover, px, (x - x0, y - y0), canvas)
+    else:
+        img = _moved(what, thing, cover, px, (tw, th), (x - x0, y - y0), canvas, (cos / grow, sin / grow))
+    seen = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)
+    return img.crop((seen[0] - x0, seen[1] - y0, seen[2] - x0, seen[3] - y0)), seen[:2]
+
+
+@lru_cache(maxsize=4)
+def _upright(what, colour, cover, changed, px: float, canvas: tuple, ss: int) -> Image.Image:
+    return _drawn_thing(what, {"color": colour}, cover, px, (canvas[0] / 2, canvas[1] / 2), canvas, ss)
+
+
+def _moved(what, thing: dict, cover, px: float, size: tuple, at: tuple, canvas: tuple, lean: tuple) -> Image.Image:
+    """The thing turned, or a bit bigger or smaller, from an upright picture of it. What stands still is turned at double
+    size and shrunk, or its edges would show steps."""
+    (cos, sin), changed = lean, os.stat(cover).st_mtime_ns if cover and os.path.isfile(cover) else 0
+    far = max(math.dist(at, corner) for corner in ((0, 0), (canvas[0], 0), (0, canvas[1]), canvas)) / 0.75
+    s = 2 if abs(math.hypot(cos, sin) - 1) < 1e-9 and 4 * canvas[0] * canvas[1] < MOST else 1
+    source = tuple(max(2, 2 * math.ceil(min(n * px / 2, far) * s)) for n in size)
+    img = _upright(what, thing.get("color"), cover, changed, px * s, source, SS // s)
+    wide, tall = canvas[0] * s, canvas[1] * s
+    left, top = source[0] / 2 - (at[0] * cos + at[1] * sin) * s, source[1] / 2 - (at[1] * cos - at[0] * sin) * s
+    img = img.transform((wide, tall), Image.AFFINE, (cos, sin, left, -sin, cos, top), Image.BICUBIC)
+    return img.reduce(s) if s > 1 else img
 
 
 # ---------------------------------------------------------------- the cover of the post
@@ -408,6 +643,26 @@ def save_jpg(img: Image.Image, out_jpg, limit: int = 1_950_000) -> str:
     return str(out)
 
 
+def behind(img: Image.Image, w: int, h: int, small: int = 1) -> Image.Image:
+    """A picture that fills the frame with a blurred and darkened copy of itself. small: that many times smaller."""
+    back = ImageOps.fit(img, (w // 8, h // 8), Image.BILINEAR).filter(ImageFilter.GaussianBlur(w / 8 * 0.045))
+    return back.resize((w // small, h // small), Image.BICUBIC).point([round(v * 0.55) for v in range(256)] * 3)
+
+
+def hung(img: Image.Image, w: int, h: int, share: tuple) -> Image.Image:
+    """A whole picture in the middle of a clear frame, no wider and taller than that share of it, with a soft shadow."""
+    whole = ImageOps.contain(img, (round(w * share[0]), round(h * share[1])), Image.LANCZOS)
+    mask = Image.new("L", (whole.width * SS, whole.height * SS), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), w * 0.016 * SS, fill=255)
+    piece = whole.convert("RGBA")
+    piece.putalpha(mask.resize(whole.size, Image.BOX))
+    front = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    front.paste(piece, ((w - whole.width) // 2, (h - whole.height) // 2))
+    out = _shadow(front.getchannel("A"), w * 0.045, w * 0.02, 0.7)
+    out.alpha_composite(front)
+    return out
+
+
 def post_cover(source_picture, out_jpg, w: int = 1080, h: int = 1920) -> str:
     """Somebody's own picture, or the artwork, as the upright picture that people see on the profile."""
     img = open_cover(source_picture, max(w, h), "picture", whole=True)
@@ -415,8 +670,7 @@ def post_cover(source_picture, out_jpg, w: int = 1080, h: int = 1920) -> str:
     if kept >= 0.7:  # upright, like a photo from a phone: fills the frame, and hardly anything is cut off
         return save_jpg(ImageOps.fit(img, (w, h), Image.LANCZOS), out_jpg)
     # Anything else sits whole in the middle, on a blurred and darkened copy of itself.
-    back = ImageOps.fit(img, (w // 8, h // 8), Image.BILINEAR).filter(ImageFilter.GaussianBlur(w / 8 * 0.045))
-    back = back.resize((w, h), Image.BICUBIC).point([round(v * 0.55) for v in range(256)] * 3)
+    back = behind(img, w, h)
     whole = ImageOps.contain(img, (w, h), Image.LANCZOS)
     at = ((w - whole.width) // 2, (h - whole.height) // 2)
     shape = Image.new("L", (w, h), 0)

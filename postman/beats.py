@@ -211,7 +211,23 @@ def _find_drops(levels, r, w=64):
         if np.mean(lev[idx[k]:idx[k] + 32]) > p85 - .35 * (p85 - p10):
             found.append((int(idx[k]), float(sc[k])))
     top = max([s for _, s in found], default=1.)
-    return sorted((i, s) for i, s in found if s > .33 * top)
+    return sorted((_where_it_steps(levels, i, idx), s) for i, s in found if s > .33 * top)
+
+
+def _where_it_steps(levels, i, idx):
+    """After a break of a bar or two the bars behind the drop score as well as the drop itself, as the stretches compared
+    are longer than that. When nothing happens at i, the drop is where it gets louder at once, up to 3 bars away."""
+    if _step_score(levels, i, 8) > 3:
+        return i
+    step, best = max((_step_score(levels, j, 8), int(j)) for j in idx if abs(j - i) <= 24)
+    return best if step > 6 else i
+
+
+def _with_drums(drops, pulse, beat):
+    """A pad after a quiet intro is a big step up too. That is no drop when next to nothing goes on in the 8 bars after it
+    and the song has a real one."""
+    after = [np.mean(pulse[int(d["at"] / PULSE_STEP):int((d["at"] + 32 * beat) / PULSE_STEP) + 1]) for d in drops]
+    return [d for d, much in zip(drops, after) if much >= .25 * max(after)]
 
 
 def _bar_profile(env, ph, h, idx):
@@ -305,7 +321,7 @@ def _detect(heard, bpm=None, tick=lambda f: None):
         near = [j for j in range(i, min(count, i + 128)) if loud[j]]
         p = _pattern_scores(*_bar_profile(env, ph, h, near))
         moved = (i - r) % 8 == 4 and p[(r + 4) % 8] > p[r]        # both clues must agree
-        drops.append({"at": fb + (i - r) * h, "step": s, "moved": bool(moved)})
+        drops.append({"at": fb + (i - r) * h, "step": s, "moved": bool(moved), "sharp": _step_score(levels, i, 8) > 6})
 
     full = np.sqrt(total)
     start = np.flatnonzero(full > .004 * full.max())[0] / FPS
@@ -379,7 +395,8 @@ def _settle(d, sub, total):
     for x in d["drops"]:
         if x["moved"] != moved[0] or x["at"] < d["sound_start"] + 1.5 * bar:   # off the bars, or just the song starting
             continue
-        near = [j for j in jumps if abs(j[0] - x["at"]) < 1.4 * bar]
+        # A bar of drums after a quiet part jumps too. It is only the fill when the bass comes in with a jump of its own.
+        near = [j for j in jumps if -(.6 if x["sharp"] else 1.4) * bar < j[0] - x["at"] < 1.4 * bar]
         t, proof = (max(near, key=lambda j: j[1])[0], True) if near else (x["at"], False)
         n = line(t + .01)
         if not proof and n % 4 == 3 and (n + 1) % 8 == 0:         # a loud fill in the bar before looks like the drop
@@ -458,13 +475,13 @@ def _analyse_audio(y, bpm=None, tick=lambda f: None):
 
     heard = _listen(y)
     tick(.6)
-    d = _detect(heard, bpm, tick)
+    d, pulse = _detect(heard, bpm, tick), _going_on(heard, seconds)
+    d["drops"] = _with_drums(d["drops"], pulse, 60 / d["bpm"])
     first, drops, bar_ok, drop_ok = _settle(d, heard[1], heard[2])
     # Outside 160-180 there is no telling a tempo from its half or double, so ask.
     tempo_ok = d["tempo_ok"] and (bpm is not None or LO <= d["bpm"] <= HI)
     out.update(bpm=d["bpm"], first_downbeat=first, sound_start=d["sound_start"], heard_drops=drops,
-               pulse=_going_on(heard, seconds),
-               tempo_ok=tempo_ok, bar_ok=tempo_ok and bar_ok, drop_ok=tempo_ok and drop_ok)
+               pulse=pulse, tempo_ok=tempo_ok, bar_ok=tempo_ok and bar_ok, drop_ok=tempo_ok and drop_ok)
     return _finish(out)
 
 
@@ -520,15 +537,24 @@ def _bar_energy(a, bar):
     return [round(float(x), 3) for x in np.sqrt(power / (power.max() + 1e-12))]
 
 
+def between(analysis, places):
+    """How much is going on from each of these places to the next one, as it is in `pulse`. The places are beats, counted
+    from the first bar line of the grid as it is now. [] for an analysis without `pulse`."""
+    pulse = analysis.get("pulse")
+    if not pulse:
+        return np.zeros(0)
+    total, places = np.r_[0, np.cumsum(pulse)], np.asarray(places, dtype=float)
+    at = (analysis["first_downbeat"] + places * analysis["beat"]) / PULSE_STEP
+    steps = np.diff(places) * analysis["beat"] / PULSE_STEP
+    return np.maximum(0, np.diff(np.interp(at, np.arange(len(total)), total))) / np.maximum(steps, 1e-9)
+
+
 def busy(analysis):
     """How much is going on in each half bar of the grid as it is now, busiest = 1. [] for an analysis without `pulse`."""
-    pulse = analysis.get("pulse")
-    if not pulse or not analysis["bars"]:
+    if not analysis["bars"]:
         return []
-    total = np.r_[0, np.cumsum(pulse)]
-    edges = (analysis["first_downbeat"] + np.arange(2 * analysis["bars"] + 1) * 2 * analysis["beat"]) / PULSE_STEP
-    v = np.maximum(0, np.diff(np.interp(edges, np.arange(len(total)), total)))
-    return [round(float(x), 3) for x in v / (v.max() + 1e-12)]
+    v = between(analysis, np.arange(2 * analysis["bars"] + 1) * 2)
+    return [round(float(x), 3) for x in v / (v.max(initial=0) + 1e-12)]
 
 
 # ---------------------------------------------------------------- the person knows better

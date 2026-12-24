@@ -23,7 +23,6 @@ import zlib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
-from datetime import time as clock_time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -33,7 +32,8 @@ import uvicorn
 from PIL import Image, ImageCms
 
 from postman import engine as engine_module
-from postman import server, textart  # noqa: F401  textart is real here, so it has to meet the real ff before the stand-in
+from postman import layers
+from postman import planner, server, textart  # noqa: F401  textart is real here, so it has to meet the real ff before the stand-in
 from postman.engine import Engine, Refused, busiest_day, clean_name, plan_times, scrub, song_name
 from postman.store import Store, iso, parse_iso
 
@@ -172,16 +172,17 @@ class Publisher:
         self.world.checks[self.platform] = {"ok": False, "name": "", "detail": f"{self.platform} is not connected yet."}
 
 
-def shade(plan, frame):
+def shade(plan, frame, top=True):
     """What the stand-ins paint for one frame of a video: another colour for another plan, and for another moment."""
-    return frame % 200, zlib.crc32(json.dumps([plan["segments"], plan["hook"]]).encode()) % 200, 120
+    on_top = [plan["hook"], plan.get("texts"), plan["cover"]] if top else []
+    return frame % 200, zlib.crc32(json.dumps([plan["segments"], *on_top]).encode()) % 200, 120
 
 
-def painted(jpg, plan, frame):
+def painted(jpg, plan, frame, top=True):
     """Is this the picture of that frame of that plan?"""
     with Image.open(io.BytesIO(jpg)) as seen:
         got = seen.convert("RGB").getpixel((seen.width // 2, seen.height // 2))
-    return all(abs(a - b) <= 6 for a, b in zip(got, shade(plan, frame)))
+    return all(abs(a - b) <= 6 for a, b in zip(got, shade(plan, frame, top)))
 
 
 class Parts:
@@ -189,17 +190,22 @@ class Parts:
 
     def __init__(self, home):
         self.home = home
-        self.render_gate = self.preview_gate = self.warm_gate = None
+        self.render_gate = self.film_gate = self.look_gate = self.scan_gate = None
         self.deaf = False  # a render that does not notice it is no longer wanted
         self.rendered = []
-        self.begun = []  # every render as it starts: "video" or "preview", and the plan
-        self.previewed = []
+        self.begun = []  # every render as it starts: "video" or "film", and the plan
+        self.filmed = []
+        self.film_error = None
+        self.drawn = []  # every single picture: "look", "text" or "art", and what was asked for
         self.asked = []  # the options of every plan_batch
         self.replanned = []  # what every replan got
         self.heard_again = []
         self.no_pictures = False
         self.broken_song = None
         self.fetches = []
+        self.stock = {}  # what Pixabay has: number -> search word
+        self.stock_asked = []
+        self.find_gate = self.find_trouble = None
         self.fetch_error = self.fetch_note = self.fetch_gate = None
         self.secrets = {"pixabay": KEYS[0], "zernio": KEYS[1]}
         self.world = World()
@@ -228,6 +234,8 @@ class Parts:
         }
 
     def scan(self):
+        if self.scan_gate:
+            self.scan_gate.wait(8)
         return [
             {
                 "id": f.stem,
@@ -255,13 +263,24 @@ class Parts:
         return next(c for c in self.scan() if c["name"] == name)
 
     def choose(self, mode, ids, analysis, options):
-        clips = self.scan()
+        clips = self.scan() if options.get("clips") is None else options["clips"]
         if mode == "pick":
             return [c for c in clips if c["id"] in ids]
         return [c for c in clips if c["source"] == "mine"] * (mode != "stock") + options.get("stock", [])
 
-    def fetch(self, key, terms, how_many, on_progress, least=0):
-        self.fetches.append((terms, how_many))
+    def find(self, key, text, *, skip=(), first=(), used=(), patient=False, go_on=lambda: None):
+        self.stock_asked.append({"text": text, "skip": list(skip), "used": set(used)})
+        if self.find_gate:
+            self.find_gate.wait(10)
+        go_on()
+        if self.fetch_error:
+            raise self.fetch_error
+        clips = [{"pid": n, "term": term, "duration": 12.0, "user": "Maker", "page_url": f"https://pixabay.com/videos/id-{n}/"}
+                 for n, term in self.stock.items() if n not in skip]
+        return types.SimpleNamespace(clips=clips, note=lambda: self.fetch_note, trouble=self.find_trouble)
+
+    def fetch(self, key, text, how_many, on_progress, **which):
+        self.fetches.append((text, how_many, which))
         if self.fetch_gate:
             self.fetch_gate.wait(10)
         if self.fetch_error:
@@ -308,56 +327,104 @@ class Parts:
         new = copy.deepcopy(plan)
         if change.get("flow") == "impossible":
             raise PlainError("This part of the song is too short for that. Choose another one.")
-        if "bars" in change:
-            new["bars"], new["frames"] = change["bars"], round(change["bars"] * 41.25)
-        for key in ("start_bar", "pace", "transitions", "flow", "grade"):
+        if "seconds" in change:
+            new["seconds"], new["frames"] = change["seconds"], round(change["seconds"] * 30)
+            new["bars"] = math.ceil(change["seconds"] * plan["bpm"] / 240)
+        for key in ("start_bar", "pace", "transitions", "flow", "grade", "amount"):
             if key in change:
                 new[key] = change[key]
         if "segment" in change:
             shot = new["segments"][change["segment"]]  # IndexError when it is not there
+            if change.get("clip_id") == "artwork":
+                shot.update(clip_id="artwork", path=plan["cover_path"], clip_seconds=None)
             shot["clip_id"] = change.get("clip_id", shot["clip_id"])
-        if "cover" in change:
-            new["cover"]["layout"] = change["cover"]
+        if "text" in change:
+            self.change_text(new, change["text"], change["set"])
+        if "art" in change:
+            new["cover"] = layers.changed({**layers.ART, **plan["cover"]}, change["art"])
         new["hook"].update(change.get("hook", {}))
         return new
 
     @staticmethod
-    def describe(plan, analysis):
+    def change_text(new, name, wish):
+        more = new.setdefault("texts", [])
+        if name == "new":
+            more.append(layers.changed({**layers.TEXT, "text": "", "id": f"t{len(more) + 1}"}, wish))
+        elif name == "hook":
+            new["hook"] = layers.changed({**layers.TEXT, **new["hook"]}, wish)
+        elif wish is None:
+            more[:] = [t for t in more if t["id"] != name]
+        else:
+            more[:] = [layers.changed(t, wish) if t["id"] == name else t for t in more]
+
+    @staticmethod
+    def describe(plan, analysis, clips):
         at = 0
-        return {**{k: plan.get(k) for k in ("start_bar", "bars", "frames", "drop_frame", "flow", "pace", "transitions", "hook",
-                                            "grade")},
-                "fps": 30, "bpm": plan["bpm"], "beat": analysis["beat"], "cover": plan["cover"]["layout"], "has_art": None,
-                "lengths": [8, 12, 16], "last_start_bar": 100, "flows": {"straight": "Straight in"}, "sections": [],
+        return {**{k: plan.get(k) for k in ("start_bar", "frames", "drop_frame", "flow", "pace", "transitions", "grade")},
+                "fps": 30, "bpm": plan["bpm"], "beat": analysis["beat"], "seconds": plan["frames"] / 30, "most_seconds": 60,
+                "beats": plan["frames"] / 30 / analysis["beat"], "amount": plan.get("amount", 1.0),
+                "texts": layers.texts(plan), "art": {**layers.ART, **plan["cover"]},
+                "last_start_bar": 100, "flows": {"straight": "Straight in"}, "sections": [],
                 "segments": [{"at": at, "frames": s["frames"], "clip_id": s["clip_id"], "src_start": s["src_start"]}
                              for s in plan["segments"]]}
 
-    def render(self, plan, out_path, on_progress=None, preview=False):
-        self.begun.append(("preview" if preview else "video", plan))
-        gate = lambda: self.preview_gate if preview else self.render_gate
+    def render(self, plan, out_path, on_progress=None):
+        self.make("video", plan, out_path, on_progress, lambda: self.render_gate, self.rendered)
+        if plan["hook"]["text"] == "break it":
+            raise ZeroDivisionError("a stack trace nobody should see")
+        thumb = self.home.parent / "data" / "thumbs" / f"{Path(out_path).stem}.jpg"
+        Image.new("RGB", (360, 640)).save(thumb)
+        return {"path": str(out_path), "duration": 11.0, "size": 5000, "thumb": str(thumb)}
+
+    def film(self, plan, out, on_progress=None):
+        self.make("film", plan, out, on_progress, lambda: self.film_gate, self.filmed)
+        if self.film_error:
+            raise self.film_error
+        return {"path": str(out), "duration": 11.0, "size": 5000}
+
+    def make(self, kind, plan, out, on_progress, gate, done):
+        self.begun.append((kind, plan))
         on_progress(0.3)
         while gate() and not gate().wait(0.01):
             if not self.deaf:
                 on_progress(0.4)
         if not self.deaf:
             on_progress(0.9)
-        (self.previewed if preview else self.rendered).append(plan)
-        if plan["hook"]["text"] == "break it":
-            raise ZeroDivisionError("a stack trace nobody should see")
-        Path(out_path).write_bytes(json.dumps(plan).encode().ljust(5000, b" "))
-        thumb = self.home.parent / "data" / "thumbs" / f"{Path(out_path).stem}.jpg"
-        Image.new("RGB", (360, 640)).save(thumb)
-        return {"path": str(out_path), "duration": 11.0, "size": 5000, "thumb": str(thumb)}
+        done.append(plan)
+        Path(out).write_bytes(json.dumps(plan).encode().ljust(5000, b" "))
 
-    def warm(self, plan, on_progress=None):
-        self.begun.append(("clips", plan))
-        while self.warm_gate and not self.warm_gate.wait(0.01):
-            on_progress(0.5)
+    @staticmethod
+    def film_key(plan):
+        """Nothing in it about what lies on top."""
+        bare = [plan["segments"], *(plan.get(k) for k in ("start", "start_bar", "frames", "pace", "flow", "grade", "amount"))]
+        return f"{zlib.crc32(json.dumps(bare).encode()):08x}"
 
-    def picture(self, plan, frame, out, w=1080, h=1920):
+    def picture(self, plan, frame, out, w=1080, h=1920, top=True):
         if self.no_pictures:
             raise PlainError("The clip “clip0.mp4” is not there any more.")
-        Image.new("RGB", (w, h), shade(plan, frame)).save(out, "JPEG", quality=95)
+        Image.new("RGB", (w, h), shade(plan, frame, top)).save(out, "JPEG", quality=95)
         return out
+
+    def look(self, plan, frame, grade, out, w=180, h=320):
+        self.drawn.append(("look", grade, frame, plan["amount"]))
+        if self.look_gate:
+            self.look_gate.wait(5)
+        self.picture(plan, frame, out, w, h, top=False)
+
+    def text_png(self, text, k=1.0):
+        self.drawn.append(("text", text, k))
+        return Image.new("RGBA", (round(100 * text["size"] * k), 50) if text["text"] else (1, 1), "red")
+
+    def art_png(self, cover, art, k=1.0):
+        self.drawn.append(("art", art["layout"], k))
+        with Image.open(cover) as given:
+            return given.convert("RGBA").resize((round(100 * art["size"] * k),) * 2)
+
+    @staticmethod
+    def placed(thing, plan, kind="text"):
+        at_first = {"text": (.5, .2), "art": (.5, .6)}[kind]
+        return {"x": at_first[0] if thing["x"] is None else thing["x"], "y": at_first[1] if thing["y"] is None else thing["y"],
+                "w": .5 * thing["size"], "h": .1 * thing["size"]}
 
     def thumbnail(self, video, out, at=None, width=360):
         """Out of a finished video, which here is its plan written down."""
@@ -427,9 +494,12 @@ def parts(tmp_path, monkeypatch):
             grab_downloads=lambda: [],
             pexels_search_url=lambda t: f"https://example.com/{t}",
         ),
-        "pixabay": module("pixabay", fetch=p.fetch, check=key_check, note=lambda: p.fetch_note),
-        "planner": module("planner", plan_batch=p.plan_batch, replan=p.replan, describe=p.describe),
-        "render": module("render", render=p.render, picture=p.picture, warm=p.warm),
+        "pixabay": module("pixabay", PICKS=36, fetch=p.fetch, find=p.find, check=key_check, note=lambda: p.fetch_note,
+                          number=lambda path: int(Path(path).stem[3:]) if Path(path).name.startswith("pix") else None,
+                          picture=lambda n: Path(p.scan()[0]["thumb"]) if n in p.stock else None),
+        "planner": module("planner", plan_batch=p.plan_batch, replan=p.replan, describe=p.describe, words_of=planner.words_of),
+        "render": module("render", render=p.render, film=p.film, film_key=p.film_key, picture=p.picture, look=p.look,
+                         SOFT={"blur": .02, "dark": .5}, GRADE_NAMES={"none": "None", "mono": "Black & white", "cold": "Cold"}),
         "ff": module("ff", run=lambda args: Path(args[-1]).write_bytes(b"RIFF wav copy"), thumbnail=p.thumbnail),
         "secrets": module("secrets", get=p.secrets.get, set=p.secrets.__setitem__, delete=lambda n: p.secrets.pop(n, None),
                           refused=lambda: False),
@@ -451,7 +521,8 @@ def parts(tmp_path, monkeypatch):
     }
     for name, fake in fakes.items():
         monkeypatch.setitem(sys.modules, f"postman.{name}", fake)
-    monkeypatch.setattr(textart, "post_cover", p.post_cover, raising=False)
+    for name in ("post_cover", "text_png", "art_png", "placed"):
+        monkeypatch.setattr(textart, name, getattr(p, name), raising=False)
     return p
 
 
@@ -530,6 +601,11 @@ class App:
     def video(self, video_id):
         return next(v for v in self.state()["videos"] if v["id"] == video_id)
 
+    def on(self, videos, day, at="18:00"):
+        """One video a day, as the calendar sends it."""
+        days = (date.fromisoformat(str(day)) + timedelta(days=n) for n in range(len(videos)))
+        return {"when": "schedule", "times": {video: f"{d}T{at}" for video, d in zip(videos, days)}}
+
     def approve(self, videos, platforms, **request):
         return self.ok(
             "POST", "/api/approve", {"video_ids": videos, "platforms": platforms, "when": "now", **GO, **request}
@@ -554,7 +630,7 @@ def start(parts):
     yield start
     for event in parts.world.hold.values():
         event.set()
-    for gate in filter(None, (parts.render_gate, parts.preview_gate, parts.warm_gate)):
+    for gate in filter(None, (parts.render_gate, parts.film_gate, parts.look_gate, parts.scan_gate)):
         gate.set()
     for app in running:
         app.close()
@@ -701,6 +777,34 @@ def test_scrub():
     ):
         assert "abcdef123456" not in scrub(text)
     assert scrub("Paste the key again.") == "Paste the key again."
+
+
+def test_what_nobody_can_store_does_not_come_in(app):
+    """Half an emoji, as some programs leave it when they cut a text short, and numbers that are none."""
+    (video,) = app.videos(1)
+    ask = lambda method, path, body: app.http.request(method, path, content=json.dumps(body), headers={"content-type": "application/json"})
+    assert ask("POST", f"/api/videos/{video}/edit", {"text": "hook", "set": {"text": "so loud \ud83d"}}).status_code == 200
+    assert seen(app, video)["texts"][0]["text"] == "so loud"
+    assert ask("PATCH", f"/api/videos/{video}", {"hook": "\ud83dlouder", "captions": {"all": {"caption": "\ude00 yes"}}}).status_code == 200
+    assert app.video(video)["hook"] == "louder" and app.video(video)["captions"]["tiktok"]["caption"] == "yes"
+    for number in ("NaN", "-Infinity", "1e999"):
+        body = '{"look": {}, "anything": %s}' % number
+        assert "did not understand" in app.http.put("/api/settings", content=body, headers={"content-type": "application/json"}).text
+    assert app.state()["settings"]["look"]["seconds"] == 15
+
+
+def test_a_full_disk_is_named(app):
+    (video,) = app.videos(1)
+    shown(app, video)
+    database = app.engine.store._db
+    database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    database.execute(f"PRAGMA max_page_count = {database.execute('PRAGMA page_count').fetchone()[0]}")
+    say = lambda *what: app.no(*what, status=500)
+    assert "out of space" in say("POST", f"/api/videos/{video}/edit", {"transitions": ["cut"] * 9000})
+    assert "out of space" in say("PATCH", f"/api/videos/{video}", {"captions": {"all": {"caption": "word " * 400}, "youtube": {"tags": ["tag " * 5] * 9}}})
+    database.execute("PRAGMA max_page_count = 100000")
+    app.ok("POST", f"/api/videos/{video}/edit/save")
+    ready(app, video)
 
 
 # ---------------------------------------------------------------- songs and files
@@ -1039,6 +1143,8 @@ def test_batches_that_cannot_work_say_why(app):
         assert "between 1 and 30" in ask(count=count)
     assert "Calm, Follow the track or Busy" in ask(pace="wild")
     assert "do not know that transition" in ask(transitions=["star wipe"])
+    for seconds in (4.9, 61, "15", True, -1):
+        assert ask(seconds=seconds) == "Choose a length from 5 to 60 seconds."
     assert "Pick at least one clip" in ask(mode="pick", clip_ids=["gone"])
     assert "where the clips come from" in ask(mode="magic")
     app.parts.secrets.pop("pixabay")
@@ -1048,15 +1154,126 @@ def test_batches_that_cannot_work_say_why(app):
 
 def test_stock_clips_come_first(app):
     gate = threading.Event()
-    fetch, app.parts.render_gate = app.parts.fetch, gate
+    app.parts.render_gate = gate
     video = app.videos(2, mode="mix", stock_term="laser", wait=False)[0]
     until(lambda: app.video(video)["status"] == "rendering")
-    assert app.parts.fetches == [(["laser"], 6)] and fetch
+    ((text, how_many, _),) = app.parts.fetches
+    assert (text, how_many) == ("laser", 6)
     plan = app.engine.store.get("videos", video)["plan"]
     assert {s["clip_id"] for s in plan["segments"]} == {"clip0", "clip1", "clip2", "pix1"}
     gate.set()
     until(lambda: app.video(video)["status"] == "ready")
     assert app.state()["clips"]["count"] == 3  # "from my folder" does not use the stock clip, so it does not count it
+
+
+# ---------------------------------------------------------------- stock clips
+
+
+def test_the_page_sees_the_stock_clips_first(app):
+    """"anger, hardcore, heavy, head banging" gave flowers, and that was only seen in the finished videos."""
+    app.parts.stock = {7: "angry man", 8: "mosh pit", 9: "angry man"}
+    found = app.ok("GET", "/api/stock?q=anger,%20Mosh%20Pit")
+    assert found == {"wishes": ["anger", "Mosh Pit"], "note": None, "again": False, "clips": [
+        {"id": n, "term": term, "seconds": 12.0, "user": "Maker", "page": f"https://pixabay.com/videos/id-{n}/"}
+        for n, term in app.parts.stock.items()]}
+    app.add_clips(1)
+    picture = app.http.get("/api/stock/7/thumb")
+    assert picture.content == b"video0" and "max-age" in picture.headers["cache-control"]
+    for nothing in ("55", "x", "-1", "9" * 40, "..%2f..%2fx"):
+        assert app.http.get(f"/api/stock/{nothing}/thumb").status_code == 404
+    app.parts.fetch_note = "Nothing found for “anger”. Try another word."
+    assert app.ok("GET", "/api/stock?q=anger")["note"] == app.parts.fetch_note
+    app.ok("GET", "/api/stock")  # nothing typed yet
+    app.ok("GET", "/api/stock?q=" + "x" * 5000)
+    assert [len(a["text"]) for a in app.parts.stock_asked[-2:]] == [0, 300]
+
+
+def test_what_is_on_the_screen_is_what_a_batch_uses(app):
+    app.parts.stock = {n: "neon city" for n in range(20, 26)}
+    seen = [c["id"] for c in app.ok("GET", "/api/stock?q=neon%20city%20")["clips"]]
+    app.videos(1, mode="stock", stock_term="neon city")
+    text, how_many, which = app.parts.fetches[-1]
+    assert (text, how_many) == ("neon city", 10) and which["first"] == seen and which["shuffle"] is None
+    app.videos(1, mode="stock", stock_term="something else")  # these were not on the screen
+    assert app.parts.fetches[-1][2]["first"] == []
+    app.parts.stock = {n: "neon city" for n in range(20, 50)}
+    app.ok("GET", "/api/stock?q=neon%20city")
+    app.videos(1, mode="stock", stock_term="neon city")
+    (video,) = app.videos(1, mode="stock", stock_term="neon city")  # once more, and the page did not ask again
+    assert [f[2]["first"][:10] for f in app.parts.fetches[-2:]] == [[*range(20, 30)], [*range(30, 40)]]
+    app.ok("POST", f"/api/videos/{video}/remix")
+    until(lambda: len(app.parts.fetches) == 5)
+    assert app.parts.fetches[-1][2]["shuffle"], "a new version would get the same clips again"
+    app.videos(30, mode="stock", stock_term="neon city", wait=False)
+    until(lambda: len(app.parts.fetches) == 6)
+    assert app.parts.fetches[-1][1] == 36  # never more than the screen can show
+
+
+def test_a_stock_clip_that_was_left_out_never_comes_back(app):
+    app.parts.stock = {1: "neon", 2: "neon", 3: "neon", 4: "neon"}
+    app.videos(1, mode="stock", stock_term="neon")  # pix1 is in the folder now, and in a video
+    assert app.ok("POST", "/api/stock/2", {"skip": True}) == {"id": 2, "skip": True}
+    assert app.state()["settings"]["stock_skip"] == [2]
+    assert [c["id"] for c in app.ok("GET", "/api/stock?q=neon")["clips"]] == [1, 3, 4]
+    assert app.parts.stock_asked[-1]["used"] == {1}  # others get their turn first
+    # The page also sends them with the batch. Those that are in the folder already are not used either.
+    app.videos(1, mode="stock", stock_term="neon", stock_skip=[3, "1", "x", None, -4])
+    assert app.state()["settings"]["stock_skip"] == [2, 3, 1] and app.parts.fetches[-1][2]["skip"] == [2, 3, 1]
+    assert app.parts.fetches[-1][2]["first"] == [4]
+    everything = {"song_id": app.state()["songs"][0]["id"], "count": 1, "mode": "stock", "stock_term": "neon", "stock_skip": [4]}
+    assert "bring it back" in app.no("POST", "/api/batches", everything, status=400)  # now, and not in a video that failed
+    (own,) = app.videos(1, mode="mix", stock_term="neon")
+    assert {s["clip_id"] for s in app.plan(own)["segments"]} == {"clip0", "clip1", "clip2"}
+    app.ok("POST", "/api/stock/4", {"skip": False})
+    (mixed,) = app.videos(1, mode="mix", stock_term="neon")
+    assert {s["clip_id"] for s in app.plan(mixed)["segments"]} == {"clip0", "clip1", "clip2"}
+    (by_hand,) = app.videos(1, mode="pick", clip_ids=["pix1"])  # what somebody picks by hand is theirs to pick
+    assert {s["clip_id"] for s in app.plan(by_hand)["segments"]} == {"pix1"}
+    app.ok("POST", "/api/stock/1", {"skip": False})
+    app.restart()
+    assert app.state()["settings"]["stock_skip"] == [2, 3]
+    for path, body in (("/api/stock/2", {}), ("/api/stock/2", {"skip": "yes"}), ("/api/stock/x", {"skip": True})):
+        assert "Press the picture again" in app.no("POST", path, body, status=400)
+    app.ok("PUT", "/api/settings", {"stock_skip": [*range(600), "junk"]})
+    app.ok("POST", "/api/stock/1000", {"skip": True})
+    assert app.state()["settings"]["stock_skip"] == [*range(101, 600), 1000]  # the last 500
+
+
+def test_only_the_newest_question_gets_the_clips(app):
+    """The page asks at every pause in typing. An older question would only use up the searches of the newer one."""
+    app.parts.stock, app.parts.find_gate = {1: "neon"}, threading.Event()
+    with ThreadPoolExecutor(2) as pool:
+        old = pool.submit(app.ok, "GET", "/api/stock?q=ne")
+        until(lambda: len(app.parts.stock_asked) == 1)
+        new = pool.submit(app.ok, "GET", "/api/stock?q=neon")
+        until(lambda: len(app.parts.stock_asked) == 2)
+        app.parts.find_gate.set()
+        assert old.result() == {"clips": [], "wishes": ["ne"], "note": None, "again": False, "old": True}
+        assert [c["id"] for c in new.result()["clips"]] == [1] and "old" not in new.result()
+
+
+def test_no_stock_clips_says_why(app):
+    app.parts.fetch_error = PlainError("Pixabay is having problems right now. Try again in a few minutes.")
+    assert app.ok("GET", "/api/stock?q=neon") == {"clips": [], "wishes": ["neon"], "note": str(app.parts.fetch_error),
+                                                  "again": True}  # it says try again, so there has to be a button for it
+    app.parts.fetch_error = ValueError("list index out of range")
+    found = app.ok("GET", "/api/stock?q=neon")
+    assert "Check your internet, then try again" in found["note"] and found["again"]
+    app.parts.fetch_error = PlainError("Pixabay did not accept that key.")
+    app.parts.fetch_error.kind = "key"
+    assert not app.ok("GET", "/api/stock?q=neon")["again"]
+    app.parts.secrets.pop("pixabay")
+    found = app.ok("GET", "/api/stock?q=neon")
+    assert "Open Connections" in found["note"] and not found["again"]
+
+
+def test_a_list_that_is_not_complete_does_not_hold_back_the_others(app):
+    """Pixabay was busy, so the screen shows two clips of many. The batch may wait for the rest."""
+    app.parts.stock, app.parts.find_trouble = {1: "neon", 2: "neon"}, PlainError("Wait a minute, then try again.")
+    found = app.ok("GET", "/api/stock?q=neon")
+    assert found["again"] and len(found["clips"]) == 2
+    app.videos(1, mode="stock", stock_term="neon")
+    assert app.parts.fetches[-1][2]["first"] == []
 
 
 def test_a_new_video_has_its_words_while_others_are_still_waiting(app):
@@ -1082,7 +1299,7 @@ def test_the_words_are_there_while_the_clips_are_still_coming_in(app):
     assert all(v["captions"][p]["caption"] for v in seen for p in ("tiktok", "instagram", "youtube", "facebook"))
     assert seen[1]["captions"]["youtube"]["title"].startswith("two | ") and seen[1]["captions"]["youtube"]["tags"]
     until(lambda: app.parts.fetches)
-    assert app.parts.fetches[0][0][:2] == ["anger", "fire"]  # two searches, not one for all of it
+    assert app.parts.fetches[0][0] == "anger, fire"
     # What is typed now counts, also when the cuts were nearly chosen.
     app.ok("PATCH", f"/api/videos/{ids[0]}", {"hook": "typed while waiting"})
     app.ok("PATCH", f"/api/videos/{ids[1]}", {"captions": {"all": {"caption": "my own caption"}}, "same": True})
@@ -1196,7 +1413,11 @@ def test_approval_needs_everything(app):
     assert "at least one place" in refuse(platforms=[]) and "at least one place" in refuse(platforms=["myspace"])
     assert "at least one video" in refuse(video_ids=[])
     assert "Choose Right now" in refuse(when="later")
-    assert "start date" in refuse(when="schedule") and "start date" in refuse(when="schedule", start_date="soon", time="9")
+    for times in ({}, None, "x", {video: "soon"}, {video: None}, {video: "2027-02-30T18:00"}, {"other": "2027-01-10T18:00"}):
+        assert "Pick a day and a time for" in refuse(when="schedule", times=times)
+    good_day = app.on([video], date.today() + timedelta(days=2))
+    for vary in (-1, 181, "15", True, 2.5, None):
+        assert "0 to 180 minutes" in refuse(**good_day, vary=vary)
     app.world.checks["tiktok"] = {"ok": False, "name": "", "detail": "TikTok is not connected yet."}
     app.engine.check_connections()
     assert "TikTok is not connected yet. Open Connections" in refuse()
@@ -1284,8 +1505,8 @@ def seen(app, video):
 
 
 def shown(app, video, state="ready"):
-    """Waits for the preview, like the screen does."""
-    until(lambda: seen(app, video)["state"] == state, what=f"a preview that is {state}, now {seen(app, video)}")
+    """Waits for the film, like the screen does."""
+    until(lambda: seen(app, video)["film"]["state"] == state, what=f"a film that is {state}, now {seen(app, video)}")
     return seen(app, video)
 
 
@@ -1298,26 +1519,35 @@ def played(app, path):
     return json.loads(app.http.get(path).text)
 
 
+def film(app, video, view):
+    return played(app, f"/api/videos/{video}/edit/film?key={view['film']['key']}")
+
+
+def begun(app, kind="film"):
+    return [plan for what, plan in app.parts.begun if what == kind]
+
+
 def test_nothing_changes_until_save(app):
     (video,) = app.videos(1, hooks=["one"])
     before, file = app.plan(video), app.http.get(f"/api/videos/{video}/file").content
-    view = seen(app, video)
-    assert (view["n"], view["changed"], view["state"], view["can_undo"], view["progress"]) == (0, False, "same", False, 1)
-    assert view["segments"][0]["clip_seconds"] == 5.0 and view["cover"] == "corner" and view["has_art"] is False
+    view = shown(app, video)
+    assert (view["n"], view["changed"], view["can_undo"], view["film"]["progress"], view["film"]["error"]) == (0, False, False, 1, None)
+    assert view["segments"][0]["clip_seconds"] == 5.0 and view["art"] is None and view["has_art"] is False
+    assert view["grades"][:2] == [["none", "None"], ["mono", "Black & white"]] and view["soft"] == {"blur": .02, "dark": .5}
+    assert film(app, video, view) == before  # there is one before anything was changed
 
     first = edit(app, video, pace="hard")
     assert (first["n"] > 0, first["changed"], first["can_undo"], first["pace"]) == (True, True, True, "hard")
-    second = edit(app, video, hook={"text": " two ", "style": "white_box"}, junk=1)
-    assert second["n"] > first["n"] and second["pace"] == "hard" and second["hook"]["text"] == "two"
-    assert app.parts.replanned[-1]["change"] == {"hook": {"text": "two", "style": "white_box"}}
+    second = edit(app, video, grade="mono", junk=1)
+    assert second["n"] > first["n"] and (second["pace"], second["grade"]) == ("hard", "mono")
+    assert app.parts.replanned[-1]["change"] == {"grade": "mono"}
     assert app.parts.replanned[-1]["seed"] != app.parts.replanned[-2]["seed"]  # "Other clip" twice is two other clips
     done = shown(app, video)
-    assert done["n"] == second["n"] and done["progress"] == 1
-    path = f"/api/videos/{video}/edit/file"
-    assert played(app, path)["hook"]["text"] == played(app, f"{path}?n={done['n']}")["hook"]["text"] == "two"
+    assert done["n"] == second["n"] and film(app, video, done)["grade"] == "mono"
+    path = f"/api/videos/{video}/edit/film"
+    assert played(app, path)["grade"] == "mono" and film(app, video, view)["grade"] == "none"  # the last one can go on playing
     assert app.http.get(path, headers={"Range": "bytes=0-9"}).status_code == 206
-    assert played(app, f"{path}?n=0")["hook"]["text"] == "one"
-    assert "not ready yet" in app.no("GET", f"{path}?n=999", status=404)
+    assert "not ready yet" in app.no("GET", f"{path}?key=../../postman.db", status=404)
     # The video itself is as it was, everywhere.
     assert app.plan(video) == before and app.http.get(f"/api/videos/{video}/file").content == file
     assert (app.video(video)["rev"], app.video(video)["hook"], app.video(video)["unsaved"]) == (1, "one", True)
@@ -1326,96 +1556,203 @@ def test_nothing_changes_until_save(app):
     assert (seen(app, video)["n"], seen(app, video)["pace"], app.video(video)["unsaved"]) == (0, "auto", False)
     assert app.ok("POST", f"/api/videos/{video}/edit/save")["rev"] == 1  # nothing to save is not a new version
 
-    edit(app, video, bars=16, hook={"text": "three"})
+    edit(app, video, seconds=22, text="hook", set={"text": "three"})
     saved = app.ok("POST", f"/api/videos/{video}/edit/save")
     assert (saved["rev"], saved["hook"], saved["bars"], saved["duration"], saved["unsaved"]) == (2, "three", 16, 22, False)
     assert saved["captions"]["youtube"]["title"].startswith("three | ")
     ready(app, video)
-    assert played(app, f"/api/videos/{video}/file")["bars"] == 16 and seen(app, video)["n"] == 0
-    assert not list((app.engine.trying).iterdir())  # the previews are gone
+    assert played(app, f"/api/videos/{video}/file")["frames"] == 660 and seen(app, video)["n"] == 0
     assert "Something" not in app.no("POST", f"/api/videos/{video}/edit", {})
 
 
 def test_undo(app):
     (video,) = app.videos(1)
+    shown(app, video)
     for pace in ("hard", "calm"):
         edit(app, video, pace=pace)
         shown(app, video)
-    made = len(app.parts.previewed)
+    made = len(app.parts.filmed)
     back = edit(app, video, undo=True)
-    assert (back["pace"], back["state"], back["can_undo"]) == ("hard", "ready", True)  # there at once
-    assert len(app.parts.previewed) == made and played(app, f"/api/videos/{video}/edit/file")["pace"] == "hard"
+    assert (back["pace"], back["film"]["state"], back["can_undo"]) == ("hard", "ready", True)  # there at once
+    assert film(app, video, back)["pace"] == "hard"
     back = edit(app, video, undo=True)
-    assert (back["pace"], back["n"], back["changed"], back["state"]) == ("auto", 0, False, "same")
+    assert (back["pace"], back["n"], back["changed"], back["film"]["state"]) == ("auto", 0, False, "ready")
+    assert len(app.parts.filmed) == made
     assert "nothing to take back" in app.no("POST", f"/api/videos/{video}/edit", {"undo": True}, status=409)
-    for i in range(engine_module.READY_TO_SHOW + 3):  # the oldest previews are thrown away, and made again when needed
+    films = engine_module.FILMS
+    for i in range(films + 3):  # the oldest films are thrown away, and made again when needed
         edit(app, video, start_bar=i)
         shown(app, video)
-    assert len(list(app.engine.trying.glob("*.mp4"))) == engine_module.READY_TO_SHOW
-    for i in reversed(range(engine_module.READY_TO_SHOW + 2)):
+    assert len(list(app.engine.trying.glob("film-*"))) == films
+    for i in reversed(range(films + 2)):
         assert edit(app, video, undo=True)["start_bar"] == i
         shown(app, video)
+    assert len(list(app.engine.trying.glob("film-*"))) == films
 
 
-def test_a_newer_change_stops_the_older_preview(app):
+def test_what_lies_on_top_needs_no_new_film(app, monkeypatch):
+    """Moving, scaling, typing and timing: the page draws those itself, so the answer is there at once."""
+    song = app.add_song()
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    (video,) = app.videos(1, song, hooks=["one"])
+    key = shown(app, video)["film"]["key"]
+    assert len(app.parts.filmed) == 1
+    app.parts.film_gate = threading.Event()  # never opens: whoever needed a film now would wait for it
+    read_again = []
+    monkeypatch.setattr(sys.modules["postman.clips"], "choose", lambda *a: read_again.append(a) or [])
+    steps = (dict(text="hook", set={"x": .3, "y": .7, "size": 2.5, "turn": -12}), dict(text="hook", set={"text": " two\r\nlines "}),
+             dict(text="new", set={"text": "more", "from": "drop", "to": 90}), dict(text="t1", set={"color": "#ff0000"}),
+             dict(art={"layout": "endcard", "from": 300}))
+    for i, change in enumerate(steps):
+        view = edit(app, video, **change)
+        assert view["film"] == {"key": key, "state": "ready", "progress": 1, "error": None} and not read_again, change
+    hook, more = view["texts"]
+    assert (hook["id"], hook["text"], more["id"], more["color"]) == ("hook", "two\nlines", "t1", "#ff0000")
+    assert (hook["x"], hook["y"], hook["w"], hook["turn"], hook["at"], hook["frames"]) == (.3, .7, 1.25, -12, 0, 330)
+    assert (more["x"], more["y"], more["at"], more["frames"]) == (.5, .2, 0, 90)  # where it is, also when nobody moved it
+    art = view["art"]
+    assert (art["layout"], art["x"], art["y"], art["at"], art["frames"], art["soft"]) == ("endcard", .5, .6, 300, 30, True)
+    assert edit(app, video, art={"layout": "corner"})["art"]["soft"] is False
+    # Undo goes through all of it, one by one, and nothing is made for that either.
+    for left in range(len(steps), -1, -1):
+        view = edit(app, video, undo=True)
+        assert view["film"]["state"] == "ready" and view["can_undo"] is (left > 0)
+    assert [t["text"] for t in view["texts"]] == ["one"] and view["texts"][0]["size"] == 1 and view["art"]["layout"] == "corner"
+    assert len(app.parts.filmed) == 1 and len(begun(app)) == 1
+    # What was seen is what is saved, and what the video is made from.
+    edit(app, video, text="new", set={"text": "more"})
+    edit(app, video, text="hook", set={"size": 2})
+    on_the_screen = app.engine._top(video).plan
+    app.ok("POST", f"/api/videos/{video}/edit/save")
+    ready(app, video)
+    assert app.plan(video) == app.parts.rendered[-1] == played(app, f"/api/videos/{video}/file") == on_the_screen
+    assert seen(app, video)["film"]["state"] == "ready" and [t["text"] for t in seen(app, video)["texts"]] == ["one", "more"]
+
+
+def test_a_text_with_lines_is_one_line_where_that_is_needed(app):
     (video,) = app.videos(1)
-    app.parts.preview_gate = gate = threading.Event()
+    changed = app.ok("PATCH", f"/api/videos/{video}", {"hook": " wait\r\nfor it "})
+    assert changed["hook"] == "wait\nfor it" and changed["captions"]["youtube"]["title"] == "wait for it | Someone - Night Bus"
+    ready(app, video)
+    assert app.plan(video)["hook"]["text"] == "wait\nfor it"
     edit(app, video, pace="hard")
-    until(lambda: app.parts.begun[-1][0] == "preview" and seen(app, video)["progress"] == 0.4)
-    edit(app, video, pace="calm")
-    until(lambda: [p["pace"] for kind, p in app.parts.begun if kind == "preview"] == ["hard", "calm"])
-    gate.set()
-    shown(app, video)
-    assert [p["pace"] for p in app.parts.previewed] == ["calm"]
-    app.parts.preview_gate = None
-    assert edit(app, video, undo=True)["state"] in ("making", "ready")  # it was never finished, so it is made now
-    assert shown(app, video)["pace"] == "hard" and played(app, f"/api/videos/{video}/edit/file")["pace"] == "hard"
+    ask = {"video_ids": [video], "platforms": ["instagram"], "when": "now", **GO}
+    assert "“wait for it” has changes" in app.no("POST", "/api/approve", ask, status=409)
 
 
-def test_opening_the_editor_reads_the_clips_early(app):
-    (video,) = app.videos(1)
-    kinds = lambda: [kind for kind, _ in app.parts.begun]
-    seen(app, video)
-    until(lambda: kinds().count("clips") == 1)
-    seen(app, video)
-    time.sleep(0.1)
-    assert kinds().count("clips") == 1  # once is enough, however often the screen asks
-    (other,) = app.videos(1, app.state()["songs"][0])
-    app.parts.warm_gate = threading.Event()  # never opens
-    seen(app, other)
-    until(lambda: kinds().count("clips") == 2)
-    edit(app, other, pace="hard")  # somebody waits for this one now
-    shown(app, other)
-    assert app.parts.previewed[-1]["pace"] == "hard"
-
-
-def test_the_preview_goes_before_the_batch(app):
-    (video,) = app.videos(1)
-    app.parts.render_gate = gate = threading.Event()
-    app.parts.preview_gate = preview = threading.Event()
-    (other,) = app.videos(1, app.state()["songs"][0], wait=False)
-    until(lambda: app.video(other)["status"] == "rendering" and app.video(other)["progress"] == 0.4)
-    edit(app, video, pace="hard")
-    until(lambda: app.parts.begun[-1][0] == "preview")
-    gate.set()  # nothing holds the batch up any more, except the preview
+def test_whoever_pressed_make_sees_it_first(app):
+    """The film of the first new video is made before any full version, also before the page asks for it."""
+    app.parts.film_gate, app.parts.render_gate = first, full = threading.Event(), threading.Event()
+    ids = app.videos(3, wait=False)
+    until(lambda: begun(app))
+    assert begun(app)[0]["segments"] == app.plan(ids[0])["segments"]
+    until(lambda: app.video(ids[0])["progress"] == 0.3)  # it began as well, and stands still
+    full.set()
     time.sleep(0.2)
-    assert app.video(other)["status"] == "rendering" and seen(app, video)["state"] == "making"
-    preview.set()
+    assert not app.parts.rendered and seen(app, ids[0])["film"]["state"] == "making"
+    first.set()
+    shown(app, ids[0])
+    ready(app, *ids)
+    assert len(begun(app)) == 1 and len(begun(app, "video")) == 3  # it went on, and did not start again
+    seen(app, ids[1])  # and the next one as soon as it is looked at
+    shown(app, ids[1])
+    assert len(begun(app)) == 2
+
+
+def test_the_newest_wish_comes_first(app, monkeypatch):
+    monkeypatch.setattr(engine_module, "AWAY", 1000)  # all of these pages stay open, however slow this computer is
+    one, two, three = app.videos(3)
+    shown(app, one)
+    app.parts.film_gate = gate = threading.Event()
+    edit(app, one, pace="hard")
+    until(lambda: len(begun(app)) == 2 and seen(app, one)["film"]["progress"] == 0.4)
+    edit(app, one, pace="calm")  # the one that nobody wants any more stops
+    until(lambda: [p["pace"] for p in begun(app)] == ["auto", "hard", "calm"])
+    seen(app, two)
+    until(lambda: len(begun(app)) == 4)
+    seen(app, three)
+    until(lambda: len(begun(app)) == 5)
+    for _ in range(4):  # two windows that keep asking do not throw each other out
+        assert {seen(app, v)["film"]["state"] for v in (one, two, three)} == {"making"}
+    time.sleep(0.1)
+    assert len(begun(app)) == 5 and begun(app)[-1]["segments"] == app.plan(three)["segments"]
+    gate.set()
+    for video in (one, two, three):
+        shown(app, video)
+    order = [app.plan(three)["segments"], app.plan(two)["segments"], app.plan(one)["segments"]]
+    assert [p["segments"] for p in app.parts.filmed[1:]] == order and app.parts.filmed[-1]["pace"] == "calm"
+    edit(app, one, undo=True)  # that one was never finished, so it is made now
+    assert film(app, one, shown(app, one))["pace"] == "hard" and [p["pace"] for p in begun(app)].count("hard") == 2
+    assert len(list(app.engine.trying.glob("film-*"))) == len(app.engine._films) == 5  # nothing half done is left
+
+
+def test_back_to_the_video_from_before(app, monkeypatch):
+    """Next, and back again: the film of the one on the screen is made, not first the one of the video in between."""
+    _, one, two = app.videos(3)
+    app.parts.film_gate = threading.Event()
+    being_made = lambda: begun(app)[-1]["segments"]
+    seen(app, one)
+    until(lambda: being_made() == app.plan(one)["segments"])
+    seen(app, two)
+    until(lambda: being_made() == app.plan(two)["segments"])
+    monkeypatch.setattr(engine_module, "AWAY", 0.3)
+    time.sleep(0.4)  # longer than a page lets pass between two questions
+    seen(app, one)
+    until(lambda: being_made() == app.plan(one)["segments"])
+
+
+def test_a_new_video_does_not_wait_for_a_film_from_before(app):
+    (old,) = app.videos(1)
+    shown(app, old)
+    app.parts.film_gate = threading.Event()
+    edit(app, old, pace="hard")
+    until(lambda: begun(app)[-1]["pace"] == "hard")
+    (new,) = app.videos(1, app.state()["songs"][0], wait=False)  # and the page goes there
+    until(lambda: app.video(new)["planned"])
+    seen(app, new)
+    until(lambda: begun(app)[-1]["segments"] == app.plan(new)["segments"])
+
+
+def test_the_film_goes_before_the_batch(app):
+    (video,) = app.videos(1)
+    shown(app, video)
+    app.parts.render_gate, app.parts.film_gate = gate, small = threading.Event(), threading.Event()
+    (other,) = app.videos(1, app.state()["songs"][0], wait=False)
+    until(lambda: app.video(other)["status"] == "rendering" and len(begun(app)) == 2)
+    edit(app, video, pace="hard")
+    until(lambda: begun(app)[-1]["pace"] == "hard")
+    gate.set()  # nothing holds the batch up any more, except the films
+    time.sleep(0.2)
+    assert app.video(other)["status"] == "rendering" and seen(app, video)["film"]["state"] == "making"
+    small.set()
     shown(app, video)
     ready(app, other)
-    assert [kind for kind, _ in app.parts.begun] == ["video", "video", "preview"]  # it went on, and did not start again
+    assert len(begun(app, "video")) == 2  # it went on, and did not start again
 
 
-def test_save_while_a_preview_runs(app):
+def test_a_new_batch_is_planned_while_another_is_being_made(app):
+    app.parts.render_gate = threading.Event()  # never opens
+    first = app.videos(3, wait=False)
+    until(lambda: app.video(first[0])["status"] == "rendering")
+    (new,) = app.videos(1, app.state()["songs"][0], wait=False)
+    until(lambda: app.video(new)["planned"], what="the cuts of the new one")
+    assert shown(app, new)["film"]["key"] and app.video(first[0])["status"] == "rendering"
+
+
+def test_save_while_a_film_is_made(app):
     (video,) = app.videos(1)
-    app.parts.preview_gate = threading.Event()  # never opens
+    shown(app, video)
+    app.parts.film_gate = gate = threading.Event()
     edit(app, video, pace="hard")
-    until(lambda: app.parts.begun[-1][0] == "preview")
+    until(lambda: len(begun(app)) == 2)
     path = f"/api/videos/{video}/edit/save"
     with ThreadPoolExecutor(4) as pool:  # an impatient person
         revs = {v["rev"] for v in pool.map(lambda _: app.ok("POST", path), range(4))}
-    assert revs == {2} and ready(app, video)["rev"] == 2 and app.plan(video)["pace"] == "hard"
-    assert not app.parts.previewed and seen(app, video)["state"] == "same"
+    assert revs == {2} and seen(app, video)["n"] == 0 and seen(app, video)["film"]["state"] == "making"
+    gate.set()
+    assert ready(app, video)["rev"] == 2 and app.plan(video)["pace"] == "hard"
+    shown(app, video)
+    assert len(begun(app)) == 2  # it is the same film
 
 
 def test_save_while_the_first_version_is_being_made(app):
@@ -1425,14 +1762,14 @@ def test_save_while_the_first_version_is_being_made(app):
     edit(app, video, pace="hard")
     shown(app, video)
     app.ok("POST", f"/api/videos/{video}/edit/save")
-    until(lambda: [kind for kind, _ in app.parts.begun] == ["video", "preview", "video"], what="starting again")
+    until(lambda: len(begun(app, "video")) == 2, what="starting again")
     gate.set()
     assert ready(app, video)["rev"] == 2 and [p["pace"] for p in app.parts.rendered] == ["hard"]
 
 
 def test_what_is_not_saved_is_not_posted(app):
     (video,) = app.videos(1, hooks=["one"])
-    edit(app, video, hook={"text": "two"})
+    edit(app, video, text="hook", set={"text": "two"})
     ask = {"video_ids": [video], "platforms": ["instagram"], "when": "now", **GO}
     refused = app.no("POST", "/api/approve", ask, status=409)
     assert "“one” has changes that are not saved yet" in refused and "Undo" in refused
@@ -1441,7 +1778,7 @@ def test_what_is_not_saved_is_not_posted(app):
     app.wait_post(post["id"], "posted")
     for change in ({"pace": "hard"}, {"undo": True}):
         assert "already on Instagram" in app.no("POST", f"/api/videos/{video}/edit", change, status=409)
-    assert seen(app, video)["n"] == 0  # looking is always allowed
+    assert shown(app, video)["n"] == 0  # looking is always allowed
 
 
 def test_trying_again_after_a_change(app):
@@ -1522,39 +1859,56 @@ def test_a_change_or_a_new_cover_in_the_middle_of_an_approval(app, monkeypatch):
 
 def test_a_draft_ends_with_its_video(app):
     one, two = app.videos(2)
-    app.parts.preview_gate = gate = threading.Event()
+    shown(app, one)
+    app.parts.film_gate = gate = threading.Event()
     edit(app, one, pace="hard")
-    until(lambda: app.parts.begun[-1][0] == "preview")
+    until(lambda: begun(app)[-1]["pace"] == "hard")
     app.ok("POST", f"/api/videos/{one}/remix")
     ready(app, one)
     assert (seen(app, one)["n"], seen(app, one)["pace"], app.video(one)["unsaved"]) == (0, "auto", False)
     edit(app, two, pace="hard")
-    until(lambda: len([1 for kind, _ in app.parts.begun if kind == "preview"]) == 2)
+    until(lambda: [p["pace"] for p in begun(app)].count("hard") == 2)
     app.ok("DELETE", f"/api/videos/{two}")
-    for method, path in (("GET", "/edit"), ("GET", "/edit/file"), ("POST", "/edit"), ("POST", "/edit/save"), ("GET", "/cover"),
-                         ("GET", "/frame/3"), ("DELETE", "/edit")):
+    for method, path in (("GET", "/edit"), ("GET", "/edit/film"), ("GET", "/edit/look/mono.jpg"), ("POST", "/edit"),
+                         ("POST", "/edit/save"), ("GET", "/cover"), ("GET", "/frame/3"), ("DELETE", "/edit")):
         assert "not here any more" in app.no(method, f"/api/videos/{two}{path}", {} if method == "POST" else None, status=404)
     gate.set()
-    until(lambda: not app.engine._preview_first.is_set())
-    assert not app.engine._drafts and not list(app.engine.trying.glob("*.mp4"))
+    until(lambda: not app.engine._film_first.is_set())
+    assert not app.engine._drafts and "hard" not in [p["pace"] for p in app.parts.filmed]
+    assert len(list(app.engine.trying.glob("film-*"))) == len(app.engine._films) == 2
 
 
 def test_closing_the_program_loses_no_change(app):
     (video,) = app.videos(1)
     edit(app, video, pace="hard")
-    app.parts.preview_gate = threading.Event()
+    app.parts.film_gate = threading.Event()
     edit(app, video, grade="mono")
+    edit(app, video, text="new", set={"text": "more", "y": .8})
     until(lambda: app.parts.begun[-1][1]["grade"] == "mono")
     app.close()
-    app.parts.preview_gate = None
+    app.parts.film_gate = None
     app.open()
+    assert not list(app.engine.trying.iterdir())
     back = shown(app, video)
     assert (back["pace"], back["grade"], back["changed"], app.video(video)["unsaved"]) == ("hard", "mono", True, True)
+    assert [(t["text"], t["y"]) for t in back["texts"]] == [("", .2), ("more", .8)]
     assert app.video(video)["status"] == "ready" and app.plan(video)["pace"] == "auto"
-    assert played(app, f"/api/videos/{video}/edit/file")["grade"] == "mono"
+    assert film(app, video, back)["grade"] == "mono"
     assert edit(app, video, undo=True)["changed"] is False
     app.restart()
     assert seen(app, video)["n"] == 0
+
+
+def test_half_made_files_do_not_stay(app):
+    """The power went while a full version was made, and its video is deleted before it goes on."""
+    (video,) = app.videos(1)
+    app.close()
+    cache = app.engine.paths.cache_dir()
+    for name in (f"making-{video}.mp4", f".making-{video}.0a1b2c3d.part.mp4"):
+        (cache / name).write_bytes(b"half a video")
+    app.open()
+    app.ok("DELETE", f"/api/videos/{video}")
+    assert not [f.name for f in cache.iterdir() if "making" in f.name]
 
 
 def test_two_windows(app):
@@ -1580,19 +1934,42 @@ def test_two_windows(app):
 
 def test_changes_that_do_not_work(app):
     (video,) = app.videos(1)
+    shown(app, video)
     ask = lambda **change: app.no("POST", f"/api/videos/{video}/edit", change)
     assert ask(flow="impossible") == "This part of the song is too short for that. Choose another one."
     assert ask(segment=99, src_start=1) == "That did not work. Try something else, or press Undo."
+    assert ask(text="hook", set={"size": 99}) == "That did not work. Try something else, or press Undo."
     assert "not in your Clips folder" in ask(segment=0, clip_id="gone")
+    assert "not in your Clips folder" in ask(segment=0, clip_id=["gone"])
+    for wish in ({"art": {"layout": "corner"}}, {"segment": 0, "clip_id": "artwork"}):
+        assert "no cover art yet. Add it to the song first" in ask(**wish)
     assert ask(what=1) == "There is nothing to change there."
+    for seconds in (4.9, 61, "15", None, True):
+        assert ask(seconds=seconds) == "Choose a length from 5 to 60 seconds."
     assert seen(app, video)["n"] == 0 and app.video(video)["unsaved"] is False
 
-    edit(app, video, hook={"text": "break it"})
+    app.parts.film_error = ZeroDivisionError("a stack trace nobody should see")
+    edit(app, video, pace="hard")
     broken = shown(app, video, "failed")
-    assert broken["error"] == "This change did not work." and broken["can_undo"]
-    assert app.no("POST", f"/api/videos/{video}/edit/save", status=409).endswith("Press Undo to take back the last change.")
-    assert edit(app, video, undo=True)["state"] == "same"
+    assert broken["film"]["error"] == "I could not show this. Press Undo to take back the last change." and broken["can_undo"]
+    assert app.no("POST", f"/api/videos/{video}/edit/save", status=409) == broken["film"]["error"]
+    assert edit(app, video, undo=True)["film"]["state"] == "ready"
     assert app.no("GET", f"/api/videos/{video}/frame/soon", status=404)
+
+
+def test_a_film_that_failed_is_tried_again_when_somebody_comes_back(app, monkeypatch):
+    monkeypatch.setattr(engine_module, "OPENED_AGAIN", 1000)
+    app.parts.film_error = PlainError("The clip “clip0.mp4” is not there any more.")
+    (video,) = app.videos(1)
+    broken = shown(app, video, "failed")["film"]
+    assert broken["error"] == "The clip “clip0.mp4” is not there any more. The finished video is still good. You can post it as it is."
+    (Path(app.engine.store.get("videos", video)["path"])).unlink()
+    assert seen(app, video)["film"]["error"].endswith("Press New version to make it again.")
+    app.parts.film_error = None  # it was put back
+    for _ in range(3):  # a page that keeps asking does not start it again and again
+        assert seen(app, video)["film"]["state"] == "failed"
+    app.engine._films[broken["key"]].asked -= engine_module.OPENED_AGAIN + 1
+    assert shown(app, video)["film"]["key"] == broken["key"]
 
 
 def test_the_editor_gets_the_right_clips(app):
@@ -1607,13 +1984,194 @@ def test_the_editor_gets_the_right_clips(app):
     assert "still being made" in app.no("DELETE", "/api/clips/clip4", status=409)  # the change needs it
     app.ok("DELETE", f"/api/videos/{video}/edit")
     app.ok("DELETE", "/api/clips/clip4")
-    file = io.BytesIO()
-    Image.new("RGB", (40, 40)).save(file, "PNG")
-    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", file.getvalue())})
-    assert edit(app, video, cover="endcard")["has_art"] is True  # artwork that came after the video was made
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    assert edit(app, video, art={"layout": "endcard"})["has_art"] is True  # artwork that came after the video was made
     assert Path(app.engine._top(video).plan["cover_path"]).exists()
+    edit(app, video, art={"mixed": True})
+    assert set(app.parts.replanned[-1]["clips"]) == {"clip1", "clip2"}  # some places go back to clips later on
     app.ok("DELETE", f"/api/songs/{song['id']}")
     assert "song was deleted" in app.no("POST", f"/api/videos/{video}/edit", {"pace": "hard"}, status=409)
+
+
+def test_a_change_does_not_wait_for_new_clips(app):
+    """Big files were just put into the Clips folder, and reading them takes minutes."""
+    (video,) = app.videos(1)
+    shown(app, video)
+    app.parts.scan_gate = threading.Event()
+    reading = lambda: app.engine._clips_began
+    until(lambda: app.state() and reading())
+    assert edit(app, video, pace="hard")["pace"] == "hard" and reading()
+    assert sorted(app.parts.replanned[-1]["clips"]) == ["clip0", "clip1", "clip2"]
+    assert edit(app, video, segment=0, clip_id="clip2")["segments"][0]["clip_id"] == "clip2" and reading()
+    (app.parts.home / "Clips" / "clip0.mp4").unlink()  # that is known at once
+    assert "not in your Clips folder" in app.no("POST", f"/api/videos/{video}/edit", {"segment": 1, "clip_id": "clip0"}, status=404)
+    edit(app, video, clips="other")
+    assert sorted(app.parts.replanned[-1]["clips"]) == ["clip1", "clip2"] and reading()
+
+
+def test_a_change_right_after_the_start_knows_the_clips(app):
+    (video,) = app.videos(1)
+    app.close()
+    app.parts.scan_gate = gate = threading.Event()
+    app.open()
+    with ThreadPoolExecutor(1) as pool:
+        change = pool.submit(edit, app, video, pace="hard")
+        time.sleep(0.2)
+        assert seen(app, video)["n"] == 0 and edit(app, video, grade="mono")["grade"] == "mono"  # nobody else waits
+        gate.set()
+        assert change.result()["pace"] == "hard"
+    assert len(app.parts.replanned[-1]["clips"]) == 3
+
+
+def test_new_artwork_goes_into_open_videos_too(app):
+    """The file from before is gone then, so a video that still pointed at it could not be made."""
+    song = app.add_song()
+    give = lambda colour: app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png(colour))})
+    give("red")
+    (video,) = app.videos(1, song)
+    view = edit(app, video, segment=1, clip_id="artwork")
+    assert [s["clip_id"] for s in view["segments"]] == ["clip0", "artwork", "clip2"] and view["segments"][1]["clip_seconds"] is None
+    old, key = app.engine._top(video).plan["cover_path"], shown(app, video)["film"]["key"]
+    give("blue")
+    new = app.engine.store.get("songs", song["id"])["cover"]
+    assert new != old and not Path(old).exists()
+    view = shown(app, video)
+    assert film(app, video, view)["segments"][1]["path"] == new  # what is seen
+    give("lime")  # the third one gets the name of the first
+    new = app.engine.store.get("songs", song["id"])["cover"]
+    assert new == old and shown(app, video)["film"]["key"] not in (key, view["film"]["key"])
+    app.ok("POST", f"/api/videos/{video}/edit/save")
+    ready(app, video)
+    assert (app.plan(video)["segments"][1]["path"], app.plan(video)["cover_path"]) == (new, new)  # is what is made
+
+
+def test_new_artwork_after_the_video_was_made(app):
+    """The editor shows it with the new artwork. So Next makes it that way: what was seen is what is posted."""
+    song = app.add_song()
+    give = lambda colour: app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png(colour))})
+    give("red")
+    shows, without, waiting = app.videos(3, song)
+    for video in (shows, waiting):
+        edit(app, video, art={"layout": "center"})
+        app.ok("POST", f"/api/videos/{video}/edit/save")
+    edit(app, without, art={"layout": "none"})
+    app.ok("POST", f"/api/videos/{without}/edit/save")
+    ready(app, shows, without, waiting)
+    app.approve([waiting], ["youtube"], **app.on([waiting], datetime.now(UTC).date() + timedelta(days=9)))
+    assert seen(app, shows)["changed"] is False
+    give("blue")
+    new = app.engine.store.get("songs", song["id"])["cover"]
+    assert [seen(app, v)["changed"] for v in (shows, without, waiting)] == [True, False, False]
+    assert not seen(app, shows)["can_undo"] and app.plan(shows)["cover_path"] != new
+    for video, rev in ((shows, 3), (without, 2), (waiting, 2)):
+        assert app.ok("POST", f"/api/videos/{video}/edit/save")["rev"] == rev
+    ready(app, shows)
+    assert played(app, f"/api/videos/{shows}/file")["cover_path"] == new and seen(app, shows)["changed"] is False
+
+
+def test_back_to_the_first_filter_is_not_a_new_version(app):
+    """Three filters tried, and the first one was the best: Next does not make a video again that is there already."""
+    (video,) = app.videos(1)
+    shown(app, video)
+    first, made = seen(app, video)["grade"], len(begun(app, "video"))
+    for grade in ("mono", "vhs", first):
+        edit(app, video, grade=grade)
+    assert app.video(video)["unsaved"]
+    saved = app.ok("POST", f"/api/videos/{video}/edit/save")
+    assert (saved["rev"], saved["status"], saved["unsaved"], seen(app, video)["n"]) == (1, "ready", False, 0)
+    app.restart()
+    assert not app.video(video)["unsaved"] and len(begun(app, "video")) == made
+    Path(app.engine.store.get("videos", video)["path"]).unlink()  # then it has to be made
+    edit(app, video, grade="mono")
+    edit(app, video, grade=first)
+    assert app.ok("POST", f"/api/videos/{video}/edit/save")["rev"] == 2
+    ready(app, video)
+
+
+# the small pictures of the editor
+
+
+def test_a_video_whose_song_is_gone(app):
+    """It cannot be made again, so nothing tells the person to do that, and the finished one stays."""
+    one, two, three = app.videos(3)
+    ready(app, one, two, three)
+    app.parts.film_error = PlainError("“Night Bus.wav” is not there any more.")
+    song = app.state()["songs"][0]["id"]
+    audio = Path(app.engine.store.get("songs", song)["audio"])
+    away = audio.rename(audio.with_suffix(".moved"))
+    assert "song was deleted" in app.no("POST", f"/api/videos/{one}/remix", {}, status=409)
+    assert app.video(one)["status"] == "ready" and app.plan(one)
+    away.rename(audio)
+    edit(app, three, pace="hard")
+    app.ok("DELETE", f"/api/songs/{song}")
+    assert shown(app, two, "failed")["film"]["error"].endswith("this video can't change any more. You can still post it.")
+    assert shown(app, three, "failed")["film"]["error"].endswith("Press Undo to take it back.")
+    edit(app, three, undo=True)
+    assert shown(app, three, "failed")["film"]["error"].endswith("You can still post it.")
+
+
+def test_a_filter_on_your_own_video(app):
+    (video,) = app.videos(1, hooks=["one"])
+    path = lambda grade, at=100, n=0: f"/api/videos/{video}/edit/look/{grade}.jpg?at={at}&n={n}"
+    small = app.http.get(path("mono"))
+    assert small.headers["content-type"] == "image/jpeg" and painted(small.content, app.plan(video), 100, top=False)
+    assert Image.open(io.BytesIO(small.content)).size == (180, 320)
+    view = edit(app, video, text="hook", set={"text": "other words"})
+    view = edit(app, video, grade="cold", amount=.3)
+    for grade in ("mono", "cold", "none", "mono"):
+        assert app.http.get(path(grade, n=view["n"])).status_code == 200
+    assert app.parts.drawn == [("look", g, 100, 1) for g in ("mono", "cold", "none")]  # once each, at full strength
+    assert app.http.get(path("mono", 99999)).status_code == 200 and app.parts.drawn[-1][2] == 329  # the last one there is
+    assert app.http.get(f"/api/videos/{video}/edit/look/mono.jpg").status_code == 200 and app.parts.drawn[-1][2] == 12
+    assert "do not know that filter" in app.no("GET", path("sepia"), status=404)
+    for bad in ("soon", "-1", "1.5"):
+        assert "no such moment" in app.no("GET", path("mono", bad), status=404)
+    app.parts.no_pictures = True
+    assert app.no("GET", path("mono", 7), status=409) == "The clip “clip0.mp4” is not there any more."
+
+
+def test_the_editor_goes_on_while_a_picture_is_drawn(app):
+    (video,) = app.videos(1)
+    app.parts.look_gate = gate = threading.Event()
+    with ThreadPoolExecutor(3) as pool:
+        waiting = [pool.submit(app.http.get, f"/api/videos/{video}/edit/look/{g}.jpg?at=5") for g in ("mono", "cold", "none")]
+        until(lambda: len(app.parts.drawn) == 2)  # not all at once
+        assert edit(app, video, pace="hard")["pace"] == "hard" and not any(w.done() for w in waiting)
+        gate.set()
+        assert {w.result().status_code for w in waiting} == {200}
+
+
+def test_a_text_or_the_artwork_alone(app):
+    song = app.add_song()
+    text = lambda **q: app.http.get("/api/text.png", params=q)
+    first = text(text="hello\r\nyou", style="neon", color="#00ff88", size=2, k=.5)
+    assert first.headers["content-type"] == "image/png" and Image.open(io.BytesIO(first.content)).size == (100, 50)
+    ((_, asked, k),) = app.parts.drawn
+    assert (asked["text"], asked["style"], asked["color"], asked["size"], k) == ("hello\nyou", "neon", "#00ff88", 2, .5)
+    assert text(text="hello\nyou", style="neon", color="#00ff88", size=2, k=.5).content == first.content
+    assert len(app.parts.drawn) == 1  # kept
+    assert Image.open(io.BytesIO(text().content)).size == (1, 1)
+    for pos in ("center", "bottom"):  # the very big words are bigger in the middle, with other lines
+        assert text(text="hello", style="big_center", pos=pos).status_code == 200 and app.parts.drawn[-1][1]["pos"] == pos
+    text(text="x", size=5, k=4)
+    assert app.parts.drawn[-1][2] == 1  # never more pixels than a screen has
+    for bad in (dict(size="nan"), dict(size=0), dict(size=99), dict(size="big"), dict(k=0.001), dict(k=40), dict(k="nan"), dict(k="x"),
+                dict(style="comic"), dict(pos="left"), dict(color="red"), dict(color="#12345"), dict(text="x" * 201)):
+        why = app.no("GET", "/api/text.png", params={"text": "x", **bad}, status=400)
+        assert "Reload the page" in why or "too much text" in why, bad
+
+    art = lambda **q: app.http.get(f"/api/songs/{song['id']}/art.png", params=q)
+    assert app.no("GET", f"/api/songs/{song['id']}/art.png", params={"layout": "corner"}, status=404)
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    assert middle(art(layout="corner", k=.5).content)[0] > 250 and art(layout="corner", k=.5).headers["cache-control"] == "no-cache"
+    assert [d for d in app.parts.drawn if d[0] == "art"] == [("art", "corner", .5)]
+    for colour, channel in (("blue", 2), ("lime", 1)):  # never an old one: the third gets the name the first one had
+        app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png(colour))})
+        assert middle(art(layout="corner", k=.5).content)[channel] > 250
+    for bad in ({}, dict(layout="none"), dict(layout="moon"), dict(layout="corner", size=9)):
+        assert art(**bad).status_code == 400
+    for path in ("/api/text.png?text=x", f"/api/songs/{song['id']}/art.png?layout=corner"):  # like every other address
+        assert app.http.get(path, headers={"Host": "evil.example"}).status_code == 403
 
 
 # ---------------------------------------------------------------- the cover of the post
@@ -1681,7 +2239,7 @@ def test_choosing_a_cover(app):
 def test_the_cover_follows_the_video(app):
     (video,) = app.videos(1)
     app.ok("PUT", f"/api/videos/{video}/cover", {"kind": "frame", "frame": 300})
-    edit(app, video, bars=4, hook={"text": "new"})  # shorter now: 165 frames
+    edit(app, video, seconds=5.5, text="hook", set={"text": "new"})  # shorter now: 165 frames
     draft = app.engine._top(video).plan
     assert painted(cover(app, video), draft, 164) and painted(cover(app, video, "frame/20"), draft, 20)  # what is on the screen
     assert painted(cover(app, video, "thumb"), app.plan(video), 300)
@@ -1699,25 +2257,21 @@ def test_the_cover_follows_the_video(app):
     assert close_to((0, 254, 0))(cover(app, video, "thumb")) and close_to((0, 254, 0))(cover(app, video))
 
 
-def test_a_moment_out_of_a_preview_that_is_thrown_away(app, monkeypatch):
-    """The page asks for ten pictures at once, and somebody presses Undo or New version meanwhile."""
+def test_a_moment_of_what_is_open_in_the_editor(app):
+    """With the words and the artwork on it, which the film does not have, and kept for a while."""
     (video,) = app.videos(1)
-    edit(app, video, pace="hard")
+    edit(app, video, text="hook", set={"text": "new", "size": 2})
     shown(app, video)
-    draft = app.engine._top(video)
-    first, cut = app.engine.frame_picture(video, 20), app.parts.thumbnail
-
-    def gone(path, *more, **how):
-        Path(path).unlink()
-        return cut(path, *more, **how)
-
-    with monkeypatch.context() as patched:
-        patched.setattr(sys.modules["postman.ff"], "thumbnail", gone)
-        assert painted(cover(app, video, "frame/40"), draft.plan, 40)
+    draft = app.engine._top(video).plan
+    assert painted(cover(app, video, "frame/40"), draft, 40) and painted(cover(app, video), draft, 12)
+    first = app.engine.frame_picture(video, 20)
+    first.write_bytes(first.read_bytes() + b"kept")
+    assert cover(app, video, "frame/20").endswith(b"kept")
+    os.utime(first, (1, 1))
+    assert cover(app, video, "frame/20").endswith(b"kept")  # somebody asked, so it stays
     edit(app, video, pace="calm")
-    shown(app, video)
-    cover(app, video, "frame/40")
-    assert painted(first.read_bytes(), draft.plan, 20)  # that one may just be on its way to the page
+    cover(app, video, "frame/20")
+    assert first.exists()  # that one may just be on its way to the page
     os.utime(first, (1, 1))
     cover(app, video, "frame/41")
     assert not first.exists()
@@ -1793,8 +2347,7 @@ def test_a_cover_that_goes_there_later(app, monkeypatch):
         return found
 
     monkeypatch.setattr(Publisher, "read", slow_with_covers)
-    day = (date.today() + timedelta(days=9)).isoformat()
-    (post,) = app.approve([video], ["youtube"], when="schedule", start_date=day, time="18:00")
+    (post,) = app.approve([video], ["youtube"], **app.on([video], date.today() + timedelta(days=9)))
     app.wait_post(post["id"], "scheduled")
     for _ in range(4):
         app.engine._check_posts(False)
@@ -1907,14 +2460,28 @@ def test_the_next_post_starts_like_the_last_one(app):
                "commercial": "none"}
     assert app.state()["settings"]["last_post"] == {"platforms": ["tiktok"], "when": "now", "tiktok": answers}
     assert app.state()["connections"]["tiktok"]["account"] == "acc-1"
-    day = (date.today() + timedelta(days=3)).isoformat()
-    app.approve([two, three], ["youtube", "instagram"], when="schedule", start_date=day, time="19:30", vary=True,
-                cadence={"youtube": "every2"})
+    app.approve([two, three], ["youtube", "instagram"], **app.on([two, three], date.today() + timedelta(days=3), "19:30"), vary=20)
     assert app.state()["settings"]["last_post"] == {
-        "platforms": ["instagram", "youtube"], "when": "schedule", "tiktok": answers, "time": "19:30", "vary": True,
-        "cadence": {"instagram": "daily", "youtube": "every2"}}
+        "platforms": ["instagram", "youtube"], "when": "schedule", "tiktok": answers, "time": "19:30", "vary": 20}
     app.restart()
     assert app.state()["settings"]["last_post"]["time"] == "19:30"
+
+
+def test_the_time_that_most_of_them_had_is_remembered(app):
+    videos, day = app.videos(3), date.today() + timedelta(days=3)
+    app.approve(videos, ["youtube"], when="schedule", times={v: f"{day}T{at}" for v, at in zip(videos, ("09:00", "21:15", "21:15"))})
+    assert {k: app.state()["settings"]["last_post"][k] for k in ("time", "vary")} == {"time": "21:15", "vary": 0}
+
+
+@pytest.mark.parametrize("before, minutes", [(True, 15), (False, 0)])
+def test_the_answers_of_1_1_become_minutes(app, before, minutes):
+    last = {"platforms": ["youtube"], "when": "schedule", "time": "19:30", "tiktok": {"privacy": "SELF_ONLY"}}
+    app.engine.store.set_setting("last_post", {**last, "vary": before, "cadence": {"youtube": "every2"}})
+    app.restart()
+    assert app.state()["settings"]["last_post"] == {**last, "vary": minutes}
+    app.engine.store.set_setting("last_post", {**last, "vary": 40})
+    app.restart()
+    assert app.state()["settings"]["last_post"]["vary"] == 40  # only once
 
 
 def test_who_posted_before_1_1_does_not_start_over(app):
@@ -1934,13 +2501,15 @@ def test_who_posted_before_1_1_does_not_start_over(app):
 def test_the_look_is_remembered_and_the_last_videos_count(app):
     song = app.add_song()
     everything = list(engine_module.TRANSITIONS)
-    assert app.state()["settings"]["look"] == {"pace": "auto", "transitions": everything}
-    (first,) = app.videos(1, song, pace="calm", transitions=["fade", "whip"])
-    asked = app.parts.asked[-1]
-    assert (asked["pace"], asked["transitions"], asked["before"]) == ("calm", ["cut", "whip", "fade"], [])
-    assert app.state()["settings"]["look"] == {"pace": "calm", "transitions": ["cut", "whip", "fade"]}
+    assert app.state()["settings"]["look"] == {"pace": "auto", "transitions": everything, "seconds": 15,
+                                               "art": {"over": True, "mixed": False}}
+    (first,) = app.videos(1, song, pace="calm", transitions=["fade", "whip"], seconds=22.5, art={"mixed": True})
+    asked = dict(app.parts.asked[-1])
+    assert (asked.pop("before"), asked.pop("hooks")) == ([], [""])
+    assert asked == {"pace": "calm", "transitions": ["cut", "whip", "fade"], "seconds": 22.5, "art": {"over": True, "mixed": True}}
+    assert app.state()["settings"]["look"] == asked
     (second,) = app.videos(1, song)  # nothing said: like the last time
-    assert app.parts.asked[-1]["pace"] == "calm"
+    assert {k: app.parts.asked[-1][k] for k in asked} == asked
     facts = lambda video: {"start": 11.0, "bars": 8, "flow": app.plan(video)["flow"], "main": [], "style": "outline", "layout": "corner",
                            "grade": "none"}
     before = [facts(second), facts(first)]
@@ -1955,66 +2524,154 @@ def test_the_look_is_remembered_and_the_last_videos_count(app):
     app.videos(1, song)
     assert len(app.parts.asked[-1]["before"]) == 12 and app.parts.asked[-1]["pace"] == "calm"
     assert "Calm, Follow the track or Busy" in app.no("PUT", "/api/settings", {"look": {"pace": "warp"}})
+    now = app.ok("PUT", "/api/settings", {"look": {"seconds": 60, "art": {"over": False}}})["look"]
+    assert now == {**asked, "seconds": 60, "art": {"over": False, "mixed": True}}
+
+
+def test_a_remix_of_a_video_from_before_1_2(app):
+    """What was asked for back then says nothing about seconds and artwork, or something nobody knows any more."""
+    song = app.add_song()
+    (video,) = app.videos(1, song, seconds=40, pace="calm")
+    batch = app.engine.store.get("videos", video)["batch_id"]
+    for old in ({"energy_style": "wild", "bars": 8}, {"pace": "hard", "transitions": ["cut", "zoom"], "bars": None}):
+        app.engine.store.update("batches", batch, request={
+            "mode": "folder", "clip_ids": [], "stock_term": "", "hooks": [], **old})
+        app.engine.store.set_setting("look", {"pace": "calm", "transitions": ["cut"]})  # as 1.1 kept it
+        app.ok("POST", f"/api/videos/{video}/remix")
+        ready(app, video)
+        asked = app.parts.asked[-1]
+        assert (asked["pace"], asked["seconds"], asked["art"]) == (old.get("pace", "auto"), 15, {"over": True, "mixed": False})
+        assert asked["transitions"] == old.get("transitions", list(engine_module.TRANSITIONS))
+        assert app.state()["settings"]["look"]["seconds"] == 15
+    app.videos(1, song)
+    assert app.parts.asked[-1]["pace"] == "calm" and app.parts.asked[-1]["seconds"] == 15
 
 
 # ---------------------------------------------------------------- the same for the others
 
 
-def test_use_this_for_all(app):
-    song = app.add_song()
-    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
-    one, two, three, sent = app.videos(4, song, hooks=["line a", "line b", "line c", "line d"])
+def test_the_same_words_under_all_videos(app):
+    """The caption, the title and the tags: each on its own."""
+    one, two, three, sent = app.videos(4, hooks=["line a", "line b", "line c", "line d"])
     (post,) = app.approve([sent], ["youtube"])
     app.wait_post(post["id"], "posted")
     share = lambda what: app.ok("POST", f"/api/videos/{one}/share", {"video_ids": [one, two, three, sent, "gone"], "what": what})
-    made = len(app.parts.rendered)
-
     app.ok("PATCH", f"/api/videos/{one}", {"captions": {"all": {"caption": "mine"}, "youtube": {
         "title": "line a - Night Bus, out now", "tags": ["liquid"]}}, "same": True})
-    before = app.video(sent)
+    app.ok("PATCH", f"/api/videos/{three}", {"captions": {"youtube": {"title": "Only here"}}})
+    before = {v: app.video(v)["captions"] for v in (two, three, sent)}
+
+    assert share(["tags"]) == {"changed": 2, "making": 0, "left": 1}
+    for video in (two, three):  # nothing else is touched
+        youtube = {**before[video]["youtube"], "tags": ["liquid"]}
+        assert app.video(video)["captions"] == {**before[video], "youtube": youtube}
+    assert share(["tags"])["changed"] == 0
     assert share(["caption"]) == {"changed": 2, "making": 0, "left": 1}
     words = app.video(three)["captions"]
-    assert {w["caption"] for w in words.values()} == {"mine"} and words["youtube"]["tags"] == ["liquid"]
-    assert words["youtube"]["title"] == "line c - Night Bus, out now"  # its own line in the same place
-    assert app.video(sent) == before
+    assert {w["caption"] for w in words.values()} == {"mine"} and words["youtube"]["title"] == "Only here"
+    assert share(["title"]) == {"changed": 2, "making": 0, "left": 1}
+    assert app.video(three)["captions"]["youtube"]["title"] == "line c - Night Bus, out now"  # its own line in the same place
+    assert app.video(sent)["captions"] == before[sent]
 
-    # What is open in the editor is what the person sees, so that goes, and nothing open elsewhere is lost.
-    edit(app, one, hook={"text": "same words", "style": "white_box", "pos": "bottom", "until": "drop"}, grade="mono", pace="calm")
-    edit(app, two, start_bar=33)
-    assert share(["words"]) == {"changed": 2, "making": 2, "left": 1}
-    ready(app, two, three)
-    assert {app.video(v)["hook"] for v in (two, three)} == {"same words"} and app.plan(two)["start_bar"] == 33
-    assert app.plan(three)["hook"] == {"text": "same words", "style": "white_box", "pos": "bottom", "until": "drop"}
-    assert app.video(three)["captions"]["youtube"]["title"] == "line c - Night Bus, out now"  # typed is typed
-    assert (app.plan(three)["grade"], app.plan(one)["hook"]["text"], app.video(two)["unsaved"]) == ("none", "line a", False)
-    assert share(["words"]) == {"changed": 0, "making": 0, "left": 1}  # they have them already
-    assert edit(app, one, hook={"until": "drop", "size": 3})["hook"] == app.plan(three)["hook"]  # no idea what a size is
-    edit(app, one, undo=True)
-    assert share(["look"])["making"] == 2
-    ready(app, two, three)
-    assert {(app.plan(v)["grade"], app.plan(v)["pace"]) for v in (two, three)} == {("mono", "calm")}
-    assert len(app.parts.rendered) >= made + 4
-
-    edit(app, one, hook={"until": "end"})  # only how long they stay is another one
-    assert share(["words"])["making"] == 2
-    ready(app, two, three)
-    assert {app.plan(v)["hook"]["until"] for v in (two, three)} == {"end"}
-
-    app.ok("DELETE", f"/api/videos/{one}/edit")
+    # What is automatic here becomes automatic there, and only that.
+    song = app.state()["songs"][0]["id"]
+    app.engine.store.update("videos", one, edited=["title"])
     share(["caption"])
-    assert app.video(three)["captions"]["youtube"]["title"] == "same words - Night Bus, out now"
-    app.ok("POST", f"/api/videos/{one}/cover", files={"file": ("me.png", colour_png("lime"))})
-    assert share(["cover"]) == {"changed": 2, "making": 0, "left": 1}
-    assert close_to((0, 254, 0))(cover(app, two)) and close_to((0, 254, 0))(cover(app, three, "thumb"))
-    app.ok("PUT", f"/api/videos/{one}/cover", {"kind": "frame", "frame": 200})
-    share(["cover"])
-    assert app.video(two)["cover"] == {"kind": "frame", "frame": 12}  # frame 200 of another video says nothing here
-    app.ok("PUT", f"/api/videos/{two}/cover", {"kind": "frame", "frame": 77})
-    assert share(["cover"])["changed"] == 0 and app.video(two)["cover"]["frame"] == 77
-    app.ok("PUT", f"/api/videos/{one}/cover", {"kind": "art"})
-    assert share(["cover"])["changed"] == 2 and app.video(three)["cover"] == {"kind": "art"}
+    app.ok("PATCH", f"/api/songs/{song}", {"title": "Day Bus"})
+    now = app.video(two)["captions"]
+    assert now["tiktok"]["caption"].startswith("Someone - Day Bus") and now["youtube"]["tags"] == ["liquid"]
+    assert now["youtube"]["title"] == "line b - Night Bus, out now"
     for bad in ([], ["everything"], None):
         assert "what the other videos should get" in app.no("POST", f"/api/videos/{one}/share", {"video_ids": [two], "what": bad})
+
+
+def test_the_same_words_and_look_on_all_videos(app):
+    song = app.add_song()
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    one, two, three = app.videos(3, song, hooks=["line a", "line b", "line c"])
+    (bare,) = app.videos(1, app.add_song("Nova - No Art.wav"))
+    share = lambda *what: app.ok("POST", f"/api/videos/{one}/share", {"video_ids": [one, two, three, bare], "what": what})
+    app.ok("PATCH", f"/api/videos/{three}", {"captions": {"youtube": {"title": "Only here"}}})
+
+    # What is open in the editor is what the person sees, so that goes, and nothing open elsewhere is lost.
+    edit(app, one, text="hook", set={"text": "same words", "style": "white_box", "x": .4, "y": .8, "to": "drop"}, grade="mono", pace="calm")
+    edit(app, one, text="new", set={"text": "out now", "from": 200, "turn": 8})
+    edit(app, two, start_bar=33)
+    edit(app, two, text="new", set={"text": "goes away"})
+    assert share("words") == {"changed": 3, "making": 3, "left": 0}
+    ready(app, two, three, bare)
+    model = app.engine._top(one).plan
+    for video in (two, three, bare):
+        assert (app.plan(video)["hook"], app.plan(video)["texts"]) == (model["hook"], model["texts"])
+        assert (app.video(video)["hook"], app.video(video)["unsaved"], app.plan(video)["grade"]) == ("same words", False, "none")
+    assert app.plan(two)["start_bar"] == 33 and app.video(one)["unsaved"] and app.plan(one)["hook"]["text"] == "line a"
+    assert app.video(three)["captions"]["youtube"]["title"] == "Only here"  # typed is typed
+    assert app.video(two)["captions"]["youtube"]["title"].startswith("same words | ")
+    assert share("words") == {"changed": 0, "making": 0, "left": 0}  # they have them already
+
+    assert share("look") == {"changed": 3, "making": 3, "left": 0}
+    ready(app, two, three, bare)
+    assert {(app.plan(v)["grade"], app.plan(v)["amount"], app.plan(v)["pace"]) for v in (two, three, bare)} == {("mono", 1, "auto")}
+    edit(app, one, amount=.4)
+    assert share("look")["making"] == 3 and share("look")["making"] == 0
+    ready(app, two, three, bare)
+
+    edit(app, one, art={"layout": "endcard", "x": .3, "size": 1.5, "from": 250})
+    edit(app, three, seconds=6)  # 180 frames instead of 330
+    assert share("art") == {"changed": 2, "making": 2, "left": 1}  # one song has no artwork
+    ready(app, two, three)
+    assert app.plan(two)["cover"] == app.engine._top(one).plan["cover"]
+    assert app.plan(three)["cover"] == {**app.plan(two)["cover"], "from": 100}  # as long before the end
+    edit(app, one, text="hook", set={"to": 250})  # words that go when the artwork comes do so in every video
+    assert share("words")["changed"] == 3 and share("words")["changed"] == 0
+    ready(app, two, three, bare)
+    assert (app.plan(two)["hook"]["to"], app.plan(three)["hook"]["to"]) == (250, 100)
+    edit(app, one, art={"layout": "none"})
+    assert share("art") == {"changed": 2, "making": 2, "left": 0}  # nothing to show is fine everywhere
+    ready(app, two, three)
+
+    app.ok("DELETE", f"/api/videos/{one}/edit")
+    app.ok("POST", f"/api/videos/{one}/cover", files={"file": ("me.png", colour_png("lime"))})
+    assert share("cover") == {"changed": 3, "making": 0, "left": 0}
+    assert close_to((0, 254, 0))(cover(app, two)) and close_to((0, 254, 0))(cover(app, three, "thumb"))
+    app.ok("PUT", f"/api/videos/{one}/cover", {"kind": "frame", "frame": 200})
+    share("cover")
+    assert app.video(two)["cover"] == {"kind": "frame", "frame": 12}  # frame 200 of another video says nothing here
+    app.ok("PUT", f"/api/videos/{two}/cover", {"kind": "frame", "frame": 77})
+    assert share("cover")["changed"] == 0 and app.video(two)["cover"]["frame"] == 77
+    app.ok("PUT", f"/api/videos/{one}/cover", {"kind": "art"})
+    assert share("cover")["changed"] == 2 and app.video(three)["cover"] == {"kind": "art"}
+
+
+def test_the_same_in_a_video_that_is_shorter(app):
+    """What would come after its end, or flash up in its last moment, comes as long before the end as in the long one."""
+    song = app.add_song()
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    long, short = app.videos(2, song)
+    edit(app, long, seconds=30)
+    edit(app, short, seconds=15)
+    for words, at, end in (("a", 60, 400), ("b", 600, 780), ("c", 780, None)):
+        edit(app, long, text="new", set={"text": words, "from": at, "to": end})
+    edit(app, long, art={"layout": "corner", "from": 660, "to": 840})
+    share = lambda *what: app.ok("POST", f"/api/videos/{long}/share", {"video_ids": [short], "what": what})
+    assert share("words", "art")["making"] == 1
+    view = seen(app, short)
+    assert [(t["text"], t["at"], t["at"] + t["frames"]) for t in view["texts"][1:]] == [("a", 60, 400), ("b", 150, 330), ("c", 330, 450)]
+    assert (view["art"]["at"], view["art"]["frames"]) == (210, 180)
+    assert share("words", "art") == {"changed": 0, "making": 0, "left": 0}  # it has them already
+    edit(app, long, art={"from": 880, "to": None})
+    share("art")
+    assert (seen(app, short)["art"]["at"], seen(app, short)["art"]["frames"]) == (430, 20)
+
+
+def test_words_that_go_at_the_drop_go_there_everywhere(app):
+    """A video from before 1.2 says it in its own way, and passes it on like that."""
+    one, two = app.videos(2, hooks=["same"])
+    edit(app, one, hook={"until": "drop", "size": 3})  # no idea what a size is here
+    path = f"/api/videos/{one}/share"
+    assert app.ok("POST", path, {"video_ids": [two], "what": ["words"]})["making"] == 1
+    ready(app, two)
+    assert app.plan(two)["hook"] == {"text": "same", "style": "outline", "pos": "top", "until": "drop"}
 
 
 # ---------------------------------------------------------------- songs and videos from before
@@ -2191,110 +2848,115 @@ def test_a_change_left_open_does_not_lock_a_video_that_1_0_2_posted(app):
 # ---------------------------------------------------------------- the calendar
 
 
-def times(
-    count,
-    platforms=("instagram",),
-    cadence=None,
-    start="2027-01-10",
-    at="18:00",
-    vary=False,
-    tz=NEW_YORK,
-    now="2027-01-09T12:00:00-05:00",
-    seed=1,
-):
-    return plan_times(
-        count,
-        platforms,
-        cadence or {},
-        date.fromisoformat(start),
-        clock_time.fromisoformat(at),
-        vary,
-        tz,
-        datetime.fromisoformat(now).astimezone(UTC),
-        random.Random(seed),
-    )
+def at(wall, platforms=("instagram",), vary=0, tz=NEW_YORK, now="2027-01-09T12:00:00-05:00", seed=1, taken=None):
+    """When a post goes out that was planned for this day and time."""
+    return [t for _, t in plan_times(datetime.fromisoformat(wall), platforms, vary, tz,
+                                     datetime.fromisoformat(now).astimezone(UTC), random.Random(seed), taken)]
 
 
-@pytest.mark.parametrize("start, offsets", [("2027-03-12", [-5, -5, -4, -4]), ("2027-11-05", [-4, -4, -5, -5])])
-def test_the_clock_on_the_wall_wins_when_the_clocks_change(start, offsets):
-    out = [t.astimezone(NEW_YORK) for _, _, t in times(4, start=start, now=f"{start}T01:00:00-04:00")]
-    assert [t.hour for t in out] == [18] * 4
+@pytest.mark.parametrize("day, offsets", [("2027-03-12", [-5, -5, -4, -4]), ("2027-11-05", [-4, -4, -5, -5])])
+def test_the_clock_on_the_wall_wins_when_the_clocks_change(day, offsets):
+    days = [date.fromisoformat(day) + timedelta(days=n) for n in range(4)]
+    out = [at(f"{d}T18:00", now=f"{day}T01:00:00-04:00")[0].astimezone(NEW_YORK) for d in days]
+    assert [(t.date(), t.hour) for t in out] == [(d, 18) for d in days]
     assert [t.utcoffset().total_seconds() / 3600 for t in out] == offsets
 
 
 def test_an_hour_that_does_not_exist_and_one_that_comes_twice():
-    gap = times(1, start="2027-03-14", at="02:30", now="2027-03-13T12:00:00-05:00")[0][2]
+    (gap,) = at("2027-03-14T02:30", now="2027-03-13T12:00:00-05:00")
     assert gap.astimezone(NEW_YORK).strftime("%d %H:%M") == "14 03:30"
-    twice = times(1, start="2027-11-07", at="01:30", now="2027-11-06T12:00:00-04:00")[0][2]
+    (twice,) = at("2027-11-07T01:30", now="2027-11-06T12:00:00-04:00")
     assert iso(twice).startswith("2027-11-07T05:30")  # the first of the two
 
 
-def test_cadence_skips_videos_and_not_days():
-    out = times(7, ("instagram", "tiktok", "youtube"), {"tiktok": "every2", "youtube": "every3"})
-    of = lambda p: [i for i, platform, _ in out if platform == p]
-    assert of("instagram") == list(range(7)) and of("tiktok") == [0, 2, 4, 6] and of("youtube") == [0, 3, 6]
-    for i, _, t in out:
-        assert t.astimezone(NEW_YORK).day == 10 + i
+def test_vary_is_minutes_around_the_time():
+    exactly = datetime.fromisoformat("2027-01-20T18:00:00-05:00")
+    minutes = {(t - exactly).total_seconds() / 60 for seed in range(400) for t in at("2027-01-20T18:00", vary=10, seed=seed)}
+    assert minutes == set(range(-10, 11))
+    assert at("2027-01-20T18:00", ("instagram", "tiktok")) == [exactly] * 2
+    apart = at("2027-01-20T18:00", ("instagram", "tiktok", "youtube", "facebook"), vary=180)
+    assert len(set(apart)) == 4  # each its own
 
 
-@pytest.mark.parametrize("seed", range(5))
-def test_vary_stays_close_and_never_in_the_past(seed):
-    exact = times(28, ("instagram", "facebook"))
-    varied = times(28, ("instagram", "facebook"), vary=True, seed=seed)
-    apart = [abs((a[2] - b[2]).total_seconds()) / 60 for a, b in zip(exact, varied, strict=True)]
-    assert 10 < max(apart) <= 20 and len({round(a) for a in apart}) > 10
+@pytest.mark.parametrize("seed", range(40))
+def test_vary_stays_on_the_day_and_out_of_the_past(seed):
+    local = lambda *a, **k: [t.astimezone(NEW_YORK).strftime("%d %H:%M") for t in at(*a, vary=180, seed=seed, **k)]
+    for day, wall in (("20", "23:50"), ("20", "00:05"), ("20", "00:00"), ("20", "23:59")):
+        assert local(f"2027-01-{day}T{wall}", ("instagram", "tiktok"))[0].startswith(day + " ")
+    # On the days when the clocks change, too.
+    for day in ("2027-03-14", "2027-11-07"):
+        for wall in ("00:10", "02:30", "23:50"):
+            assert local(f"{day}T{wall}", now="2027-03-01T12:00:00-05:00")[0].startswith(day[-2:] + " ")
     now = datetime.fromisoformat("2027-01-10T17:55:00-05:00")
-    for platform, notice in (("instagram", 0), ("facebook", 15)):
-        at = "18:00" if platform == "instagram" else "18:12"
-        for _, _, t in times(1, (platform,), at=at, now=now.isoformat(), vary=True, seed=seed):
-            assert t >= now + timedelta(minutes=notice)
-    late = times(1, at="23:50", vary=True, seed=seed)[0][2].astimezone(NEW_YORK)
-    assert late.day == 10  # the day on the calendar is the day that was picked
+    for platform, wall, notice in (("instagram", "17:56", 0), ("instagram", "18:30", 5), ("facebook", "18:12", 15)):
+        (when,) = at(f"2027-01-10T{wall}", (platform,), vary=180, seed=seed, now=now.isoformat())
+        assert when >= now + timedelta(minutes=notice)
+    (last,) = at("2027-02-07T11:50", ("facebook",), vary=180, seed=seed)
+    assert last <= datetime.fromisoformat("2027-02-07T12:00:00-05:00")  # 29 days
+
+
+def test_two_videos_at_the_same_minute():
+    assert at("2027-01-20T18:00", taken=(taken := set())) == at("2027-01-20T18:00", taken=taken)  # as it was asked for
+    for seed in range(30):  # but nobody asks for it with "vary"
+        taken = set()
+        assert len({at("2027-01-20T18:00", vary=1, seed=seed + n, taken=taken)[0] for n in range(3)}) == 3
+        assert at("2027-01-20T18:00", vary=1, seed=seed, taken=taken)  # no minute is free any more
 
 
 def test_times_a_platform_does_not_take():
     with pytest.raises(Refused, match="already gone by"):
-        times(1, start="2027-01-09", at="11:00")
+        at("2027-01-09T11:00")
     with pytest.raises(Refused, match="15 minutes"):
-        times(1, ("facebook",), start="2027-01-09", at="12:10")
-    assert times(1, start="2027-01-09", at="12:10")
-    assert len(times(28, ("facebook",), start="2027-01-10")) == 28  # a month fits
-    assert len(times(28, ("facebook",), start="2027-01-15")) == 23  # what is too far away skips it
-    with pytest.raises(Refused, match="29 days"):
-        times(28, ("facebook",), start="2027-02-15")
-    assert len(times(28, ("youtube",), start="2027-01-15")) == 28
+        at("2027-01-09T12:10", ("facebook",))
+    assert at("2027-01-09T12:10")
+    assert len(at("2027-02-07T12:00", ("instagram", "facebook"))) == 2
+    assert len(at("2027-02-07T12:01", ("instagram", "facebook"))) == 1  # more than 29 days
 
 
-def test_the_end_of_a_long_month_skips_facebook(start):
-    engine = start(tz=NEW_YORK, now=Clock("2027-01-09T12:00:00-05:00")).engine
-    plan = lambda count, places=("instagram", "facebook"), day="2027-01-10", **more: engine._slots(
-        {"start_date": day, "time": "18:00", **more}, count, list(places))
-    for count in (28, 29, 30):  # the 29th would be six hours more than 29 days ahead
-        got = [p for _, p, _ in plan(count)]
-        assert (got.count("instagram"), got.count("facebook")) == (count, 28)
-    with pytest.raises(Refused, match="29 days"):  # not one of them fits
-        plan(3, day="2027-03-01")
+def test_every_video_needs_a_time_that_can_be(start):
+    app = start(tz=NEW_YORK, now=Clock("2027-01-09T12:00:00-05:00"))
+    one, two = videos = app.videos(2, hooks=["one", "two"])
+    refuse = lambda first, second="2027-01-12T18:00", places=("instagram",), **k: app.no("POST", "/api/approve", {
+        "video_ids": videos, "platforms": places, "when": "schedule", "times": {one: first, two: second}, "tiktok": TIKTOK, **GO, **k},
+        status=400)
+    assert "“two”, Friday 8 January at 18:00: That time has already gone by" in refuse("2027-01-11T18:00", "2027-01-08T18:00")
+    assert "Pick a day and a time for “two”" in refuse("2027-01-11T18:00", None)
+    for year in ("2029", "9999"):
+        assert "more than a year away" in refuse(f"{year}-12-31T18:00")
+    for year in ("1970", "0001"):
+        assert "already gone by" in refuse(f"{year}-01-01T00:00")
+    # Facebook skips what is too far ahead, as long as it goes somewhere else and Facebook gets one at all.
+    both = ["instagram", "facebook"]
+    assert "switch Facebook off" in refuse("2027-03-01T18:00", "2027-03-02T18:00", both)
+    assert "“two”" in (no := refuse("2027-01-11T18:00", "2027-03-02T18:00", ["facebook"])) and "29 days" in no
+    assert app.state()["posts"] == [] and "last_post" not in app.state()["settings"]
+    posts = app.approve(videos, both, when="schedule", times={one: "2027-01-11T18:00", two: "2027-03-02T18:00"})
+    assert [(p["video_id"], p["platform"]) for p in posts] == [(one, "instagram"), (one, "facebook"), (two, "instagram")]
+
+
+def test_two_on_one_day_and_none_on_the_next(start):
+    app = start(tz=NEW_YORK, now=Clock("2027-01-09T12:00:00-05:00"))
+    a, b, c = videos = app.videos(3)
+    days = {a: "2027-01-20T18:00", b: "2027-01-11T09:30", c: "2027-01-11T09:30"}
+    posts = app.approve(videos, ["instagram", "youtube"], when="schedule", times=days)
+    local = lambda p: parse_iso(p["when"]).astimezone(NEW_YORK).strftime("%Y-%m-%dT%H:%M")
+    assert {(p["video_id"], local(p)) for p in posts} == set(days.items()) and len(posts) == 6
+    until(lambda: {p["status"] for p in app.state()["posts"]} == {"scheduled"})
+    assert Counter(o.when for o in app.world.sent) == Counter(parse_iso(p["when"]) for p in posts)
 
 
 def test_scheduled_posts_go_up_right_away(start):
     clock = Clock("2027-03-12T09:00:00-05:00")
     app = start(tz=NEW_YORK, now=clock)
     videos = app.videos(4)
-    posts = app.approve(
-        videos,
-        ["instagram", "youtube"],
-        when="schedule",
-        start_date="2027-03-12",
-        time="18:00",
-        cadence={"youtube": "every2"},
-    )
+    posts = app.approve(videos, ["instagram", "youtube"], **app.on(videos, "2027-03-12"))
     assert [p["when"][:16] for p in posts if p["platform"] == "instagram"] == [
         "2027-03-12T23:00",
         "2027-03-13T23:00",
         "2027-03-14T22:00",
         "2027-03-15T22:00",
     ]
-    assert sum(p["platform"] == "youtube" for p in posts) == 2
+    assert sum(p["platform"] == "youtube" for p in posts) == 4
     until(lambda: {p["status"] for p in app.state()["posts"]} == {"scheduled"})  # the Mac may go off now
     assert [iso(o.when)[:13] for o in app.world.sent] == sorted(p["when"][:13] for p in posts)
     assert app.state()["timezone"] == "America/New_York" and app.state()["jobs"]["sending"] == 0
@@ -2304,7 +2966,7 @@ def test_scheduled_posts_go_up_right_away(start):
     assert moved["when"].startswith("2027-03-20T18:00") and moved["status"] == "scheduled"
     app.world.can_move = False  # then: take it back over there, and send it again with the new time
     app.ok("POST", f"/api/posts/{first}/move", {"when": "2027-03-21T10:00:00"})
-    until(lambda: app.post(first)["status"] == "scheduled" and len(app.world.sent) == 7)
+    until(lambda: app.post(first)["status"] == "scheduled" and len(app.world.sent) == 9)
     assert app.world.sent[-1].when == datetime(2027, 3, 21, 14, tzinfo=UTC) and app.world.sent[-1].idem_key == f"{first}-2"
     assert "gone by" in app.no("POST", f"/api/posts/{first}/move", {"when": "2027-03-01T10:00:00Z"})
     assert "Pick a date" in app.no("POST", f"/api/posts/{first}/move", {"when": "tomorrow"})
@@ -2314,7 +2976,7 @@ def test_scheduled_posts_go_up_right_away(start):
         if post["state"] == "scheduled" and post["when"] < clock.at:
             post["state"] = "posted"
     assert app.ok("POST", "/api/refresh") == {"ok": True, "done": True}
-    assert Counter(p["status"] for p in app.state()["posts"]) == {"posted": 1, "scheduled": 5}
+    assert Counter(p["status"] for p in app.state()["posts"]) == {"posted": 1, "scheduled": 7}
     out = next(p["id"] for p in app.state()["posts"] if p["status"] == "posted")
     assert "already out" in app.no("POST", f"/api/posts/{out}/cancel", status=409)
     assert "no longer be moved" in app.no("POST", f"/api/posts/{out}/move", {"when": "2027-03-20T18:00:00Z"}, status=409)
@@ -2323,7 +2985,7 @@ def test_scheduled_posts_go_up_right_away(start):
 def test_too_close_or_too_late(start):
     clock = Clock("2027-01-10T12:00:00+00:00")
     app = start(tz=UTC, now=clock)
-    ask = lambda v, p, at: app.approve([v], [p], when="schedule", start_date="2027-01-10", time=at)[0]["id"]
+    ask = lambda v, p, at: app.approve([v], [p], **app.on([v], "2027-01-10", at))[0]["id"]
     a, b, c = app.videos(3)
     soon = ask(a, "instagram", "12:02")
     time.sleep(0.2)
@@ -2435,7 +3097,7 @@ def test_a_post_that_vanishes(app):
     app.world.state = {"instagram": "processing", "youtube": "processing"}
     now = {p["platform"]: p["id"] for p in app.approve([a], ["instagram", "youtube"])}
     day = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
-    later = app.approve([b], ["instagram"], when="schedule", start_date=day, time="18:00")[0]["id"]
+    later = app.approve([b], ["instagram"], **app.on([b], day))[0]["id"]
     app.wait_post(later, "scheduled")
     until(lambda: {app.post(p)["status"] for p in now.values()} == {"processing"})
     for post in app.world.out.values():
@@ -2566,7 +3228,7 @@ def test_cancel_a_blink_before_it_starts(app, monkeypatch):
 def test_cancel_other_posts(app):
     a, b, c = app.videos(3)
     soon = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
-    ids = [p["id"] for p in app.approve([a, b], ["youtube"], when="schedule", start_date=soon, time="18:00")]
+    ids = [p["id"] for p in app.approve([a, b], ["youtube"], **app.on([a, b], soon))]
     for post in ids:
         app.wait_post(post, "scheduled")
     assert app.ok("POST", f"/api/posts/{ids[0]}/cancel")["status"] == "cancelled"
@@ -2590,7 +3252,7 @@ def test_history_outlives_the_video_and_the_song(app):
     posted = app.approve([a], ["instagram"])[0]["id"]
     app.wait_post(posted, "posted")
     day = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
-    waiting = app.approve([b], ["instagram"], when="schedule", start_date=day, time="18:00")[0]["id"]
+    waiting = app.approve([b], ["instagram"], **app.on([b], day))[0]["id"]
     app.wait_post(waiting, "scheduled")
     hook = app.video(a)["hook"]
     for video in (a, b):
@@ -2623,9 +3285,8 @@ def test_waiting_videos_are_uploaded_again(start):
     clock = Clock("2027-01-10T12:00:00+00:00")
     app = start(tz=UTC, now=clock)
     app.world.kept = False
-    near, far = [
-        p["id"] for p in app.approve(app.videos(20), ["instagram"], when="schedule", start_date="2027-01-11", time="18:00")
-    ][::19]
+    videos = app.videos(20)
+    near, far = [p["id"] for p in app.approve(videos, ["instagram"], **app.on(videos, "2027-01-11"))][::19]
     until(lambda: {p["status"] for p in app.state()["posts"]} == {"scheduled"})
     warning = lambda: next(a["text"] for a in app.state()["alerts"] if a["id"] == "open-weekly")
     assert "once a week" in warning() and "Sunday 17 January" in warning()
@@ -2696,7 +3357,8 @@ def test_signing_in_elsewhere_is_noticed(app):
 
 def test_a_post_keeps_the_route_it_was_approved_on(app):
     day = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
-    post = app.approve(app.videos(), ["youtube"], when="schedule", start_date=day, time="18:00")[0]["id"]
+    videos = app.videos()
+    post = app.approve(videos, ["youtube"], **app.on(videos, day))[0]["id"]
     app.wait_post(post, "scheduled")
     assert (
         app.ok("PUT", "/api/settings", {"routes": {"youtube": "zernio"}, "time": "18:00"})["routes"]["youtube"] == "zernio"

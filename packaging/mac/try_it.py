@@ -63,7 +63,8 @@ with tempfile.TemporaryDirectory() as folder:
     print("beat found: 174, beat 1 is right")
 
     ask("POST", f"/api/songs/{song_id}/beat", json={"confirm": True})
-    (video_id,) = ask("POST", "/api/batches", json={"song_id": song_id, "count": 1, "mode": "pick", "clip_ids": added})["video_ids"]
+    (video_id,) = ask("POST", "/api/batches", json={"song_id": song_id, "count": 1, "mode": "pick", "clip_ids": added,
+                                                      "hooks": ["check this"]})["video_ids"]
     began = time.monotonic()
 
     def made():

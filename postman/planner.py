@@ -4,7 +4,7 @@ Every time here is counted in beats from a bar line and turned into a frame only
 never adds up: each cut is within half a frame of its beat, however long the video is.
 
 How a video gets its shape:
-  the track says how fast the pictures change in every two bars (its level, 0 to 4),
+  the track says how fast the pictures change: a video has the parts that the song has there, each with its level, 0 to 4,
   the flow says how they change: in which rhythm, with whose clips, what happens before the drop and at the end.
 """
 import copy
@@ -14,20 +14,22 @@ import random
 
 import numpy as np
 
-from . import beats, words
+from . import beats, layers, textart, words
 
 FPS = 30
 WIDTH, HEIGHT = 1080, 1920
-LENGTHS = (8, 12, 16)                # bars
-MAX_SECONDS = 58
+SECONDS = 15                         # as long as TikTok's own default
+SHORTEST, LONGEST = 5, 60            # seconds
 TAIL = 0.05                          # seconds left alone at the end of a clip, where files are often a frame short
+BLINK = 6                            # frames: no picture at the very end is shorter than this
 
 # How often each look turns up. Neighbours never share one, so nothing here can dominate.
-STYLES = {"outline": 1, "white_box": 1, "black_box": 1, "big_center": 1}
-GRADES = {"none": 2, "punch": 1.5, "warm": 1, "cold": 1, "mono": .6}
+STYLES = {"outline": 1, "white_box": 1, "black_box": 1, "big_center": 1, "plain": .7, "neon": .4}
+# The strong ones are for people who pick them: a whole page of red videos is a statement.
+GRADES = {"none": 3, "punch": 3, "warm": .8, "cold": .8, "mono": 0, "gritty": 0, "vhs": 0, "night": 0, "red": 0, "faded": .5}
 COVERS = {"corner": 1.5, "endcard": 1.5, "center": 1, "poster": 1}      # "none" only without cover art
-PLACES = ("top", "center", "bottom")
-UNTIL = ("end", "drop")              # how long the words stay. Without a drop to go at, "drop" means the end too
+BIG = ("endcard", "center", "poster")                                   # these cover the middle of the picture
+ARTWORK = "artwork"                  # the "clip_id" of a picture that is the artwork
 
 PACES = {"calm": -1, "auto": 0, "hard": 1}
 TRANSITIONS = ("cut", "zoom", "flash", "glitch", "shake", "whip", "fade")
@@ -57,7 +59,11 @@ class PlanError(Exception):
     """The message is plain words for the screen."""
 
 
-# ---------------------------------------------------------------- where in the song
+# ---------------------------------------------------------------- the parts of the song
+
+SPLIT = .03                          # how much better the parts must fit before there is one more of them
+CALM, BUSY = (.12, .3, .6), 3        # up to where a part is level 0, 1 and 2, and what is above that
+
 
 def _mean(values):
     return sum(values) / len(values)                     # these lists are tiny, and numpy is slow with those
@@ -67,93 +73,223 @@ def _bar(analysis):
     return 4 * analysis["beat"]
 
 
-def _length(analysis, start, bars):
-    """Video length in frames. Never past the end of the song, even by part of a frame."""
-    left = math.floor((analysis["duration"] - start) * FPS + 1e-6)
-    return min(round(bars * _bar(analysis) * FPS), left)
-
-
 def _bar_index(analysis, t):
     return round((t - analysis["first_downbeat"]) / _bar(analysis))
 
 
-def _last_start(analysis, bars):
-    """The last bar a video of this length can start on. Below 0: the song is too short for it."""
-    room = analysis["duration"] + 1 / FPS - analysis["first_downbeat"]   # a loop exported to the exact length still fits
-    return math.floor(room / _bar(analysis) - bars + 1e-9)
-
-
-def _lengths(analysis, wanted=LENGTHS):
-    return [n for n in wanted if n * _bar(analysis) < MAX_SECONDS - .5 and _last_start(analysis, n) >= 0]
-
-
-def _energy(analysis, first, bars):
-    """Energy of `bars` bars from bar `first`; a missing value counts as loud."""
-    e = analysis.get("energy") or []
-    return [float(e[i]) if 0 <= i < len(e) else 1.0 for i in range(first, first + bars)]
-
-
-def _window(analysis, b, bars, track):
-    """The `bars` bars from bar b of the song, and what the track does in them."""
-    levels = [track[min(max(i, 0), len(track) - 1)] for i in range(b, b + bars, 2)]
-    drops = [_bar_index(analysis, d) - b for d in analysis.get("drops") or []]
-    inside = [d for d in drops if 0 <= d < bars]
-    drop = max(inside, key=lambda d: _score(bars, d, levels, drops), default=None)
-    kind = "drop" if inside else "loud" if _mean(levels) >= 2 else "build" if bars in drops else "quiet"
-    return {"start": analysis["first_downbeat"] + b * _bar(analysis), "start_bar": b, "bars": bars, "kind": kind,
-            "drop_bar": drop, "levels": levels, "score": round(_score(bars, drop, levels, drops), 4)}
-
-
-def _score(bars, drop, levels, drops):
-    """How good a part of the song is for a video, whatever its shape. `drops`: where they are, counted from its start."""
-    if drop is not None:
-        after = bars - drop
-        full = _mean([n >= 3 for n in levels[drop // 2:]])
-        # Nobody waits 12 bars for a drop, that is 16 seconds. And without a build it is no drop, only loud.
-        wait = .6 if drop % 2 or drop > 8 or not drop else .1 if drop in (2, 6) or drop > after else 0
-        return (1.0 if after >= 4 else .15 * after) * (.8 + .2 * full) - wait
-    # Parts that change speed on the way are worth more than parts that never do. The intro is the least of a song.
-    value = .6 + .05 * _mean(levels) + .04 * min(3, sum(a != b for a, b in zip(levels, levels[1:])))
-    off = min(-d % 8 for d in drops) if drops else 0     # dance music moves in 8s, counted from the drop
-    value -= 0 if off == 0 else .08 if off == 4 else .4
-    return value - .1 * (levels[-1] < levels[0]) - .15 * (bool(drops) and min(drops) > 0)
-
-
-def windows(analysis, bars):
-    """Every stretch of `bars` bars that fits in the song, best first."""
-    track, count = _track_levels(analysis), _last_start(analysis, bars) + 1 if bars > 0 else 0
-    return sorted((_window(analysis, b, bars, track) for b in range(count)), key=lambda w: (-w["score"], w["start"]))
-
-
-# ---------------------------------------------------------------- how fast the track wants it
-
-def _track_levels(analysis):
-    """For each bar of the song: the level that suits the two bars from there on, compared with the rest of this song."""
-    v = beats.busy(analysis) or np.repeat(_energy(analysis, 0, max(1, analysis["bars"])), 2)
-    two = np.array([np.mean(v[i:i + 4]) for i in range(0, len(v), 2)])
-    low, high = np.percentile(two, (5, 95))
+def _going_on(analysis, drops):
+    """For each bar: how much is going on, from 0 to 1 = the calmest and the busiest this song gets."""
+    bars = max(1, analysis["bars"])
+    v = beats.between(analysis, np.arange(bars + 1) * 4)
+    if not len(v):
+        e = [float(x) for x in (analysis.get("energy") or [])[:bars]]
+        v = np.array(e + [1.] * (bars - len(e)))
+    else:
+        # What the drums do in the last two beats is what people hear before a drop: a stop, or a fill. (Not the very
+        # last half beat, where the drop itself can be heard already.) Compared with the same beats of the bars before it.
+        for d in (d for d in drops if d >= 4):
+            ends = beats.between(analysis, [p for b in range(d - 4, d) for p in (4 * b + 2, 4 * b + 3.5)])[::2]
+            usual, whole, last = v[d - 4:d - 1].mean(), v[d - 1] - v[d - 4:d - 1].mean(), ends[3] - ends[:3].mean()
+            v[d - 1] = max(0, usual + max(whole, last, key=abs))
+    low, high = np.percentile(v, (5, 95))
     # A song that is full on from start to end has no calm parts, however small differences look big then.
-    x = 1 - (high - two) / max(high - low, .5 * high, 1e-9)
-    level = np.select([x < .12, x < .3, x < .6], [0, 1, 2], 3)
-    loud = two[level == 3]
-    if len(loud):                                        # and among the busy parts, the busiest ones
-        a, z = np.percentile(loud, (10, 90))
-        if z - a > .08 * high:
-            level[(level == 3) & (two > a + .7 * (z - a))] = 4
-    return [int(n) for n in level]
+    return np.clip(1 - (high - v) / max(high - low, .5 * high, 1e-9), 0, 1.1)
 
 
-def _levels(window, pace, flow):
-    """The level of each two bars of a video, as the track, the pace and the flow want it."""
-    out, drop = list(window["levels"]), window["drop_bar"]
-    if flow == "runup" and drop and drop > 1:
-        n = drop // 2
-        out[:n] = ([0] * n + [0, 1, 2, 4])[-n:]
-    elif out[0] == 0:
-        out[0] = 1                                       # the opening is where people decide whether to stay
+def _changes_in(x):
+    """Where a row of bars changes: the parts it falls into when each is as even as possible, and another one has to be
+    worth it. A change of one bar has to be a big one, a change that stays may be small."""
+    sums, squares = np.r_[0, np.cumsum(x)], np.r_[0, np.cumsum(x * x)]
+    best, back = np.zeros(len(x) + 1), [0]
+    for z in range(1, len(x) + 1):
+        a = np.arange(z)
+        cost = best[:z] + SPLIT + squares[z] - squares[a] - (sums[z] - sums[a]) ** 2 / (z - a)
+        back.append(int(cost.argmin()))
+        best[z] = cost.min()
+    out, z = [], len(x)
+    while z:
+        z = back[z]
+        out.append(z)
+    return out[::-1]
+
+
+def _song_parts(analysis):
+    """What the track does, as [(first bar, bar after the last, how busy, level)]. A drop always starts a part."""
+    drops = {_bar_index(analysis, d) for d in analysis.get("drops") or []} & set(range(max(1, analysis["bars"])))
+    x = _going_on(analysis, drops)
+    # The bar before a drop counts for itself as soon as it differs: people hold their breath there, or drum along.
+    last = {d - 1 for d in drops if d >= 4 and abs(x[d - 1] - x[d - 4:d - 1].mean()) > .1}
+    lines = sorted({0, len(x), *drops, *last})
+    cuts = [a + e for a, z in zip(lines, lines[1:]) for e in _changes_in(x[a:z])] + [len(x)]
+    parts = [(a, z, float(x[a:z].mean())) for a, z in zip(cuts, cuts[1:])]
+    level = [sum(v >= top for top in CALM) for _, _, v in parts]
+    loud = [v for (a, z, _), n in zip(parts, level) if n == BUSY for v in x[a:z]]
+    if loud:                                             # and among the busy parts, the busiest ones
+        low, high = np.percentile(loud, (10, 90))
+        if high - low > .08:
+            level = [n + (n == BUSY and v > low + .7 * (high - low)) for (_, _, v), n in zip(parts, level)]
+    out = []
+    for (a, z, v), n in zip(parts, level):
+        if out and out[-1][3] == n and a not in drops:
+            first, _, before, _ = out.pop()
+            a, v = first, (before * (a - first) + v * (z - a)) / (z - first)
+        out.append((a, z, v, int(n)))
+    return out
+
+
+# ---------------------------------------------------------------- where in the song
+
+# How long the wait for a drop may be, in bars, and how much worse than the usual ones each is. Never without one.
+WAITS = {1: .5, 2: .26, 3: .22, 4: 0, 5: .3, 6: .12, 7: .3, 8: .02}
+LONGEST_BUILD = max(WAITS)
+
+
+def _seconds(wanted):
+    return min(max(float(wanted), SHORTEST), LONGEST) if type(wanted) in (int, float) and wanted == wanted else SECONDS
+
+
+def _room(analysis):
+    """How many frames there are from the first bar line to the end of the song."""
+    return max(0, math.floor((analysis["duration"] - analysis["first_downbeat"]) * FPS + 1e-6))
+
+
+def _frames(analysis, seconds):
+    """Video length in frames. A shorter song gives what it has."""
+    frames = min(round(seconds * FPS), _room(analysis))
+    if frames < SHORTEST * FPS:
+        raise PlanError(f"This song is too short to make a video from. It has to be at least {SHORTEST} seconds long.")
+    return frames
+
+
+def _begun(frames, long):
+    """How many beats or bars a video has, counting the last one that was begun. `long`: how many seconds each is. One
+    frame more or less comes from rounding."""
+    return max(1, math.ceil((frames - 1) / FPS / long))
+
+
+def _last_start(analysis, frames):
+    """The last bar a video of this length can start on."""
+    return max(0, math.floor((_room(analysis) - frames) / FPS / _bar(analysis) + 1e-9))
+
+
+def _longest_build(bars):
+    """How many bars may come before the drop: about two fifths of the video, and never two thirds."""
+    return int(min(LONGEST_BUILD, max(2, .4 * bars + .3), bars * 2 / 3 + 1e-9))
+
+
+def _window(analysis, b, frames, track, drop=None):
+    """The part of the song from bar b on, `track` is _song_parts(). "before" and "after" the drop: [[beats, level]], as the
+    track has them there. drop: which bar it is on, when that is settled."""
+    bars = frames / FPS / _bar(analysis)
+    drops = [_bar_index(analysis, d) - b for d in analysis.get("drops") or []]
+    end, longest = _begun(frames, _bar(analysis)), _longest_build(bars)
+    if drop is None:
+        drop = max((d for d in drops if 0 <= d * _bar(analysis) <= (frames - BLINK) / FPS), key=lambda d: _build_worth(d, longest), default=None)
+    parts = [(max(a - b, 0), end if z == track[-1][1] else min(z - b, end), v, level) for a, z, v, level in track]
+    # Less than a bar at the very end is no part.
+    parts = [p for k, p in enumerate(p for p in parts if p[0] < p[1]) if not k or p[0] <= bars - 1 or p[0] == drop]
+    before, after = _around([[4 * (z - a), level] for (a, _, _, level), z in zip(parts, [*(p[0] for p in parts[1:]), end])],
+                            4 * (drop or 0))
     if drop is not None:
-        out[drop // 2] = max(out[drop // 2], 3)
-    return [min(max(n + PACES[pace], 0), 4) for n in out]
+        # What comes after it should not run out into a calm part.
+        calm = sum(n for n, level in after if level <= 1) / sum(n for n, _ in after)
+        kind, score = "drop", .5 + .5 * _build_worth(drop, longest) - .3 * calm
+    else:
+        # The best that a song without a drop has: a place where it gets busier. The intro is the least of it.
+        rise = max((q[2] - p[2] - WAITS[q[0]] for p, q in zip(parts, parts[1:]) if q[0] <= longest), default=0)
+        level = _level_of(after)
+        kind = "loud" if level >= 2.5 else "build" if end in drops else "quiet"
+        score = .2 + .3 * min(max(rise, 0), 1) + .04 * level + .02 * (b % 4 == 0)
+    return {"start": analysis["first_downbeat"] + b * _bar(analysis), "start_bar": b, "frames": frames, "bars": bars,
+            "kind": kind, "drop_bar": drop, "before": before, "after": after, "score": round(score, 4)}
+
+
+def _around(parts, beat):
+    """The parts before this beat and the ones from it on. One that runs over it is in both."""
+    before, after, at = [], [], 0
+    for n, level in parts:
+        here = min(max(beat - at, 0), n)
+        before += [[here, level]] if here else []
+        after += [[n - here, level]] if n - here else []
+        at += n
+    return before, after
+
+
+def _build_worth(d, longest):
+    """1 for the best number of bars before a drop, 0 or less when there is no build, or nobody would wait that long."""
+    return 1 - WAITS[d] if 1 <= d <= longest else 0 if not d else -.1 * d
+
+
+def _level_of(parts):
+    """The mean level of some parts of a video."""
+    return sum(n * level for n, level in parts) / max(1, sum(n for n, _ in parts))
+
+
+def windows(analysis, seconds):
+    """Every part of the song that a video this long can show, best first: always a build and then the drop, where the
+    song has one with room before it."""
+    track, frames = _song_parts(analysis), _frames(analysis, seconds)
+    found = (_window(analysis, b, frames, track) for b in range(_last_start(analysis, frames) + 1))
+    return sorted(found, key=lambda w: (-w["score"], w["start"]))
+
+
+# ---------------------------------------------------------------- the parts of a video
+
+def _wanted(window, pace, beats_there):
+    """The parts of a video as the track and the pace want them: [[beats, level]]."""
+    drop, before, after = window["drop_bar"], *([list(p) for p in window[k]] for k in ("before", "after"))
+    if drop is not None:
+        after[0][1] = max(after[0][1], BUSY)             # the drop is the drop, also when it is in half time
+    left = sum(n for n, _ in before)
+    for i, (n, level) in enumerate(before):              # what comes before it is always a step slower, or it is no drop
+        left -= n
+        fill = i and not left and n <= 4 and level > before[i - 1][1]
+        if left < LONGEST_BUILD * 4:                     # put there by hand, it may start in the drop before that one
+            before[i][1] = min(level, after[0][1] - (not fill))
+    parts = before + after
+    if parts[0][1] == 0:
+        parts[0][1] = 1                                  # the opening is where people decide whether to stay
+    out, at = [], 0
+    for n, level in parts:
+        level = min(max(level + PACES[pace], 0), 4)
+        if out and out[-1][1] == level and at != 4 * (drop or 0):
+            out[-1][0] += n
+        else:
+            out.append([n, level])
+        at += n
+    out[-1][0] += beats_there - at
+    return out
+
+
+def _sections(window, pace, whole, own=()):
+    """The "sections" of a plan: the parts the track wants, and over them the ones that were set by hand, [(from beat, to
+    beat, level)]."""
+    cells = [(i, level, level, False) for i, (n, level) in enumerate(_wanted(window, pace, whole)) for _ in range(n)]
+    for k, (a, z, level) in enumerate(own):
+        a, z = max(a, 0), min(z, whole)
+        if a < z:
+            cells[a:z] = [(f"own {k}", level, _most([c[2] for c in cells[a:z]]), True)] * (z - a)
+    out = []
+    for (_, level, auto, mine), row in itertools.groupby(cells):
+        out.append({"beats": len(list(row)), "level": level, "auto": auto, "own": mine, "name": ""})
+    return _named(out, 4 * window["drop_bar"] if window["drop_bar"] is not None else None)
+
+
+def _most(values):
+    """The one that comes most often, the first of them when there are two."""
+    return max(dict.fromkeys(values), key=values.count)
+
+
+def _named(sections, drop):
+    """Fills in the names: what a musician would call that part. One that runs over the drop is neither."""
+    for s, at in zip(sections, _starts(sections)):
+        s["name"] = "" if drop is None else "Drop" if at == drop else "Build-up" if at + s["beats"] <= drop else ""
+    return sections
+
+
+def _starts(sections):
+    """The beat every part starts on."""
+    return list(itertools.accumulate((s["beats"] for s in sections[:-1]), initial=0))
 
 
 # ---------------------------------------------------------------- the shapes
@@ -162,7 +298,7 @@ _FAST = [.5] * 4
 # How two bars are cut, in beats, per level. Level 0 is always one picture. Where there are two ways, the one that
 # has its cuts where the track is busier wins.
 RHYTHMS = {
-    "even": {1: [[4, 4]], 2: [[2, 2, 2, 2]], 3: [[1] * 8], 4: [[1] * 4 + _FAST * 2, _FAST + [1] * 4 + _FAST]},
+    "even": {1: [[4, 4]], 2: [[2, 2, 2, 2]], 3: [[1] * 8], 4: [_FAST + [1] * 4 + _FAST, [1] * 4 + _FAST * 2]},
     "waves": {1: [[4, 4], [5, 3]], 2: [[4, 2, 2], [2, 2, 4]], 3: [[2, 2, 1, 1, 1, 1], [1, 1, 1, 1, 2, 2]],
               4: [[2, 1, 1] + _FAST * 2, _FAST * 2 + [1, 1, 2]]},
     # Where the kick and the snare are in drum & bass: beats 1, 2, 3.5 and 4.
@@ -177,18 +313,17 @@ RHYTHMS = {
     "stutter": {1: [[4, 4]], 2: [[6, .5, .5, 1], [2, .5, .5, 5]], 3: [[2, .5, .5, 1] * 2, [3, .5, .5, 1, 2, 1]],
                 4: [[1, .5, .5, 1, 1] * 2, (_FAST + [1, 1]) * 2]},
 }
-RAMP = {1: [[4, 4]], 2: [[2, 2, 2, 2]], 3: [[2, 2, 1, 1, 1, 1]], 4: [[1] * 4 + _FAST * 2]}
+PICTURES = {0: (1, 1), 1: (2, 2), 2: (3, 5), 3: (6, 8), 4: (9, 16)}      # in two bars, per level
+LEAST = {0: 4, 1: 2, 2: 1, 3: 1, 4: .5}                                  # beats: anything shorter is a splinter there
 LANDINGS = {"burst": {2: [1, 1, 2, 2, 2], 3: [1] * 8, 4: _FAST + [1] * 6},
             "impact": {2: [4, 2, 2], 3: [3, 1, 1, 1, 1, 1], 4: [2] + _FAST + [1] * 4}}
-ENDINGS = {"long": {1: [2, 6], 2: [2, 2, 4], 3: [1, 1, 1, 1, 1, 3], 4: [.5] * 6 + [1, 1, 3]},
-           "burst": {1: [6, 2], 2: [4, 2, 1, 1], 3: [2, 1, 1, 1, 1, .5, .5, 1], 4: [1] * 4 + _FAST * 2}}
 
 # rhythm: the one a phrase starts with ("" = any); before: what may happen just before the drop; drop: how it lands;
 # end: how the video may stop ("loop" = on the clip it opened with, so it runs round); like: transitions that suit.
 SHAPES = {
     "straight": {"rhythm": "waves", "drop": ["burst"], "like": ["flash", "shake"], "end": ["loop", "long"]},
     "answer": {"rhythm": "", "before": ["", "pickup"], "like": ["whip"], "end": ["", "long"]},
-    "runup": {"rhythm": "even", "drop": ["impact"], "like": ["flash", "zoom"], "end": ["long", "loop"]},
+    "runup": {"rhythm": "even", "before": ["ramp"], "drop": ["impact"], "like": ["flash", "zoom"], "end": ["long", "loop"]},
     "drums": {"rhythm": "kit", "before": ["", "pickup"], "like": ["shake", "zoom"], "end": ["", "loop"]},
     "breakdown": {"rhythm": "", "before": ["hold"], "drop": ["burst", "impact"], "like": ["shake", "flash"],
                   "end": ["burst", "loop"]},
@@ -207,25 +342,24 @@ SHAPES = {
 
 
 def _suits(flow, window):
-    """0 to 1: does this part of the song have what the flow needs? `window` also has the track's "levels"."""
-    drop, levels = window["drop_bar"], window["levels"]
-    before = levels[:drop // 2] if drop else []
+    """0 to 1: does this part of the song have what the flow needs?"""
+    drop, before, after = window["drop_bar"], window["before"], window["after"]
     if flow == "straight":
-        return 1 if drop == 0 else .6 if drop is None and levels[0] >= 3 else 0
+        return 1 if drop == 0 else .6 if drop is None and after[0][1] >= BUSY else 0
     if flow == "quick":
         return 1 if drop == 2 else .4 if drop in (1, 3) else 0
-    if flow == "runup":                                  # best when the track itself is winding up
-        return 0 if not before or drop < 4 or before[-1] > 2 else 1 if before[-1] > min(before) else .6
+    if flow == "runup":                                  # best when the track itself is winding up, never when it stops
+        return 0 if not drop or drop < 3 or before[-1][1] < before[0][1] else 1 if before[-1][1] > before[0][1] else .8
     if flow == "breakdown":
-        return 1 if drop and drop >= 4 and _mean(before) <= 1.5 else 0
+        return 1 if drop and drop >= 3 and _level_of(before) <= 1.5 else 0
     if flow == "freeze":
         return 1 if drop else 0
     if flow == "drift":
         # A build that stops where the drop should come is only a letdown.
-        return 0 if drop is not None or _mean(levels) > 1.5 or max(levels) > 2 else .2 if window["kind"] == "build" else 1
-    after = levels[len(before):]
-    loud = _mean([n >= 3 for n in after])
-    return loud if loud >= .5 else .4 if _mean(after) > 1.5 else 0
+        calm = drop is None and _level_of(after) <= 1.5 and max(level for _, level in after) <= 2
+        return 0 if not calm else .2 if window["kind"] == "build" else 1
+    loud = sum(n for n, level in after if level >= BUSY) / sum(n for n, _ in after)
+    return loud if loud >= .5 else .4 if _level_of(after) > 1.5 else 0
 
 
 def _trim(pattern, n):
@@ -236,94 +370,172 @@ def _trim(pattern, n):
     return out
 
 
-def _pattern(ways, level, n, busy, turn):
-    """One way to cut n beats. `busy`: how much is going on in each half bar of them."""
+def _piece(pattern, skip, n):
+    """`n` beats of a pattern, from beat `skip` of it on."""
+    places = [p for p in itertools.accumulate(pattern[:-1]) if skip < p < skip + n]
+    return [z - a for a, z in zip([skip, *places], [*places, skip + n])]
+
+
+def _pattern(ways, level, skip, n, busy, turn):
+    """One way to cut n beats that start `skip` beats into two bars of the song, so that the cuts stay on its drums
+    wherever a part starts. `busy`: how much is going on in each half bar of them."""
     if level == 0:
         return [n]
-    ways = [_trim(p, n) for p in ways[max(level, min(ways))]]
+    few, many = (x * n / 8 for x in PICTURES[level])
+    fits = [p for p in (_piece(way, skip, n) for way in ways[level]) if few <= len(p) <= many + .5]
+    if not fits:                                         # this one has nothing for a stretch this short
+        even = [_piece(way, skip, n) for way in RHYTHMS["even"][level]]
+        fits = [p for p in even if len(p) >= few][:1] or even[:1]
     if len(busy) * 2 == n and max(busy) - min(busy) > .1:
         mean = _mean(busy)
         fit = lambda p: sum(busy[int(at // 2)] - mean for at in itertools.accumulate(p[:-1], initial=0))
-        if max(map(fit, ways)) - min(map(fit, ways)) > .05:
-            return max(ways, key=fit)
-    return ways[turn % len(ways)]
+        if max(map(fit, fits)) - min(map(fit, fits)) > .05:
+            return max(fits, key=fit)
+    return fits[turn % len(fits)]
 
 
-def _cuts(flow, levels, own, drop, bars, busy, rng):
-    """The shots of each two bars: [[{"beats", "who"}]].
+def _holding(level, n):
+    """n beats that end on one long picture."""
+    out, step, least = [], *{0: (8, 8), 1: (2, 5), 2: (2, 3.5), 3: (1, 2.5), 4: (.5, 2)}[level]
+    while n - step >= least:
+        out.append(step)
+        n -= step
+        step = 1 if level == 4 and n <= 5 else step
+    return [*out, n]
 
-    drop: the bar of the video it falls on, or None. busy: per half bar of the video, may be empty.
+
+def _ramp(level, start, a, z):
+    """Beats a to z of a build that runs from beat `start` to the drop on beat 0: the closer the drop, the quicker."""
+    places, step = [0.], {0: 8, 1: 4, 2: 2, 3: 1, 4: .5}[level]
+    for n in itertools.chain([.5] * 4 if level else [], [1] * 2, [2] * 2, itertools.repeat(8)):
+        places.append(places[-1] - min(n, step))
+        if places[-1] <= start:
+            break
+    # One or two beats that are left over at the start go to the first picture.
+    inside = sorted(p for p in places if a < p < z and (p - start >= min(step, 2) or a > start))
+    return [q - p for p, q in zip([a, *inside], [*inside, z])]
+
+
+def _cuts(flow, stretches, drop, total, busy, rng):
+    """The shots of some stretches of a video: [{"beat", "beats", "who", "level", "line"}].
+
+    stretches: [(from beat, to beat, level, own)], never over the drop. drop: its beat, or None. total: the beats of the
+    whole video, busy: per half bar of it, may be empty.
     who: "new" clip, "same" clip as the shot before but another moment, "again" the same moment, "still" the last
     picture standing, "open" the clip the video opened with, or a name: every shot with that name shares a clip.
+    line: see _line().
     """
-    shape = SHAPES[flow]
+    shape, zero = SHAPES[flow], drop or 0
     rest = [r for r in RHYTHMS if r not in (shape["rhythm"], "stutter")]
     rng.shuffle(rest)
     main = shape["rhythm"] or rest.pop()
     phrases = [main, rest[0], main, rest[1]]             # its own rhythm comes back; in between something else happens
-    early = RAMP if flow == "runup" else RHYTHMS[rest[2]]
     trick, landing, ending = (rng.choice(shape.get(k, [""])) for k in ("before", "drop", "end"))
     fast = "again" if flow == "stutter" else "each" if flow == "threes" else rng.choice(["same", "same", "again"])
-    first = 0 if drop is None else (drop + 1) // 2       # the two bars the phrases are counted from
-    out = []
-    for i, level in enumerate(levels):
-        n = min(8, 4 * (bars - 2 * i))
-        near = list(busy[4 * i:4 * i + n // 2])
-        shots = []
-        if drop == 2 * i + 1:                            # the drop falls in the middle: that is always a cut
-            shots = _before_drop(_pattern(early, max(level - 1, 0), 4, near[:2], i), 0, trick)
-            here, n, near = RHYTHMS[main], 4, near[2:]
-        elif drop is not None and 2 * i < drop:
-            here = early
-        else:
-            here = RHYTHMS[phrases[(i - first) // 2 % 4]]
-        rows = _pattern(here, level, n, near, i - first)
-        if not own[i] and level:
-            lands, ends = drop is not None and drop // 2 == i, i == len(levels) - 1
-            if lands and landing and level > 1:
-                rows = _trim(LANDINGS[landing][level], n)
-            elif ends and ending in ENDINGS and n == 8:
-                rows = ENDINGS[ending][level]
-        part = _before_drop(rows, level, trick) if drop == 2 * i + 2 else [(b, "new") for b in rows]
-        out.append([{"beats": b, "who": who} for b, who in shots + part])
-    if not own[-1]:
-        _end_well(out[-1])
-    _give_clips(out, flow, first, fast)
-    if ending == "loop" and len(out[-1]) > 1 and out[-1][-1]["who"] not in ("again", "same", "still"):
-        out[-1][-1]["who"] = "open"
-    return out
+    shots = []
+    for a, z, level, own in stretches:
+        # The last bar or two of the video, with an end of their own.
+        tail = 4 * int((z - 4) // 4) if z == total and not own and level and ending in ("long", "burst") else z
+        tail = z if tail < max(a, zero + 8 if drop is not None else 0) else tail
+        lines = [a, *(p for p in _twos(zero, a, tail) if a < p < tail), *([tail] if a < tail else [])]
+        for p, q in zip(lines, lines[1:]):
+            two = math.floor((p - zero) / 8)             # which two bars, counted from the drop
+            early = drop is not None and p < drop
+            near = busy[int(p // 2):int(q // 2)] if p % 2 == q % 2 == 0 else []
+            ways = RHYTHMS[rest[2]] if early else RHYTHMS[phrases[two // 2 % 4]]
+            row = _pattern(ways, level, p - zero - 8 * two, q - p, near, two)
+            if early and trick == "ramp" and not own:
+                row = _ramp(level, -drop, p - drop, q - drop)
+            elif early and q == drop:
+                shots += _shots_of(_before_drop(row, level, trick), p, level)
+                continue
+            elif p == drop and landing and level > 1 and not own and q - p > 4:
+                row = _trim(LANDINGS[landing][level], q - p)
+            shots += _shots_of([(b, "new") for b in row], p, level)
+        if tail < z:
+            row = _holding(level, z - tail) if ending == "long" else _bursting(level, z - tail)
+            shots += _shots_of([(b, "new") for b in row], tail, level)
+        _no_splinters(shots, a, z, level, tail < z and ending == "burst")
+        shots[-1]["beats"] = z - shots[-1]["beat"]
+        for s in shots:
+            if s["beat"] >= a:
+                s["line"] = _line(s["beat"], zero, s["beat"] == a)
+    if stretches[-1][1] == total and not stretches[-1][3]:
+        _end_well(shots, stretches[-1][0])
+    _give_clips(shots, flow, zero, fast)
+    last = shots[-1]
+    if ending == "loop" and stretches[-1][1] == total and len(shots) > 1 and last["who"] not in ("again", "same", "still"):
+        last["who"] = "open"
+    return shots
+
+
+def _line(beat, zero, starts=False):
+    """2 where a part or four bars start, counted from the drop, 1 where two bars start, else 0."""
+    off = (beat - zero) % 16
+    return 2 if starts or off == 0 else 1 if off == 8 else 0
+
+
+def _twos(zero, a, z):
+    """The beats between a and z where two bars start, counted from the drop."""
+    return range(zero + 8 * math.floor((a - zero) / 8), math.ceil(z), 8)
+
+
+def _shots_of(row, at, level):
+    """[(beats, who)] in a row from beat `at` on."""
+    places = itertools.accumulate((b for b, _ in row), initial=at)
+    return [{"beat": p, "beats": b, "who": who, "level": level} for p, (b, who) in zip(places, row)]
+
+
+def _bursting(level, n):
+    """n beats that end on some quick ones."""
+    quick = {1: [2], 2: [1, 1], 3: _FAST, 4: _FAST}[level]
+    left = math.floor(n) - sum(quick)
+    row = _trim({1: [8], 2: [2] * 4, 3: [2] + [1] * 6, 4: [1] * 8}[level], left) + quick
+    return [*row[:-1], n - sum(row[:-1])]
+
+
+def _no_splinters(shots, a, z, level, bursts):
+    """A part that starts or ends between two bar lines has no picture there that is over before it was seen."""
+    least = LEAST[level]
+    while a % 4 and len(shots) > 1 and shots[-1]["beat"] > a:
+        first = next(k for k, s in enumerate(shots) if s["beat"] >= a)
+        if shots[first]["beats"] >= least or shots[first + 1]["who"] != "new":
+            break
+        shots[first]["beats"] += shots.pop(first + 1)["beats"]
+    while z % 4 and not bursts and shots[-1]["beat"] > a and z - shots[-1]["beat"] < least and shots[-1]["who"] == "new":
+        shots.pop()
 
 
 def _before_drop(pattern, level, trick):
     """The last shots before the drop, with something happening in the last beat or two."""
     n, last = sum(pattern), []
-    if trick == "stop":                                  # the picture stands still for the last beat
+    if trick == "stop" and n >= 3:                       # the picture stands still for the last beat
         pattern, last = _trim(pattern, n - 1), [(1, "still")]
         if pattern[-1] < 1 < len(pattern):               # too short to be seen before it stops
             pattern[-2:] = [sum(pattern[-2:])]
-    elif trick == "stutter":
+    elif trick == "stutter" and n >= 4:
         pattern, last = _trim(pattern, n - 2), [(.5, "again")] * 4
     elif trick == "pickup" and level and pattern[-1] >= 3:
         pattern = pattern[:-1] + [pattern[-1] - 1, 1] if level > 1 else [n - 1, 1]
-    elif trick == "hold" and level and n == 8:           # hold your breath
-        pattern = ENDINGS["long"][level]
+    elif trick == "hold" and level:                      # hold your breath
+        pattern = _holding(level, n)
     return [(b, "new") for b in pattern] + last
 
 
-def _end_well(shots):
+def _end_well(shots, a):
     """The last picture stays for a beat: another one for the blink of an eye looks like a mistake. After four quick ones
-    in a row the end is a burst, that is meant."""
+    in a row the end is a burst, that is meant. a: where the last part starts, that is a cut in any case."""
     row = len(list(itertools.takewhile(lambda s: s["beats"] <= .5, reversed(shots))))
-    if 1 < row < 4 and shots[-1]["who"] == shots[-2]["who"] == "new":
-        shots[-2:] = [{**shots[-1], "beats": shots[-2]["beats"] + shots[-1]["beats"]}]
+    if shots[-1]["beats"] < 1 and row < 4 and shots[-1]["beat"] > a and shots[-1]["who"] == shots[-2]["who"] == "new":
+        shots[-2]["beats"] += shots.pop()["beats"]
 
 
-def _give_clips(sections, flow, first, fast):
+def _give_clips(shots, flow, zero, fast):
     """Who is in each shot. Half beats mostly stay in one clip: flicking between clips that fast is hard on the eyes,
     and jumps inside one clip look like they are meant."""
     phrase, turn = None, 0
-    for i, shots in enumerate(sections):
-        was, phrase = phrase, (i - first) // 2 if i >= first else -1
+    for two, group in itertools.groupby(shots, key=lambda s: math.floor((s["beat"] - zero) / 8)):
+        shots, was, phrase = list(group), phrase, max(two // 2, -1)
         turn = turn if phrase == was else 0
         run = 0
         for k, s in enumerate(shots):
@@ -341,19 +553,39 @@ def _give_clips(sections, flow, first, fast):
                 turn += not 1 < run <= row <= 3
                 s["who"] = f"{'ab'[turn % 2]}{phrase}"
             elif flow == "jump":
-                s["who"] = f"j{i}"
+                s["who"] = f"j{two}"
 
 
-def _shots(sections, levels, beat, total, drop_frame):
-    """The shots of a whole video in a row, each with its place. A frame comes straight from its beat, never from the
-    shot before it."""
+def _shots(cuts, beat, total, frames, drop_frame):
+    """The shots with their place in frames. A frame comes straight from its beat, never from the shot before it. The last
+    of all (beat `total`) ends where the video does."""
     out = []
-    for i, row in enumerate(sections):
-        for at, s in zip(itertools.accumulate((s["beats"] for s in row), initial=8 * i), row):
-            a, z = (min(round(b * beat * FPS), total) for b in (at, at + s["beats"]))
-            out.append({**s, "section": i, "level": levels[i], "beat": at, "at": a, "frames": z - a, "drop": a == drop_frame})
-    out[-1]["frames"] = total - out[-1]["at"]
+    for s in cuts:
+        a, z = (frames if b >= total - .01 else round(b * beat * FPS) for b in (s["beat"], s["beat"] + s["beats"]))
+        out.append({**s, "at": a, "frames": z - a, "drop": a == drop_frame})
     return out
+
+
+def _no_blink(shots):
+    """The end is where the seconds say, not on a beat: what is left for the last picture may be nothing worth looking at."""
+    while len(shots) > 1 and shots[-1]["frames"] < BLINK:
+        _longer(shots[-2], shots.pop())
+
+
+def _longer(shot, by):
+    """The picture goes on for the time of the next one too."""
+    shot.update({key: shot[key] + by[key] for key in ("frames", "beats")})
+    if "segment" in shot:
+        shot["segment"] = _lasting({**shot["segment"], "frames": shot["frames"], "beats": shot["beats"]})
+
+
+def _lasting(segment):
+    """A picture that is there for longer now. It starts a little earlier when its clip would run out."""
+    seconds = segment.get("clip_seconds")
+    if not seconds or segment.get("still"):
+        return segment
+    latest = max(0, round(seconds - TAIL - segment["frames"] / FPS, 4))
+    return {**segment, "src_start": min(segment["src_start"], latest)}
 
 
 # ---------------------------------------------------------------- how one picture changes into the next
@@ -389,7 +621,6 @@ def _change_pictures(shots, allowed, hit, mid, rng):
         if "into" in s:
             continue
         before, kind = shots[k - 1] if k else None, "cut"
-        starts = before and s["section"] != before["section"]
         if not k or s["who"] in ("again", "still"):
             pass
         elif s["drop"]:
@@ -402,11 +633,11 @@ def _change_pictures(shots, allowed, hit, mid, rng):
         elif s["level"] == 2:
             kind = mid if rng.random() < .5 and s["beats"] >= 1 else "cut"
         else:                                            # the start of a phrase nearly always, a bar line now and then
-            odds = (.4 if s["section"] % 2 else .9) if starts else .2 if s["beat"] % 4 == 0 or before["beats"] >= 2 else 0
+            odds = (0, .4, .9)[s["line"]] or (.2 if s["beat"] % 4 == 0 or before["beats"] >= 2 else 0)
             # The first hit is the drop. What hits before it takes something away from that.
             kind = (hit if s["beat"] >= drop else mid) if rng.random() < odds else "cut"
         if kind == "flash" and not _flash_fits(s["beat"], flashes, 16):     # one per phrase, or it is just blinking
-            kind = mid if s["beats"] >= 1 and (starts or s["drop"]) else "cut"
+            kind = mid if s["beats"] >= 1 and (s["line"] or s["drop"]) else "cut"
         if kind == "flash":
             flashes.append(s["beat"])
         s["into"] = _into(kind, before["frames"] if k else 0, s["frames"])
@@ -517,6 +748,8 @@ def _find_pictures(shots, footage, seen):
 
     def find(k, s, last):
         n, who, keep = s["frames"], s["who"], s.get("keep")
+        if who in ("again", "still") and not last["clip"]:               # more of a clip that was deleted since
+            who = s["who"] = "new"
         if who == "still":                               # the frame that was due next, held
             end = min(last["start"] + shots[k - 1]["frames"], len(last["clip"]["used"]) - 1)
             return {**last, "start": end, "exact": None}
@@ -572,7 +805,46 @@ def _keep(picture, n, footage, seen):
 
 
 def _clip_facts(clip):
-    return {"clip_id": clip["id"], "path": str(clip["path"]), "clip_seconds": round(float(clip["duration"]), 3)}
+    seconds = clip["duration"]
+    return {"clip_id": clip["id"], "path": str(clip["path"]), "clip_seconds": seconds and round(float(seconds), 3)}
+
+
+def _artwork(path):
+    """The artwork as the picture of a shot."""
+    return {"clip": {"clip": {"id": ARTWORK, "path": path, "duration": None}, "used": np.zeros(1)}, "start": 0, "again": 0}
+
+
+def _mix_in(shots, path, until, rng):
+    """The artwork between the clips: every fourth to sixth picture, a bit more often after the drop, and once at least.
+    Never the first one, never the one on the drop, neither for the blink of an eye nor for long, and not where the artwork
+    lies on top anyway. Only shots that have no picture yet get it."""
+    drop = next((k for k, s in enumerate(shots) if s["drop"]), 0)
+
+    def room(k, longest):
+        s, after = shots[k], shots[k + 1]["who"] if k + 1 < len(shots) else ""
+        return ("picture" not in s and s["at"] < until and k and not s["drop"] and 1 <= s["beats"] <= longest
+                and s["who"] not in ("again", "still", "same", "open") and after not in ("again", "still", "same"))
+
+    def put(k):
+        shots[k].update(who=ARTWORK, picture=_artwork(path))
+    row, gap = 0, rng.choice([4, 5])
+    for k, s in enumerate(shots):
+        if s["who"] in ("again", "still"):
+            continue
+        row += 1
+        near = any(_is_artwork(x) for x in shots[k + 1:k + 4])
+        if row >= gap and not near and room(k, 2 if k >= drop else 5):
+            put(k)
+        if _is_artwork(s):
+            row, gap = 0, rng.choice([4, 5] if k >= drop else [5, 6])
+    if not any(map(_is_artwork, shots)):                 # a short video, or one that stays in its clips for long
+        spots = [k for k in range(len(shots)) if room(k, 8)]
+        if spots:
+            put(max(spots, key=lambda k: (k > drop, -shots[k]["beats"])))
+
+
+def _is_artwork(shot):
+    return shot.get("segment", {}).get("clip_id") == ARTWORK or shot["who"] == ARTWORK
 
 
 def _segment(s, rng):
@@ -582,7 +854,7 @@ def _segment(s, rng):
     push = [1.04, 1.08, 1.1] if s["beats"] >= 4 else [1.0, 1.04, 1.08] if s["level"] < 3 else [1.0, 1.08, 1.15]
     zoom = rng.choice(push) + (.06 if p["again"] else 0)
     out = {**_clip_facts(clip),
-           "src_start": p.get("exact") or round(p["start"] / FPS, 4), "frames": s["frames"], "beats": float(s["beats"]),
+           "src_start": p.get("exact") or round(p["start"] / FPS, 4), "frames": s["frames"], "beats": round(float(s["beats"]), 3),
            "zoom": round(min(zoom, 1.15), 3), "into": s["into"]}
     return {**out, "zoom": 1.0, "still": True} if s["who"] == "still" else out
 
@@ -607,68 +879,74 @@ def _no_ghost(a, b):
 # ---------------------------------------------------------------- the batch
 
 def _looks(count, has_cover, rng, before=()):
-    """Hook style, cover layout and grade per video: neighbours differ in all three, no combination comes twice.
+    """Hook style, cover layout and grade per video: neighbours differ in all three, no combination comes twice, and three
+    in a row have three styles and layouts.
     `before`: the looks of the videos made earlier, oldest first."""
-    covers = COVERS if has_cover else {"none": 1}
-    pools, used, out = (STYLES, covers, GRADES), {}, list(before)
+    pools = STYLES, COVERS if has_cover else {"none": 1}, {k: v for k, v in GRADES.items() if v}
+    used, out = {}, list(before)
     for look in out:
         for x in enumerate(look):
             used[x] = used.get(x, 0) + 1
     for _ in range(count):
-        last = out[-1] if out else (None, None, None)
+        nothing = (None, None, None)
+        older, last = [nothing, nothing, *out][-2:]
 
         def cost(look):
-            same = sum(a == b for a, b, pool in zip(look, last, pools) if len(pool) > 1)
-            wear = sum(used.get(x, 0) / pool[x[1]] for x, pool in zip(enumerate(look), pools))
+            same = 2 * sum(a == b for a, b, pool in zip(look, last, pools) if len(pool) > 1)
+            same += sum(a == b for a, b, pool in zip(look[:2], older, pools) if len(pool) > 2)
+            wear = sum((used.get(x, 0) + 1) / pool[x[1]] for x, pool in zip(enumerate(look), pools))
             return same, look in out, wear + rng.random()
-        look = min(itertools.product(STYLES, covers, GRADES), key=cost)
+        look = min(itertools.product(*pools), key=cost)
         for x in enumerate(look):
             used[x] = used.get(x, 0) + 1
         out.append(look)
     return out[len(before):]
 
 
-def _cover_from(layout, bars, beat, cuts, drop=None):
-    """The frame the cover art shows up on. The small one stays all video; the big ones close it, but the drop comes
-    first: they leave at least half of what follows it (from bar `drop` on) to the pictures."""
-    if layout in ("none", "corner"):
-        return 0
-    last = {"endcard": 2, "center": bars // 4, "poster": bars // 4 + 1}[layout]
-    last = min(last, (bars - (drop or 0)) / 2)
-    want = round((bars - last) * 4 * beat * FPS)
-    return min(cuts, key=lambda f: abs(f - want))        # always on a cut
+def _art_from(frames, drop, cuts, beat):
+    """The frame the artwork comes in on by itself: for the last quarter, but at least half of what follows the drop is
+    left to the pictures. On a cut when there is one close by."""
+    seen = (frames + (drop or 0)) / 2
+    want = max(.75 * frames, seen)
+    near = [f for f in cuts if f >= seen - 1 and abs(f - want) <= 2 * beat * FPS]
+    return min(near, key=lambda f: abs(f - want), default=round(math.ceil(want / FPS / beat - .01) * beat * FPS))
 
 
-def _crowd(spots, history, bar):
-    """How much of each window was seen lately: the last video counts most. `bar`: seconds."""
-    start, bars = (np.array([w[k] for w in spots]) for k in ("start", "bars"))
-    end, out = start + bars * bar, np.zeros(len(spots))
+def _place_art(plan, cuts):
+    """Puts artwork that nobody moved near the end."""
+    cover = plan["cover"]
+    if cover["layout"] == "none" or cover["own"]:
+        return
+    cover["from"] = _art_from(plan["frames"], plan["drop_frame"], cuts, 60 / plan["bpm"])
+
+
+def _art_on(plan):
+    """From which frame on there is artwork over the video. The end when there is none."""
+    return plan["frames"] if plan["cover"]["layout"] == "none" else layers.span(plan["cover"], plan["frames"], plan["drop_frame"])[0]
+
+
+def _crowd(spots, history):
+    """How much of each window was seen lately: the last video counts most."""
+    start = np.array([w["start"] for w in spots])
+    end, out = start + spots[0]["frames"] / FPS, np.zeros(len(spots))
     for age, h in enumerate(reversed(history)):
         weight = .5 if age == 0 else .3 if age < 3 else .18 if age < 8 else .08
         shared = np.minimum(end, h["end"]) - np.maximum(start, h["start"])
         out += weight * np.clip(shared / np.minimum(end - start, h["end"] - h["start"]), 0, 1)
-        same = np.abs(start - h["start"]) < .1
-        out += (weight / 2 + .05) * same + (weight / 2 + .2) * (same & (bars == h["bars"]))
+        out += (weight / 2 + .05) * (np.abs(start - h["start"]) < .1)
     return out
 
 
-def _pick(spots, history, bar, rng):
+def _pick(spots, history, rng):
     """(flow, window) for the next video: a shape that was not used lately, where the song has what it needs."""
-    has_drop = np.array([w["drop_bar"] is not None for w in spots])
-    if not history and has_drop.any():                   # the first video of a song is about the drop
-        spots, has_drop = [w for w in spots if w["drop_bar"] is not None], has_drop[has_drop]
-    if history and len({w["bars"] for w in spots}) > 1:
-        keep = [w["bars"] != history[-1]["bars"] for w in spots]
-        spots, has_drop = [w for w, k in zip(spots, keep) if k], has_drop[keep]
-    worth = np.array([w["score"] for w in spots]) - _crowd(spots, history, bar)
+    worth = np.array([w["score"] for w in spots]) - _crowd(spots, history)
     worth += np.array([.06 * rng.random() for _ in spots])
-    if len(history) > 1 and history[-1]["drop"] == history[-2]["drop"]:
-        worth -= .2 * (has_drop == history[-1]["drop"])
     best = {}
     for flow in FLOWS:
         fit = np.array([_suits(flow, w) for w in spots], dtype=float)
         if fit.any():
-            value = np.where(fit > 0, worth - .5 * (1 - fit), -9)
+            twin = [any(h["flow"] == flow and abs(h["start"] - w["start"]) < .1 for h in history) for w in spots]
+            value = np.where(fit > 0, worth - .5 * (1 - fit) - .4 * np.array(twin), -9)
             best[flow] = float(value.max()), spots[int(value.argmax())]
     if not best:                                         # nothing stands out in this song
         return "drums", spots[int(worth.argmax())]
@@ -695,103 +973,154 @@ def facts(plan):
 
 def _history(before, analysis):
     """The videos made earlier, oldest first. `before` comes newest first, and older videos know less about themselves."""
-    drops, out = analysis.get("drops") or [], []
+    out = []
     for h in reversed(before or []):
         if h.get("start") is None or not h.get("bars"):
             continue
-        end = h["start"] + h["bars"] * _bar(analysis)
         like = SHAPES.get(h.get("flow"), SHAPES[OLD])["like"]
-        out.append({"start": h["start"], "end": end, "bars": h["bars"], "flow": h.get("flow"),
-                    "used": h.get("main") or like[:1], "drop": any(h["start"] - .1 < d < end for d in drops),
-                    "look": (h.get("style"), h.get("layout"), h.get("grade"))})
+        out.append({"start": h["start"], "end": h["start"] + h["bars"] * _bar(analysis), "flow": h.get("flow"),
+                    "used": h.get("main") or like[:1], "look": (h.get("style"), h.get("layout"), h.get("grade"))})
     return out
+
+
+def _good(spots, analysis):
+    """The windows that build up and then drop. A song without a drop, or without room before it, has to do with the
+    places where it gets busier."""
+    longest, bars = _longest_build(spots[0]["bars"]), spots[0]["bars"]
+    build = [w for w in spots if 1 <= (w["drop_bar"] or 0) <= longest]
+    if build:
+        return _heard([w for w in build if w["drop_bar"] > 1] or build, analysis)
+    late = [w for w in spots if longest < (w["drop_bar"] or 0) <= max(bars * 2 / 3, bars - 3)]
+    if late:                                             # the song is over soon after it: rather a long wait than no drop
+        soonest = min(w["drop_bar"] for w in late)
+        return _heard([w for w in late if w["drop_bar"] <= soonest + 2], analysis)
+    calm = _heard([w for w in spots if not w["drop_bar"]] or spots, analysis)       # rather no drop than one when the video is over
+    return [w for w in calm if w["score"] > calm[0]["score"] - .15]
+
+
+def _heard(spots, analysis):
+    """Not the ones that start in a hole, a stop of two bars before a drop for one: nobody waits for the sound to begin."""
+    level = analysis.get("level") or []
+
+    def silent(w):
+        first_bar = level[int(w["start"] / beats.LEVEL_STEP):int((w["start"] + _bar(analysis)) / beats.LEVEL_STEP)]
+        return len(first_bar) and np.median(first_bar) < .02
+    return [w for w in spots if not silent(w)] or spots
 
 
 def plan_batch(song, analysis, clips, count, seed, options=None):
     """`count` VideoPlans. Same input and seed, same plans.
 
     song: "song_path" (or "path"), "cover_path" (or "cover").
-    options: "hooks" (texts, one per video), "lengths" (bars), "only_drops" (False: any part of the song, not just the ones
-    that build up to a drop; for songs with drops), "pace" ("calm", "auto", "hard"), "transitions" (the allowed
-    ones), "before" (facts of the last videos of this song, newest first: "start", "bars", "flow", "style", "layout", "grade").
+    options: "hooks" (texts, one per video), "seconds" (how long the videos are), "pace" ("calm", "auto", "hard"),
+    "transitions" (the allowed ones), "art" {"over": near the end, "mixed": between the clips},
+    "before" (facts of the last videos of this song, newest first: "start", "bars", "flow", "style", "layout", "grade").
     """
     options = options or {}
     rng = random.Random(f"batch {seed}")
-    beat, bar = analysis["beat"], _bar(analysis)
+    beat = analysis["beat"]
     path = song.get("song_path") or song["path"]
     cover = song.get("cover_path") or song.get("cover") or None
-    pace = options.get("pace") or options.get("energy_style")
-    pace = pace if pace in PACES else "auto"
+    art = {"over": True, "mixed": False, **(options.get("art") or {})}
+    pace = options.get("pace") if options.get("pace") in PACES else "auto"
     allowed = _allowed(options.get("transitions"))
 
-    spots = [w for bars in _lengths(analysis, options.get("lengths") or LENGTHS) for w in windows(analysis, bars)]
-    # Always a build and then the drop, however many videos there are. Anything else is only made by hand.
-    if options.get("only_drops", True):
-        good = [w for w in spots if w["drop_bar"]]
-        spots = [w for w in good if w["score"] > .6] or good or spots
-    if not spots:
-        raise PlanError(f"This song is too short to make a video from. It has to be at least "
-                        f"{math.ceil(8 * 4 * beat)} seconds long.")
+    spots = _good(windows(analysis, _seconds(options.get("seconds"))), analysis)
     if not any(analysis.get("energy") or [1]):
         raise PlanError("This song file is silent. Export it again and add the new file.")
     texts = words.lines(count, options.get("hooks"))
     history = _history(options.get("before"), analysis)
-    looks = _looks(count, bool(cover), rng, [h["look"] for h in history])
+    looks = _looks(count, bool(cover and art["over"]), rng, [h["look"] for h in history])
     drafts = []
-    for i, text in enumerate(texts):
-        waits = [w for w in spots if w["drop_bar"]] if words.needs_drop(text) else []      # there has to be one to wait for
-        flow, w = _pick(waits or spots, history, bar, rng)
+    for i, look in enumerate(looks):
+        flow, window = _pick(spots, history, rng)
         # Dice of their own: what is ticked must not change which parts of the song get picked.
         hits = _hits(flow, allowed, random.Random(f"hits {seed}/{i}"), history[-1]["used"] if history else None)
-        history.append({"start": w["start"], "end": w["start"] + w["bars"] * bar, "bars": w["bars"], "flow": flow, "used": hits,
-                        "drop": w["drop_bar"] is not None})
-        levels = _levels(w, pace, flow)
-        drafts.append(_draft(analysis, w, flow, levels, hits, random.Random(f"cuts {seed}/{i}"), allowed))
+        history.append({"start": window["start"], "end": window["start"] + window["frames"] / FPS, "flow": flow, "used": hits})
+        plan = {"song_path": str(path), "cover_path": str(cover) if cover else None, "fps": FPS, "width": WIDTH, "height": HEIGHT,
+                **_song_place(window, analysis), "flow": flow, "pace": pace, "transitions": allowed,
+                "sections": _sections(window, pace, _begun(window["frames"], beat)), "segments": [],
+                # Lower down is where faces are.
+                "hook": {"text": texts[i], **layers.TEXT, "style": look[0]}, "texts": [],
+                "cover": {**layers.ART, "layout": look[1], "mixed": bool(cover and art["mixed"]), "own": False},
+                "grade": look[2], "amount": 1.0, "flash": False}
+        dice = random.Random(f"cuts {seed}/{i}")
+        shots = _new_shots(plan, analysis, _anew(plan), dice)
+        _no_blink(shots)
+        _place_art(plan, [s["at"] for s in shots])
+        _make_room(plan)
+        if plan["cover"]["mixed"]:
+            _mix_in(shots, plan["cover_path"], _art_on(plan), dice)
+        _change_pictures(shots, allowed, *hits, dice)
+        drafts.append((plan, shots, {}))
 
-    footage = _Footage(clips, round(8 * beat * FPS) + 1, sum(s["frames"] for d in drafts for s in d["shots"]), rng)
+    footage = _Footage(clips, round(8 * beat * FPS) + 1, sum(p["frames"] for p, _, _ in drafts), rng)
     # First shots are what people see first, so every video gets its own before anything else is handed out.
-    seen = [{} for _ in drafts]
     last = []
-    for d, own in zip(drafts, seen):
-        d["shots"][0]["picture"] = footage.take(d["shots"][0]["frames"], last, own, opens=True)
-        last = [d["shots"][0]["picture"]["clip"]]
-    plans = []
-    for d, own, text, (style, layout, grade) in zip(drafts, seen, texts, looks):
-        _find_pictures(d["shots"], footage, own)
-        w = d["window"]
-        plans.append({
-            "song_path": str(path), "cover_path": str(cover) if cover else None,
-            "fps": FPS, "width": WIDTH, "height": HEIGHT,
-            "start": round(w["start"], 6), "start_bar": w["start_bar"], "frames": d["frames"],
-            "bpm": analysis["bpm"], "bars": w["bars"], "kind": w["kind"], "drop_frame": d["drop_frame"],
-            "flow": d["flow"], "pace": pace, "transitions": allowed,
-            "sections": [{"level": n, "auto": n, "own": False} for n in d["levels"]],
-            "segments": _segments(d["shots"], rng),
-            "hook": {"text": text, "style": style, "pos": "top", "until": "end"},      # lower down is where faces are
-            "cover": {"layout": layout,
-                      "from_frame": _cover_from(layout, w["bars"], beat, [s["at"] for s in d["shots"]], w["drop_bar"])},
-            "grade": grade, "flash": False,
-        })
-    return plans
+    for _, shots, seen in drafts:
+        shots[0]["picture"] = footage.take(shots[0]["frames"], last, seen, opens=True)
+        last = [shots[0]["picture"]["clip"]]
+    for plan, shots, seen in drafts:
+        _find_pictures(shots, footage, seen)
+        plan["segments"] = _segments(shots, rng)
+    return [plan for plan, _, _ in drafts]
 
 
-def _draft(analysis, window, flow, levels, hits, rng, allowed):
-    """The cuts of one video, still without pictures."""
-    busy = beats.busy(analysis)[2 * window["start_bar"]:][:2 * window["bars"]]
-    drop, total = window["drop_bar"], _length(analysis, window["start"], window["bars"])
-    drop_frame = _drop_frame(window, analysis)
-    sections = _cuts(flow, levels, [False] * len(levels), drop, window["bars"], busy, rng)
-    shots = _shots(sections, levels, analysis["beat"], total, drop_frame)
-    _change_pictures(shots, allowed, *hits, rng)
-    return {"window": window, "flow": flow, "levels": levels, "shots": shots, "frames": total, "drop_frame": drop_frame}
+def _song_place(window, analysis):
+    """Which part of the song a plan is, as it is saved."""
+    return {"start": round(window["start"], 6), "start_bar": window["start_bar"], "bpm": analysis["bpm"], "kind": window["kind"],
+            "frames": window["frames"], "seconds": round(window["frames"] / FPS, 3), "bars": _begun(window["frames"], _bar(analysis)),
+            "drop_frame": _drop_frame(window, analysis)}
+
+
+def _drop_frame(window, analysis):
+    return None if window["drop_bar"] is None else round(window["drop_bar"] * _bar(analysis) * FPS)
+
+
+def _beats(plan):
+    """How many beats a video has. It rarely ends on one; what is only a frame off does."""
+    beat = 60 / plan["bpm"] * FPS
+    half = round(2 * plan["frames"] / beat) / 2
+    return half if abs(half * beat - plan["frames"]) <= 1 else plan["frames"] / beat
+
+
+def _drop_beat(plan):
+    return None if plan["drop_frame"] is None else 4 * round(plan["drop_frame"] * plan["bpm"] / (240 * FPS))
+
+
+def _anew(plan, before=()):
+    """The stretches that get new pictures: [(from beat, to beat, level, own)], everywhere the level is another one than
+    `before`, which has the old one for each beat. A part and the drop always start a new stretch."""
+    out, drop, total = [], _drop_beat(plan), _beats(plan)
+    for s, at in zip(plan["sections"], _starts(plan["sections"])):
+        goes_on = False
+        for beat in range(at, at + s["beats"]):
+            new = beat >= len(before) or before[beat] != s["level"]
+            if new and goes_on and beat != drop:
+                out[-1][1] = beat + 1
+            elif new:
+                out.append([beat, beat + 1, s["level"], s["own"]])
+            goes_on = new
+    if out and out[-1][1] >= total:
+        out[-1][1] = total
+    return out
+
+
+def _new_shots(plan, analysis, stretches, rng):
+    """The shots of these stretches, still without pictures."""
+    first = 2 * max(0, _bar_index(analysis, plan["start"]))
+    busy, total = beats.busy(analysis)[first:first + 2 * plan["bars"]], _beats(plan)
+    cuts = _cuts(plan["flow"], stretches, _drop_beat(plan), total, busy, rng)
+    return _shots(cuts, 60 / plan["bpm"], total, plan["frames"], plan["drop_frame"])
 
 
 # ---------------------------------------------------------------- changing a video
 
 NOTHING = "Nothing to change there."
-OF_THE_VIDEO = {"start_bar", "bars", "pace", "transitions", "flow"}
-CHANGES = {*OF_THE_VIDEO, "section", "segment", "clips", "hook", "cover", "grade"}
-DETAILS = {"level", "clip_id", "src_start", "clip", "into"}             # of a section or a segment
+NO_ART = "This song has no cover art yet. Add it to the song first, then choose where it goes."
+OF_THE_VIDEO = {"start_bar", "seconds", "pace", "transitions", "flow"}
+CHANGES = {*OF_THE_VIDEO, "sections", "section", "segment", "clips", "hook", "text", "art", "grade", "amount"}
+DETAILS = {"level", "clip_id", "src_start", "clip", "into", "set"}      # of a part, a picture or a text
 
 
 def replan(plan, song, analysis, clips, change, seed):
@@ -799,29 +1128,32 @@ def replan(plan, song, analysis, clips, change, seed):
     if not isinstance(change, dict) or not set(change) & CHANGES or set(change) - CHANGES - DETAILS:
         raise PlanError(NOTHING)
     new, rng = _complete(plan, analysis, clips), random.Random(f"change {seed}")
-    cuts = [s["frames"] for s in new["segments"]]
+    new["cover_path"] = new["cover_path"] or song.get("cover_path") or song.get("cover") or None
     if set(change) & OF_THE_VIDEO:
         _change_video(new, analysis, clips, change, rng)
     if "clips" in change:
         _only(change["clips"], ["other"])
         _other_pictures(new, clips, rng)
+    if "sections" in change:
+        _change_sections(new, analysis, clips, change["sections"], rng)
     if "section" in change:
         _change_section(new, analysis, clips, change, rng)
     if "segment" in change:
         _change_segment(new, clips, change, rng)
     if "hook" in change:
-        _change_hook(new["hook"], change["hook"])
+        _change_text(new, "hook", _from_outside(change["hook"]))
+    if "text" in change:
+        if "set" not in change:
+            raise PlanError(NOTHING)
+        _change_text(new, change["text"], change["set"])
+    if {"grade", "amount"} & set(change):
+        new.pop("old_grade", None)
     if "grade" in change:
         new["grade"] = _only(change["grade"], GRADES)
-    if "cover" in change:
-        layout = _only(change["cover"], ["none", *COVERS])
-        new["cover_path"] = new["cover_path"] or song.get("cover_path") or song.get("cover") or None
-        if layout != "none" and not new["cover_path"]:
-            raise PlanError("This song has no cover art yet. Add it to the song first, then choose where it goes.")
-        new["cover"]["layout"] = layout
-    if "cover" in change or [s["frames"] for s in new["segments"]] != cuts:
-        new["cover"]["from_frame"] = _cover_from(new["cover"]["layout"], new["bars"], 60 / new["bpm"], _places(new["segments"]),
-                                                 _drop_bar(new))
+    if "amount" in change:
+        new["amount"] = _number(change["amount"], 0, 1)
+    if "art" in change:
+        _change_art(new, clips, change["art"], rng)
     return new
 
 
@@ -843,95 +1175,132 @@ def _places(segments):
 
 
 def _edges(plan):
-    """The frames where the sections start, and the end."""
-    return [min(round(8 * i * 60 / plan["bpm"] * FPS), plan["frames"]) for i in range(len(plan["sections"]))] + [plan["frames"]]
+    """The frames where the parts start, and the end."""
+    return [min(round(at * 60 / plan["bpm"] * FPS), plan["frames"]) for at in _starts(plan["sections"])] + [plan["frames"]]
+
+
+def _texts(plan):
+    return [plan["hook"], *plan["texts"]]
 
 
 def _complete(plan, analysis, clips=()):
-    """A copy with everything in it. A plan from before 1.1 gets what it lacks from its own cuts, which stay as they are."""
+    """A copy with everything in it, in the way of today. An older plan gets what it lacks from what it has: its cuts stay
+    as they are, and so does everything people see."""
     new = copy.deepcopy(plan)
     seconds = {c["id"]: round(float(c["duration"]), 3) for c in clips if c.get("duration")}
     beat = 60 / new["bpm"] * FPS
-    old = "sections" not in new
     halves = [round(2 * f / beat) / 2 for f in [*_places(new["segments"]), new["frames"]]]
     for s, at, a, z in zip(new["segments"], _places(new["segments"]), halves, halves[1:]):
         hard = "cut" if at == 0 or at != new["drop_frame"] else "flash" if new.get("flash") else "zoom"   # as it looked
         s.setdefault("beats", z - a)
         s.setdefault("into", _into(hard, 0, s["frames"]))
         s.setdefault("clip_seconds", seconds.get(s["clip_id"]))
-    if old:
-        new["flash"] = False
+        if s["clip_id"] == ARTWORK:                      # another picture may have been added to the song since
+            s["path"] = new["cover_path"] or s["path"]
     new.setdefault("start_bar", max(0, _bar_index(analysis, new["start"])))
     new.setdefault("flow", OLD)
     new.setdefault("pace", "auto")
     new.setdefault("transitions", list(TRANSITIONS))
-    new["hook"].setdefault("until", "end")
-    if old:
-        auto = _auto(new, analysis)
-        new["sections"] = []
-        for i, level in enumerate(auto):
-            pictures = sum(a < 8 * i + 8 and z > 8 * i for a, z in zip(halves, halves[1:]))
+    new.setdefault("seconds", round(new["frames"] / FPS, 3))
+    if "amount" not in new:
+        new["amount"] = 1.0
+        if new["grade"] != "none":
+            new["old_grade"] = True                      # in the colours it has, until somebody touches the filter
+    if "sections" not in new:                            # from before 1.1
+        new["flash"], new["sections"] = False, []
+        auto = _per_beat(_sections(_where(new, analysis), new["pace"], 4 * new["bars"]))
+        for at in range(0, 4 * new["bars"], 8):
+            pictures = sum(a < at + 8 and z > at for a, z in zip(halves, halves[1:]))
             now = 0 if pictures <= 1 else 1 if pictures == 2 else 2 if pictures <= 5 else 3 if pictures <= 8 else 4
-            new["sections"].append({"level": now, "auto": level, "own": False})
+            new["sections"].append({"level": now, "auto": _most(auto[at:at + 8]), "own": False})
+    for s in new["sections"]:
+        s.setdefault("beats", 8)
+    _named(new["sections"], _drop_beat(new))
+    hook, *new["texts"] = layers.texts(new)
+    new["hook"] = {k: hook[k] for k in ("text", *layers.TEXT)}
+    if "from" not in new["cover"]:                       # the way of 1.1: near the end, or there from the start
+        layout, start = new["cover"]["layout"], new["cover"].get("from_frame") or None
+        new["cover"] = {**layers.ART, "layout": layout, "from": start, "own": layout != "none" and not start}
+        if "size" not in plan["hook"]:                   # else it got the words of a video of today
+            _as_it_was(new, start)
+        _make_room(new)
+    new["cover"].setdefault("own", True)
     return new
 
 
-def _drop_bar(plan):
-    return None if plan["drop_frame"] is None else round(plan["drop_frame"] * plan["bpm"] / (240 * FPS))
+def _as_it_was(new, start):
+    """1.1 made the words smaller above the artwork, or above the small one. Only lower ones and the very big ones had their
+    full size until it came: those end there now."""
+    hook, layout = new["hook"], new["cover"]["layout"] if new["cover_path"] else "none"
+    if layout in BIG and start and (hook["pos"] != "top" or hook["style"] == "big_center"):
+        return
+    if layout in BIG:
+        hook["pos"] = "top"
+    hook.update(textart.without_room(hook, textart.CARDS[layout].hook_box if layout in textart.CARDS else textart.SAFE))
+
+
+def _per_beat(sections):
+    return [s["level"] for s in sections for _ in range(s["beats"])]
 
 
 def _where(plan, analysis):
     """The window of a plan. By its place in the song, as the grid may have moved since."""
-    window = _window(analysis, max(0, _bar_index(analysis, plan["start"])), plan["bars"], _track_levels(analysis))
-    return {**window, "drop_bar": _drop_bar(plan)}
+    drop = _drop_beat(plan)
+    return _window(analysis, max(0, _bar_index(analysis, plan["start"])), plan["frames"], _song_parts(analysis),
+                   None if drop is None else drop // 4)
 
 
-def _auto(plan, analysis):
-    """What the track asks for in each two bars of this plan."""
-    return _levels(_where(plan, analysis), plan["pace"], plan["flow"])
+def _wanted_sections(plan, analysis, own=()):
+    """The parts that the track wants in this plan, and over them the ones set by hand."""
+    return _sections(_where(plan, analysis), plan["pace"], _begun(plan["frames"], 60 / plan["bpm"]), own)
+
+
+def _set_by_hand(plan):
+    return [(at, at + s["beats"], s["level"]) for s, at in zip(plan["sections"], _starts(plan["sections"])) if s["own"]]
 
 
 def _change_video(new, analysis, clips, change, rng):
     """Another part of the song, length, pace, flow or other transitions: new cuts, with the same pictures as far as they fit."""
-    ticked, bars, start_bar = new["transitions"], new["bars"], new["start_bar"]
+    ticked, frames, start_bar = new["transitions"], new["frames"], new["start_bar"]
     if "transitions" in change:
         if not isinstance(change["transitions"], (list, tuple)) or set(change["transitions"]) - set(TRANSITIONS):
             raise PlanError(NOTHING)
         new["transitions"] = _allowed(change["transitions"])
-    if "pace" in change:
-        new["pace"] = _only(change["pace"], PACES)
-    if "bars" in change:
-        bars = _number(change["bars"], 1, 999)
-        if bars not in _lengths(analysis, {*LENGTHS, new["bars"]}):
-            raise PlanError("This song is too short for a video that long. Choose a shorter one.")
+    if "seconds" in change:
+        frames = _frames(analysis, _number(change["seconds"], SHORTEST, LONGEST,
+                                           f"A video can be {SHORTEST} to {LONGEST} seconds long. Type a number between those."))
+        start_bar = _start_for(new, frames, analysis)
     if "start_bar" in change:
         start_bar = round(_number(change["start_bar"], -9999, 9999))
-    start_bar = min(max(start_bar, 0), max(0, _last_start(analysis, bars)))     # dragged past the end: as far as it goes
-    which = []
-    if {"start_bar", "bars", "flow"} & set(change):
-        window = _window(analysis, start_bar, bars, _track_levels(analysis))
-        if "flow" in change or not _is_there(new, window, analysis):
-            _move(new, window, analysis, change.get("flow"))
-            which = range(len(new["sections"]))
-    if "pace" in change and not which:
-        for i, (s, auto) in enumerate(zip(new["sections"], _auto(new, analysis))):
-            level = s["level"] if s["own"] else auto
-            if level != s["level"]:
-                which.append(i)
-            s.update(level=level, auto=auto)
-    _recut(new, analysis, clips, which, rng)
+    start_bar = min(max(start_bar, 0), _last_start(analysis, frames))    # dragged past the end: as far as it goes
+    if "pace" in change and _only(change["pace"], PACES) != new["pace"]:
+        before, new["pace"] = _per_beat(new["sections"]), change["pace"]
+        new["sections"] = _wanted_sections(new, analysis, _set_by_hand(new))
+        _recut(new, analysis, clips, _anew(new, before), rng)
+    if {"start_bar", "seconds", "flow"} & set(change):
+        if "flow" in change or not _is_there(new, start_bar, analysis):
+            _move(new, _window(analysis, start_bar, frames, _song_parts(analysis)), analysis, change.get("flow"))
+            _recut(new, analysis, clips, _anew(new), rng, moved=True)
+        elif frames != new["frames"]:
+            _other_length(new, frames, analysis, clips, rng)
     if "transitions" in change:
         _other_transitions(new, ticked, rng)
 
 
-def _drop_frame(window, analysis):
-    return None if window["drop_bar"] is None else round(window["drop_bar"] * _bar(analysis) * FPS)
+def _start_for(plan, frames, analysis):
+    """The bar to start on when the video gets another length. The same one, but never so that the drop is lost, or comes
+    when the video is nearly over."""
+    start, drop, bars = plan["start_bar"], _drop_beat(plan), frames / FPS / _bar(analysis)
+    if not drop or drop // 4 <= bars * 2 / 3:
+        return start
+    return start + drop // 4 - max(1, _longest_build(bars))
 
 
-def _is_there(plan, window, analysis):
-    """Is this window what the plan has already? Not when the beat or the drop was put right since."""
-    return (plan["bars"] == window["bars"] and plan["drop_frame"] == _drop_frame(window, analysis)
-            and abs(plan["start"] - window["start"]) < .001 and abs(plan["bpm"] - analysis["bpm"]) < .001)
+def _is_there(plan, start_bar, analysis):
+    """Does the plan start there already? Not when the beat or the drop was put right since."""
+    window = _window(analysis, start_bar, plan["frames"], _song_parts(analysis))
+    return (plan["drop_frame"] == _drop_frame(window, analysis) and abs(plan["bpm"] - analysis["bpm"]) < .001
+            and abs(plan["start"] - window["start"]) < .001)
 
 
 def _move(new, window, analysis, flow=None):
@@ -942,14 +1311,11 @@ def _move(new, window, analysis, flow=None):
         flow = new["flow"]
         if flow == OLD or not _suits(flow, window):      # not the two that would throw out most of the clips
             flow = _next_flow(flow, window, skip=("answer", "jump"))
-    shift, own = window["start_bar"] - new["start_bar"], {i: s["level"] for i, s in enumerate(new["sections"]) if s["own"]}
-    new.update(start=round(window["start"], 6), start_bar=window["start_bar"], bars=window["bars"], kind=window["kind"],
-               bpm=analysis["bpm"], flow=_only(flow, FLOWS), frames=_length(analysis, window["start"], window["bars"]),
-               drop_frame=_drop_frame(window, analysis))
-    new["sections"] = [{"level": n, "auto": n, "own": False} for n in _auto(new, analysis)]
-    for i, level in own.items():                         # a speed set by hand belongs to that part of the music
-        if shift % 2 == 0 and 0 <= i - shift // 2 < len(new["sections"]):
-            new["sections"][i - shift // 2].update(level=level, own=True)
+    # A speed set by hand belongs to that part of the music.
+    shift = 4 * (window["start_bar"] - new["start_bar"])
+    own = [(a - shift, z - shift, level) for a, z, level in _set_by_hand(new)]
+    new.update(**_song_place(window, analysis), flow=_only(flow, FLOWS))
+    new["sections"] = _wanted_sections(new, analysis, own)
 
 
 def _next_flow(flow, window, skip=()):
@@ -962,36 +1328,98 @@ def _next_flow(flow, window, skip=()):
     return next((f for f in turn if fits[f]), "drums" if flow != "drums" else "threes")
 
 
-def _recut(new, analysis, clips, which, rng):
-    """New cuts in the sections in `which`. Everything else stays the same to the frame."""
-    if not which:
-        return
-    beat, levels = 60 / new["bpm"], [s["level"] for s in new["sections"]]
-    first = max(0, _bar_index(analysis, new["start"]))
-    busy = beats.busy(analysis)[2 * first:][:2 * new["bars"]]
-    sections = _cuts(new["flow"], levels, [s["own"] for s in new["sections"]], _drop_bar(new), new["bars"], busy, rng)
-    shots = [s for s in _shots(sections, levels, beat, new["frames"], new["drop_frame"]) if s["section"] in which]
-    edges = _edges(new)
-    if len(which) == len(levels):
-        rest, old = [], list(zip(_places(new["segments"]), new["segments"]))
+def _other_length(new, frames, analysis, clips, rng):
+    """The same start with another end: what was there stays, only the last pictures are new."""
+    own, before, beat, was = _set_by_hand(new), _per_beat(new["sections"]), 60 / new["bpm"], []
+    if before != _per_beat(_wanted_sections(new, analysis, own)):    # an older version chose the speeds, and they stay too
+        was = [(at, at + s["beats"], s["level"]) for s, at in zip(new["sections"], _starts(new["sections"]))]
+    if frames > new["frames"]:
+        # The end was made for an end: go on from the last bar line with a cut on it.
+        ends, places = _beats(new), [round(2 * at / FPS / beat) / 2 for at in _places(new["segments"])]
+        before = before[:int(max(p for p in places if p % 4 == 0 and (p <= ends - 2 or not p)))]
     else:
-        new["segments"] = _split(new["segments"], edges, beat)
-        now = _as_shots(new)
-        rest = [s for s in now if s["section"] not in which]
-        old = [(s["at"], s["segment"]) for s in now if s["section"] in which]
-    footage = _Footage(clips, round(8 * beat * FPS) + 1, new["frames"], rng)
-    seen = {}
+        new["segments"] = _cut_off(new["segments"], frames, _beats({**new, "frames": frames}))
+    drop, room = _drop_beat(new), _covered_from(new)
+    drop = None if drop is None or drop >= _begun(frames, beat) else drop // 4
+    new.update(_song_place(_window(analysis, new["start_bar"], frames, _song_parts(analysis), drop), analysis))
+    new["sections"] = _wanted_sections(new, analysis, was or own)
+    for s, at in zip(new["sections"], _starts(new["sections"])):
+        if s["own"] and not any(a <= at < z for a, z, _ in own):
+            s.update(own=False, auto=s["level"])
+    _place_art(new, _places(new["segments"]))
+    _make_room(new, room)
+    _recut(new, analysis, clips, _anew(new, before), rng)
+
+
+def _cut_off(segments, frames, total):
+    """The pictures up to this frame, which is beat `total`. A last one that is hardly there looks like a mistake: then the
+    one before it stays."""
+    out = [{**s, "frames": min(s["frames"], frames - at)} for s, at in zip(segments, _places(segments)) if at < frames]
+    out[-1]["beats"] = round(total - sum(s["beats"] for s in out[:-1]), 3)
+    while len(out) > 1 and (out[-1]["beats"] <= .5 or out[-1]["frames"] < BLINK):
+        short, last = out.pop(), out.pop()
+        out.append(_lasting({**last, **{k: last[k] + short[k] for k in ("frames", "beats")}}))
+    _fit_transitions(out)
+    return out
+
+
+def _recut(new, analysis, clips, stretches, rng, moved=False):
+    """New cuts in these stretches. Everything else stays the same to the frame. moved: it is another part of the song now."""
+    if not stretches:
+        return
+    beat, room = 60 / new["bpm"], _covered_from(new)
+    shots, rest = _new_shots(new, analysis, stretches, rng), []
+    old = list(zip(_places(new["segments"]), new["segments"]))
+    if not moved:
+        total = _beats(new)
+        spans = [[new["frames"] if b >= total else round(b * beat * FPS) for b in (a, z)] for a, z, *_ in stretches]
+        new["segments"] = _split(new["segments"], {f for span in spans for f in span}, beat)
+        now, old = _as_shots(new), []
+        for s in now:
+            if any(a <= s["at"] < z for a, z in spans):
+                old.append((s["at"], s["segment"]))
+            else:
+                rest.append(s)
+    footage, seen = _Footage(clips, round(8 * beat * FPS) + 1, new["frames"], rng), {}
     for s in rest:
         s["picture"] = _picture_of(s["segment"], footage, seen)
     _hand_over(old, shots, footage)
-    shots = sorted(shots + rest, key=lambda s: s["at"])
+    shots = _go_on(sorted(shots + rest, key=lambda s: s["at"]), _starts(new["sections"]))
+    _no_blink(shots)
+    for a, b in zip(shots, shots[1:]):                   # it is the picture before it that stops there, also a new one
+        if b["who"] == "still" and "segment" in b and "segment" not in a:
+            del b["segment"], b["picture"]
+    _place_art(new, [s["at"] for s in shots])
+    _make_room(new, room)
+    if new["cover"]["mixed"]:
+        _mix_in(shots, new["cover_path"], _art_on(new), rng)
     _find_pictures(shots, footage, seen)
     _change_pictures(shots, new["transitions"], *_habits(new, rng), rng)
     new["segments"] = _segments(shots, rng)
-    for a, b in zip(new["segments"], new["segments"][1:]):       # a long fade next door may have less room now
+    _fit_transitions(new["segments"])
+
+
+def _fit_transitions(segments):
+    """A long fade next to a picture that is shorter now has less room."""
+    for a, b in zip(segments, segments[1:]):
         fits = _into(b["into"]["type"], a["frames"], b["frames"])
         if fits["frames"] < b["into"]["frames"]:
             b["into"] = fits
+
+
+def _go_on(shots, starts):
+    """Somebody made a slow part a beat longer: then the picture that was there goes on for that beat, instead of another
+    one for the blink of an eye."""
+    out = []
+    for s in shots:
+        before = out[-1] if out else {}
+        kept, short = before.get("segment"), "segment" not in s and s["beats"] < LEAST[s["level"]]
+        if kept and short and not s["drop"] and s["beat"] not in starts and before["level"] == s["level"] and kept["clip_seconds"] \
+                and kept["src_start"] + (kept["frames"] + s["frames"]) / FPS <= kept["clip_seconds"] - TAIL:
+            _longer(before, s)
+        else:
+            out.append(s)
+    return out
 
 
 def _same_picture(a, b):
@@ -1000,17 +1428,17 @@ def _same_picture(a, b):
 
 
 def _split(segments, edges, beat):
-    """Cuts every segment that runs over one of the edges in two, without anything changing for the eye.
-    Only videos from before 1.1 have such segments."""
+    """Cuts every segment that runs over one of the edges in two, without anything changing for the eye."""
     out = []
     for s, at in zip(segments, _places(segments)):
-        inside = [e for e in edges if at < e < at + s["frames"]]
-        for a, z in zip([at, *inside], [*inside, at + s["frames"]]):
-            src, whole = s["src_start"] + (a - at) / FPS, s.get("clip_seconds")
+        inside = sorted(e for e in edges if at < e < at + s["frames"])
+        first = round(2 * at / beat / FPS) / 2
+        places = [first, *(round(2 * e / beat / FPS) / 2 for e in inside), first + s["beats"]]
+        for a, z, b, c in zip([at, *inside], [*inside, at + s["frames"]], places, places[1:]):
+            src, whole = s["src_start"] + (a - at) / FPS * (s["clip_id"] != ARTWORK and not s.get("still")), s.get("clip_seconds")
             if whole and src >= whole:                   # it was going round
                 src %= whole
-            first, last = (round(2 * f / beat / FPS) / 2 for f in (a, z))
-            out.append({**s, "src_start": round(src, 4), "frames": z - a, "beats": last - first,
+            out.append({**s, "src_start": round(src, 4), "frames": z - a, "beats": round(c - b, 3),
                         "into": s["into"] if a == at else _into("cut", 0, 0)})
     return out
 
@@ -1018,12 +1446,13 @@ def _split(segments, edges, beat):
 def _as_shots(plan):
     """The segments of a plan as shots, to change one thing about them."""
     beat, out = 60 / plan["bpm"] * FPS, []
+    starts, zero, levels = _starts(plan["sections"]), _drop_beat(plan) or 0, _per_beat(plan["sections"])
     for s, at in zip(plan["segments"], _places(plan["segments"])):
         b = round(2 * at / beat) / 2
-        i = min(int(b // 8), len(plan["sections"]) - 1)
         who = "still" if s.get("still") else "again" if out and _same_picture(out[-1]["segment"], s) else "new"
-        out.append({"beats": s["beats"], "who": who, "section": i, "level": plan["sections"][i]["level"], "beat": b, "at": at,
-                    "frames": s["frames"], "drop": at == plan["drop_frame"], "into": s["into"], "segment": s})
+        out.append({"beats": s["beats"], "who": who, "level": levels[min(int(b), len(levels) - 1)], "beat": b, "at": at,
+                    "line": _line(b, zero, b in starts), "frames": s["frames"], "drop": at == plan["drop_frame"],
+                    "into": s["into"], "segment": s})
     return out
 
 
@@ -1071,33 +1500,72 @@ def _other_transitions(new, before, rng):
 
 
 def _other_pictures(new, clips, rng):
-    """The same cuts with other clips. Clips that took turns still do, and one clip in jump cuts becomes another one."""
+    """The same cuts with other clips. Clips that took turns still do, one clip in jump cuts becomes another one, and the
+    artwork stays where it is."""
     footage, seen = _Footage(clips, round(8 * 60 / new["bpm"] * FPS) + 1, new["frames"], rng), {}
-    shots = _as_shots(new)
+    shots, before, zero = _as_shots(new), None, _drop_beat(new) or 0
     for s in shots:
         s["avoid"] = _picture_of(s["segment"], footage, seen)["clip"]
-    before = None
     for k, s in enumerate(shots):
-        now = s.pop("segment")["clip_id"]
-        if s["who"] == "new" and k:
-            if now == before:
-                s["who"] = "same"
-            elif new["flow"] == "answer":
-                s["who"] = f"{s['section'] // 2} {now}"
+        now = s["segment"]["clip_id"]
+        if now == ARTWORK:
+            s["picture"] = _artwork(s["segment"]["path"])
+        else:
+            del s["segment"]
+            if s["who"] == "new" and k:
+                if now == before:
+                    s["who"] = "same"
+                elif new["flow"] == "answer":
+                    s["who"] = f"{(s['beat'] - zero) // 16} {now}"
         before = now
     _find_pictures(shots, footage, seen)
     new["segments"] = _segments(shots, rng)
+
+
+def _change_sections(new, analysis, clips, wish, rng):
+    """All the parts at once, after some were stretched, split or joined. "auto": the way the track wants them."""
+    before = _per_beat(new["sections"])
+    if wish == "auto":
+        new["sections"] = _wanted_sections(new, analysis)
+    else:
+        new["sections"] = _given(new, analysis, wish)
+    _recut(new, analysis, clips, _anew(new, before), rng)
+
+
+def _given(plan, analysis, wish):
+    """The parts somebody made. One that is where it was, with the level it had, stays as it was."""
+    if not isinstance(wish, (list, tuple)) or not wish or not all(isinstance(w, dict) for w in wish):
+        raise PlanError(NOTHING)
+    whole, wanted = _begun(plan["frames"], 60 / plan["bpm"]), _per_beat(_wanted_sections(plan, analysis))
+    was = {(at, s["beats"]): s for s, at in zip(plan["sections"], _starts(plan["sections"]))}
+    out, at = [], 0
+    for k, w in enumerate(wish):
+        n, level = _number(w.get("beats"), 1, 1e4), w.get("level")
+        if n != int(n) and k < len(wish) - 1:
+            raise PlanError("A part has to be some whole beats long.")
+        if at >= whole:                                  # the video is over before it
+            break
+        n = whole - at if k == len(wish) - 1 else min(int(n), whole - at)       # the last one runs to the end
+        auto, same = _most(wanted[at:at + n]), was.get((at, n))
+        # Nobody touched it. What the track wants there may be another speed by now, in a video from before 1.2 for one.
+        if same and (not same["own"] if level is None else same["level"] == _only(level, range(5))):
+            out.append(dict(same))
+        elif level is None:
+            out.append({"beats": n, "level": auto, "auto": auto, "own": False})
+        else:
+            out.append({"beats": n, "level": _only(level, range(5)), "auto": auto, "own": True})
+        at += n
+    return _named(out, _drop_beat(plan))
 
 
 def _change_section(new, analysis, clips, change, rng):
     i, level = change["section"], change.get("level")
     if type(i) is not int or not 0 <= i < len(new["sections"]) or "level" not in change:
         raise PlanError(NOTHING)
-    s, before = new["sections"][i], new["sections"][i]["level"]
+    s, before = new["sections"][i], _per_beat(new["sections"])
     s["own"] = level is not None
     s["level"] = s["auto"] if level is None else _only(level, range(5))
-    if s["level"] != before:
-        _recut(new, analysis, clips, [i], rng)
+    _recut(new, analysis, clips, _anew(new, before), rng)
 
 
 def _change_segment(new, clips, change, rng):
@@ -1111,12 +1579,12 @@ def _change_segment(new, clips, change, rng):
         _change_into(new, i, _only(change["into"], TRANSITIONS))
     if not set(change) & {"clip_id", "clip", "src_start"}:
         return
-    a = z = i
-    while a and _same_picture(segments[a - 1], segments[a]):
-        a -= 1
-    while z + 1 < len(segments) and _same_picture(segments[z], segments[z + 1]):
-        z += 1
+    a, z = _all_of_it(segments, i)
     now, n = segments[a], max(s["frames"] for s in segments[a:z + 1])
+    if change.get("clip_id") == ARTWORK:
+        if not new["cover_path"]:
+            raise PlanError(NO_ART)
+        return _show(segments[a:z + 1], _artwork(new["cover_path"])["clip"]["clip"], 0)
     footage, seen = _Footage(clips, n, new["frames"], rng), {}
     for s in segments:
         _picture_of(s, footage, seen)
@@ -1127,6 +1595,8 @@ def _change_segment(new, clips, change, rng):
     elif "clip" in change:
         _only(change["clip"], ["other"])
         c = _other_clip(footage, now["clip_id"], [s["clip_id"] for s in segments[max(0, a - 1):a] + segments[z + 1:z + 2]])
+    elif now["clip_id"] == ARTWORK:                      # it has no other moments
+        raise PlanError(NOTHING)
     else:
         c = footage.find(now["clip_id"])
     if "src_start" in change:
@@ -1139,17 +1609,31 @@ def _change_segment(new, clips, change, rng):
         start = next((s for s in spots if (c["clip"]["id"], s) != (now["clip_id"], now["src_start"])), None)
         if start is None:
             raise PlanError("This is the only clip there is, and it is too short for another moment. Add more clips first.")
-    for s in segments[a:z + 1]:
-        if c:
-            s.update(_clip_facts(c["clip"]))
-        s["src_start"] = start
-    for k in range(a + 1, z + 1):
-        if segments[k].get("still"):
-            segments[k]["src_start"] = _held(segments[k - 1])
+    _show(segments[a:z + 1], c and c["clip"], start)
+
+
+def _all_of_it(segments, i):
+    """The first and the last segment that show the same picture as this one: a stutter changes as a whole."""
+    a = z = i
+    while a and _same_picture(segments[a - 1], segments[a]):
+        a -= 1
+    while z + 1 < len(segments) and _same_picture(segments[z], segments[z + 1]):
+        z += 1
+    return a, z
+
+
+def _show(segments, clip, start):
+    """Puts another picture in these segments, which are one to the eye. Without a clip: another moment of the same one."""
+    for before, s in zip([None, *segments], segments):
+        s.update(_clip_facts(clip) if clip else {}, src_start=start)
+        if before and s.get("still"):
+            s["src_start"] = _held(before)
 
 
 def _held(segment):
     """The moment a segment has come to when the picture stops."""
+    if segment["clip_id"] == ARTWORK:
+        return 0
     end, seconds = segment["src_start"] + segment["frames"] / FPS, segment.get("clip_seconds")
     return round(min(end, max(0, seconds - TAIL - 1 / FPS)) if seconds else end, 4)
 
@@ -1176,20 +1660,127 @@ def _change_into(new, i, kind):
     segments[i]["into"] = _into(kind, segments[i - 1]["frames"] if i else 0, segments[i]["frames"])
 
 
-def _change_hook(hook, change):
-    if not isinstance(change, dict) or not change or set(change) - {"text", "style", "pos", "until"}:
+def _change_text(new, name, wish):
+    """The words of a text, how they look, and where and when they are there."""
+    texts, thing = new["texts"], next((t for t in new["texts"] if t["id"] == name), None)
+    if name == "hook":
+        thing, wish = new["hook"], {"text": ""} if wish is None else wish
+    elif name == "new":
+        if len(texts) >= layers.MOST_TEXTS:
+            raise PlanError(f"A video can have {layers.MOST_TEXTS + 1} texts. Take one off first, then add this one.")
+        taken = {t["pos"] for t in _texts(new) if t["text"]}
+        place = next((p for p in ("bottom", "center", "top") if p not in taken), "bottom")
+        number = next(n for n in itertools.count(1) if f"t{n}" not in {t["id"] for t in texts})
+        thing = {"id": f"t{number}", "text": "", **layers.TEXT, "pos": place}
+    elif not thing:
+        raise PlanError("That text is not there any more. Press the one you want to change again.")
+    elif wish is None:
+        texts.remove(thing)
+        return
+    try:
+        after = layers.changed(thing, wish, styles=STYLES)
+    except ValueError:
+        raise PlanError(NOTHING) from None
+    after["text"] = "\n".join(" ".join(line.split()) for line in after["text"].splitlines()).strip("\n")
+    if "pos" in wish:                                    # a new place, unless they were put somewhere at the same time
+        after.update({k: None for k in "xy" if k not in wish})
+    elif "big_center" in (thing["style"], after["style"]) and thing["style"] != after["style"] and after["y"] is None:
+        after["pos"] = "center" if after["style"] == "big_center" else "top"       # the big words belong in the middle
+    covered = _covered_from(new)
+    if covered and "to" not in wish and after["y"] is None and (name == "new" or _on_art(new, after) != _on_art(new, thing)):
+        if not _on_art(new, after) and after["to"] == covered:
+            after["to"] = None
+        _step_aside(new, after, covered)
+    if name == "new":
+        texts.append(after)
+    thing.update(after)
+
+
+def _from_outside(hook):
+    """The words the way Review and other videos send them: they say "until" the end or the drop."""
+    if not isinstance(hook, dict) or not hook or hook.get("until", "end") not in ("end", "drop"):
         raise PlanError(NOTHING)
-    if "text" in change:
-        hook["text"] = " ".join(str(change["text"] or "").split())
-    if "style" in change:
-        middle = "big_center" in (hook["style"], change["style"]) and hook["style"] != change["style"]
-        hook["style"] = _only(change["style"], STYLES)
-        if middle:                                       # the big words belong in the middle, the others at the top
-            hook["pos"] = "center" if hook["style"] == "big_center" else "top"
-    if "pos" in change:
-        hook["pos"] = _only(change["pos"], PLACES)
-    if "until" in change:
-        hook["until"] = _only(change["until"], UNTIL)
+    out = {k: v for k, v in hook.items() if k != "until"}
+    return {**out, "to": "drop" if hook["until"] == "drop" else None} if "until" in hook else out
+
+
+def _covered_from(plan):
+    """The frame from which big artwork lies over the middle of the picture, or None."""
+    return _art_on(plan) if plan["cover"]["layout"] in BIG else None
+
+
+def _on_art(plan, text):
+    """Would the words lie on the big artwork? Lower than the top always, and at the top when they have many lines."""
+    return text["pos"] != "top" or textart.meets(text, plan)
+
+
+def _step_aside(plan, text, covered):
+    """Words that nobody moved and that would lie on the artwork go when it comes."""
+    if text["y"] is None and text["to"] is None and _on_art(plan, text) \
+            and layers.span(text, plan["frames"], plan["drop_frame"])[0] + layers.SHORTEST < covered:
+        text["to"] = covered
+
+
+def _make_room(plan, was=None, other=False):
+    """The artwork came, moved or went: the words that end with it follow. was: where it covered the picture before.
+    other: it is bigger or smaller now."""
+    covered = _covered_from(plan)
+    for text in _texts(plan):
+        if was and text["to"] == was:
+            text["to"] = covered or None
+        elif covered and (other or not was):
+            _step_aside(plan, text, covered)
+
+
+def words_of(model, plan):
+    """The words of one video for another. Those that go when the big artwork comes there, go when it comes here."""
+    new = {**plan, "hook": dict(model["hook"]), "texts": [dict(t) for t in model.get("texts") or []]}
+    if "to" in new["hook"] and "from" in model["cover"] and "from" in plan["cover"]:         # one from before 1.2 has another way
+        _make_room(new, _covered_from(model), True)
+    for text in _texts(new):
+        text.update(layers.in_time(text, model["frames"], plan["frames"], _covered_from(plan)))
+    return {"hook": new["hook"], "texts": new["texts"]}
+
+
+def _change_art(new, clips, wish, rng):
+    """Where and when the artwork lies over the video, and whether it is one of the pictures too."""
+    was, covered, before = new["cover"], _covered_from(new), _art_on(new)
+    try:
+        now = layers.changed(was, wish, layouts=("none", *COVERS))
+    except ValueError:
+        raise PlanError(NOTHING) from None
+    if (now["mixed"] or now["layout"] != "none") and not new["cover_path"]:
+        raise PlanError(NO_ART)
+    new["cover"] = {**now, "own": was["own"] or bool({"from", "to"} & set(wish))}
+    _place_art(new, _places(new["segments"]))
+    _make_room(new, covered, was["layout"] != now["layout"])
+    lonely = sum(s["clip_id"] == ARTWORK for s in new["segments"]) < 2 and _art_on(new) > before     # it lay over most of the video
+    if wish.get("mixed") is False or now["mixed"] and (lonely or not was["mixed"]):
+        _mix_again(new, clips, rng)
+
+
+def _mix_again(new, clips, rng):
+    """Puts the artwork between the clips, or clips where the artwork was. The cuts stay."""
+    segments, shots = new["segments"], _as_shots(new)
+    if new["cover"]["mixed"]:
+        _mix_in(shots, new["cover_path"], _art_on(new), rng)
+        for s in shots:
+            if "picture" in s:
+                _show([s["segment"]], s["picture"]["clip"]["clip"], 0)
+    else:
+        footage, seen, k = _Footage(clips, round(8 * 60 / new["bpm"] * FPS) + 1, new["frames"], rng), {}, 0
+        for s in segments:
+            _picture_of(s, footage, seen)
+        while k < len(segments):
+            a, z = _all_of_it(segments, k)
+            if segments[a]["clip_id"] == ARTWORK:
+                near = [footage.find(s["clip_id"]) for s in segments[max(0, a - 1):a] + segments[z + 1:z + 2]]
+                never = near[0] if near and any(s["drop"] for s in shots[a:z + 1]) else None
+                picture = footage.take(max(s["frames"] for s in segments[a:z + 1]), near, seen, never)
+                _show(segments[a:z + 1], picture["clip"]["clip"], round(picture["start"] / FPS, 4))
+            k = z + 1
+    for before, s in zip([None, *segments], segments):
+        _no_ghost(before, s)
 
 
 # ---------------------------------------------------------------- for the screen
@@ -1197,18 +1788,23 @@ def _change_hook(hook, change):
 def describe(plan, analysis, clips=()):
     """Everything the editor shows about a plan. `clips` is only needed for the length of the clips in plans from before 1.1."""
     p = _complete(plan, analysis, clips)
-    beat, bars, last = 60 / p["bpm"], p["bars"], max(0, _last_start(analysis, p["bars"]))
-    window = _where(p, analysis)
-    edges = _edges(p)
+    window, edges, last = _where(p, analysis), _edges(p), _last_start(analysis, p["frames"])
     flows = {f: label for f, label in FLOWS.items() if f == p["flow"] or _suits(f, window)}
+
+    def when(thing):
+        at, end = layers.span(thing, p["frames"], p["drop_frame"])
+        return {"at": at, "frames": end - at}
     return {
         "start_bar": min(window["start_bar"], last), "last_start_bar": last,
-        "bars": bars, "lengths": sorted({*_lengths(analysis), bars}),
-        "frames": p["frames"], "fps": p["fps"], "bpm": p["bpm"], "beat": beat, "drop_frame": p["drop_frame"],
+        "seconds": p["seconds"], "most_seconds": min(LONGEST, math.floor(_room(analysis) / FPS * 10) / 10),
+        "frames": p["frames"], "fps": p["fps"], "bpm": p["bpm"], "beat": 60 / p["bpm"], "beats": round(_beats(p), 3),
+        "drop_frame": p["drop_frame"],
         "flow": p["flow"], "flows": flows if p["flow"] in FLOWS else {p["flow"]: OLD_LABEL, **flows},
         "pace": p["pace"], "transitions": p["transitions"],
         "sections": [{"at": a, "frames": z - a, **s} for a, z, s in zip(edges, edges[1:], p["sections"])],
         "segments": [{"at": at, **{k: s[k] for k in ("frames", "beats", "clip_id", "src_start", "clip_seconds")},
                       "into": s["into"]["type"]} for at, s in zip(_places(p["segments"]), p["segments"])],
-        "hook": p["hook"], "cover": p["cover"]["layout"], "has_art": bool(p["cover_path"]), "grade": p["grade"],
+        "texts": [{**text, **when(text)} for text in layers.texts(p)], "has_art": bool(p["cover_path"]),
+        "art": {**{k: p["cover"][k] for k in layers.ART}, **when(p["cover"])} if p["cover_path"] else None,
+        "grade": p["grade"], "amount": p["amount"],
     }

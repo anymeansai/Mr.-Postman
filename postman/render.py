@@ -5,9 +5,14 @@ cut can only land on the frame the plan says: no clip is ever joined to another 
 
 A fade or a whip shows two clips at once. Then the old one is read a few frames longer and the new one starts a few
 frames early, and the cut frame itself is the middle, where the new picture takes over.
+
+There is a full version, with everything on it, and the film: small, quick, and without the texts and the artwork, which the
+editor lays over it itself. A video that nobody touched since 1.1 is made exactly the way 1.1 made it (see _as_before).
 """
 
+import hashlib
 import io
+import json
 import math
 import os
 import queue
@@ -17,16 +22,16 @@ import subprocess
 import tempfile
 import threading
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import ff, paths, textart
+from . import ff, filters, layers, paths, textart
 from .ff import FFError
 
 RATE = 48000
@@ -35,18 +40,25 @@ CEILING = 10 ** (-1 / 20)          # -1 dBTP
 FLASH = (0.92, 0.55, 0.22)         # how white the drop frame and the two after it are
 PUNCH, PUNCH_FRAMES = 0.17, 3.2    # extra zoom on the drop frame, and how fast it lets go
 SPIN_UP = 3                        # segments decoded at the same time
-SPIN_UP_PREVIEW = 6                # the pictures are small then, and somebody is waiting
+SPIN_UP_FILM = 6                   # the pictures are small then, and somebody is waiting
+FILM = (540, 960)
 HOLD = 5                           # a clip this many frames short stands still: jumping back for a blink looks like a mistake
 LEAD = 2                           # seconds a camcorder clip is read early: the longest time between two of its key frames
 STUCK = 90                         # seconds without a single frame before a clip counts as broken
 
-GRADES = {
+GRADES = filters.FILTERS
+GRADE_NAMES = {name: about.label for name, about in GRADES.items()}
+# How 1.0 and 1.1 did the ones they had. Their videos still look like that.
+OLD_GRADES = {
     "none": "",
     "warm": "eq=contrast=1.06:saturation=1.10:gamma_r=1.10:gamma_b=0.88",
     "cold": "eq=contrast=1.10:saturation=0.88:gamma_r=0.90:gamma_b=1.14",
     "mono": "eq=contrast=1.18:saturation=0",
     "punch": "eq=contrast=1.15:saturation=1.35:gamma=1.04",
 }
+VERSION = 1                        # one more when a film comes out different, or old ones stay on the screen
+SOFT = {"blur": 0.034, "dark": 0.42}   # the pictures behind big artwork: blurred by that share of the width, and that much of the light taken away
+ARTWORK = "artwork"                # the clip_id of a picture of the artwork
 
 INTO = {"zoom": 0, "flash": 3, "glitch": 4, "shake": 5, "whip": 6, "fade": 12}   # frames, when the plan does not say
 # How far the camera is knocked away in each frame: across and down (share of the width), and turned (degrees).
@@ -175,11 +187,28 @@ class _Shot:
     lead: int = 0                  # frames already seen before the cut
     tail: int = 0                  # frames still seen after the next cut
     still: bool = False            # one picture that stands still
+    art: bool = False              # no clip but the artwork
 
 
 def _is_old(plan: dict) -> bool:
     """Made before 1.1: only hard cuts, and the drop always punches."""
     return not any("into" in seg for seg in plan["segments"])
+
+
+def _as_before(plan: dict) -> bool:
+    """Nothing in this plan is from 1.2, so everything in it means what it meant in 1.1."""
+    new = {"x", "y", "size", "turn", "color", "from", "to"}
+    return not (plan.keys() & {"seconds", "texts", "amount"} or (plan.get("hook") or {}).keys() & new or (plan.get("cover") or {}).keys() & new
+                or any(seg.get("clip_id") == ARTWORK for seg in plan["segments"]))
+
+
+def _grade(plan: dict) -> tuple[str, float, bool]:
+    """The filter, how strong it is, and whether it is one of 1.1. It stays that when only other things were changed since."""
+    name, amount = plan.get("grade") or "none", plan.get("amount")
+    amount = 1.0 if amount is None else min(max(float(amount), 0.0), 1.0)
+    if name not in GRADES or name == "none" or not amount:
+        return "none", 1.0, False
+    return name, amount, name in OLD_GRADES and plan.get("old_grade", "amount" not in plan)
 
 
 def _shots(plan: dict, soft_from: int | None) -> list[_Shot]:
@@ -199,10 +228,11 @@ def _shots(plan: dict, soft_from: int | None) -> list[_Shot]:
         # A thousandth early: 0.3667 is just after frame 11, and ffmpeg would begin with frame 12. Old videos stay as they were.
         start = float(seg["src_start"]) - (0 if old else 0.001)
         edge, still = length if soft_from is None else min(max(soft_from - at, 0), length), bool(seg.get("still"))
+        art = seg.get("clip_id") == ARTWORK
         for first, frames, soft in ((0, edge, False), (edge, length - edge, True)):
             if frames:
                 shots.append(_Shot(seg["path"], start + (0 if still else first / 30), frames, first, length,
-                                   float(seg.get("zoom") or 1.0), drop, soft, at + first, kind, move, still=still))
+                                   1.0 if art else float(seg.get("zoom") or 1.0), drop, soft, at + first, kind, move, still=still, art=art))
         at += length
     if at != plan["frames"]:
         raise FFError("Something went wrong with the cuts of this video. Press New version to make it again.",
@@ -249,7 +279,7 @@ class _Decoder(threading.Thread):
 
     `baked`: ffmpeg does the colours, the zoom and the blur too, which is how videos from before 1.1 were made and how
     they still are. Otherwise it only gives plain pictures and _Look does the rest: that can shake too, and for a
-    preview the plain pictures are kept, so that a change in the editor hardly has to decode anything.
+    film the plain pictures are kept, so that a change in the editor hardly has to decode anything.
     """
 
     def __init__(self, shot: _Shot, w: int, h: int, grade: str, baked: bool = True, keep: bool = False, alone: bool = False):
@@ -258,7 +288,7 @@ class _Decoder(threading.Thread):
         # A blurred background is worked on small and blown up at the end: same look, a tenth of the work.
         self.small = (w // 8 // 2 * 2, h // 8 // 2 * 2) if shot.soft else (w, h)
         self.look = None if baked else _Look(shot, *self.small, w, h, grade)
-        self.ready: queue.Queue = queue.Queue(maxsize=12)
+        self.ready: queue.Queue = queue.Queue(maxsize=32 if keep else 12)   # small pictures: the next shots go on while a long one is seen
         self.stopped = threading.Event()
         self.process = None
         self.start()
@@ -272,10 +302,10 @@ class _Decoder(threading.Thread):
         if loop:
             chain.append(f"loop=loop=-1:size={need}:start=0")
         if self.baked:
-            chain += [GRADES.get(self.grade, ""), _zoom_filter(shot)]
+            chain += [OLD_GRADES[self.grade], _zoom_filter(shot)]
             if shot.soft:
                 chain += ["gblur=sigma=4.5", "lutyuv=y=16+(val-16)*0.58:u=128+(val-128)*0.75:v=128+(val-128)*0.75", f"scale={self.w}:{self.h}:flags=bicubic"]
-        few = ["-threads", "2"] if self.keep else []  # for a preview many run at once
+        few = ["-threads", "2"] if self.keep else []  # for a film many run at once
         args = ["-hide_banner", "-nostdin", "-loglevel", "error", *few, "-ss", f"{start - lead:.4f}", "-i", os.path.abspath(shot.path),
                 "-map", "0:V:0", "-an", "-sn", "-dn", "-vf", ",".join(c for c in chain if c),
                 "-frames:v", str(need), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]
@@ -335,6 +365,13 @@ class _Decoder(threading.Thread):
     def run(self) -> None:
         try:
             shot = self.shot
+            if shot.art:
+                draw = _artwork(shot.path, *_stamp(shot.path)[1:], self.w, self.h)
+                for n in range(shot.first - shot.lead, shot.first + shot.frames + shot.tail):
+                    if self.stopped.is_set():
+                        break
+                    self._put(self.look(draw(n), n))
+                return
             self.stamp = _stamp(shot.path)
             self.probe = _probe(*self.stamp)
             if not self.probe.has_video:
@@ -380,8 +417,8 @@ def _squeezed(frame: np.ndarray, w: int) -> bytes:
 
 @lru_cache(maxsize=16)
 def _curves(grade: str, dark: bool) -> tuple | None:
-    """GRADES as three tables of 256 (luma, blue, red), worked out the way ffmpeg's eq does it, and the dimming behind a cover."""
-    told = dict(part.split("=") for part in GRADES.get(grade, "")[3:].split(":") if part)
+    """OLD_GRADES as three tables of 256 (luma, blue, red), worked out the way ffmpeg's eq does it, and the dimming behind a cover."""
+    told = dict(part.split("=") for part in OLD_GRADES[grade][3:].split(":") if part)
     get = lambda name: float(told.get(name, 1))
     x, out = np.arange(256) / 255, []
     gammas = get("gamma"), math.sqrt(get("gamma_b")), math.sqrt(get("gamma_r"))
@@ -409,11 +446,13 @@ def _pose(shot: _Shot, n: int) -> tuple[float, float, float, float]:
 
 
 class _Look:
-    """Colours, zoom, shake and the blur behind a big cover, for one shot. Runs in the shot's own thread."""
+    """Zoom and shake for one shot, and for videos of 1.1 their colours and the blur behind a big cover too. Runs in the
+    shot's own thread."""
 
     def __init__(self, shot: _Shot, pw: int, ph: int, w: int, h: int, grade: str):
         self.shot, self.pw, self.ph, self.w, self.h = shot, pw, ph, w, h
-        self.curves = _curves(grade if grade in GRADES else "none", shot.soft)
+        self.curves = _curves(grade, shot.soft)
+        self.how = Image.BICUBIC if pw > FILM[0] else Image.BILINEAR     # half the work, and nobody sees it that small
 
     def __call__(self, frame: np.ndarray, n: int) -> np.ndarray:
         pose, out = _pose(self.shot, n), []
@@ -423,7 +462,7 @@ class _Look:
             img = Image.fromarray(plane)
             if self.curves:
                 img = img.point(self.curves[i])
-            img = _moved(img, *pose)
+            img = _moved(img, *pose, self.how)
             if self.shot.soft:
                 full = (self.w, self.h) if i == 0 else (self.w // 2, self.h // 2)
                 blur = 4.5 * self.pw / 134  # 134 = the width it is worked on for a full video
@@ -432,22 +471,64 @@ class _Look:
         return np.concatenate(out)
 
 
-def _moved(img: Image.Image, size: float, x: float, y: float, turn: float) -> Image.Image:
+def _moved(img: Image.Image, size: float, x: float, y: float, turn: float, how=Image.BICUBIC) -> Image.Image:
     w, h = img.size
     if x == y == turn == 0:
         if size == 1:
             return img
         side, top = w * (1 - 1 / size) / 2, h * (1 - 1 / size) / 2
-        return img.resize((w, h), Image.BICUBIC, (side, top, w - side, h - top))
+        return img.resize((w, h), how, (side, top, w - side, h - top))
     cos, sin = math.cos(math.radians(turn)) / size, math.sin(math.radians(turn)) / size
     left, top = w / 2 + x * w, h / 2 + y * w  # `y` counts in widths too, so a turn stays a turn
     return img.transform((w, h), Image.AFFINE, (cos, sin, left - cos * w / 2 - sin * h / 2,
-                                                -sin, cos, top + sin * w / 2 - cos * h / 2), Image.BICUBIC)
+                                                -sin, cos, top + sin * w / 2 - cos * h / 2), how)
+
+
+def _yuv(rgb: np.ndarray) -> tuple:
+    """Colours from 0 to 1 as the three planes of a video."""
+    r, g, b = (rgb[..., i] for i in range(3))
+    luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return 16 + 219 * luma, 128 + 224 * (b - luma) / 1.8556, 128 + 224 * (r - luma) / 1.5748
+
+
+@lru_cache(maxsize=2)
+def _artwork(path: str, changed: int, size: int, w: int, h: int) -> "_Artwork":
+    return _Artwork(path, w, h)
+
+
+class _Artwork:
+    """The artwork as a picture between the clips: whole, with a soft shadow, before a blurred and dark copy of itself. It
+    comes closer, and faster than what is behind it, so it seems to hang in front."""
+
+    SHARE = (.84, .72)             # of the frame, when it begins
+
+    def __init__(self, path: str, w: int, h: int):
+        self.w, self.h = w, h
+        img = textart.open_cover(path, max(w, h), whole=True)
+        back = textart.behind(img, w, h, small=8)
+        self.back = [Image.fromarray(np.rint(p).astype(np.uint8)) for p in _yuv(np.asarray(back, np.float32) / 255)]
+        front = textart.hung(img, w, h, self.SHARE)
+        rgba = np.asarray(front, np.float32) / 255
+        planes = [Image.fromarray(np.rint(p).astype(np.uint8)) for p in _yuv(rgba[..., :3])]
+        self.front = [planes[0], *(p.reduce(2) for p in planes[1:])]
+        cover = front.getchannel("A")
+        self.cover = [cover, cover.reduce(2), cover.reduce(2)]
+
+    def __call__(self, n: int) -> np.ndarray:
+        t = max(n, 0) / 30
+        near = min(.05 * (1 - math.exp(-1.2 * t)) + .014 * t, .16)      # never past the edges
+        out = []
+        for back, front, cover in zip(self.back, self.front, self.cover):
+            room = [m * (1 - 1 / (1.04 + near * .4)) / 2 for m in back.size]
+            under = back.resize(front.size, Image.BICUBIC, (*room, back.width - room[0], back.height - room[1]))
+            seen = Image.composite(_moved(front, 1 + near, 0, 0, 0), under, _moved(cover, 1 + near, 0, 0, 0))
+            out.append(np.asarray(seen).reshape(-1))
+        return np.concatenate(out)
 
 
 # ---------------------------------------------------------------- from one picture to the next
 
-# These work on the finished pictures, just under the words and the artwork. `step` counts from the cut frame, which is 0.
+# These work on the pictures before the filter. `step` counts from the cut frame, which is 0.
 
 def _whip(shot: _Shot, old, new, step: int) -> None:
     """The camera is thrown over to the next picture: both fly past side by side, blurred as far as they move in that frame."""
@@ -531,16 +612,16 @@ def _joined(shots: list[_Shot], i: int, j: int, get, w: int, h: int) -> np.ndarr
 class _Footage:
     """Every frame of the video without its words. The first clips are being read from the moment this is made."""
 
-    def __init__(self, shots: list[_Shot], w: int, h: int, grade: str, baked: bool, preview: bool):
-        self.shots, self.w, self.h, self.grade, self.baked, self.preview = shots, w, h, grade, baked, preview
+    def __init__(self, shots: list[_Shot], w: int, h: int, grade: str, baked: bool, film: bool):
+        self.shots, self.w, self.h, self.grade, self.baked, self.film = shots, w, h, grade, baked, film
         self.running: dict[int, _Decoder] = {}
         self._keep_up(0)
 
     def _keep_up(self, i: int) -> None:
-        room = (SPIN_UP_PREVIEW if self.preview else SPIN_UP) - (i - 1 in self.running)
+        room = (SPIN_UP_FILM if self.film else SPIN_UP) - (i - 1 in self.running)
         for k in range(i, min(i + room, len(self.shots))):
             if k not in self.running:
-                self.running[k] = _Decoder(self.shots[k], self.w, self.h, self.grade, self.baked, keep=self.preview)
+                self.running[k] = _Decoder(self.shots[k], self.w, self.h, self.grade, self.baked, keep=self.film)
 
     def __iter__(self):
         for i, shot in enumerate(self.shots):
@@ -558,15 +639,15 @@ class _Footage:
             decoder.stop()
 
 
-def _one(shot: _Shot, j: int, w: int, h: int, grade: str) -> np.ndarray:
+def _one(shot: _Shot, j: int, w: int, h: int, grade: str, keep: bool) -> np.ndarray:
     """Frame j of a shot, without reading the ones before it when that can be helped."""
     later = 0 if shot.still else max(j, -_before(shot))
     decoder = _Decoder(replace(shot, src_start=shot.src_start + later / 30, frames=1, first=shot.first + j, lead=0, tail=0),
-                       w, h, grade, baked=False, alone=True)
+                       w, h, grade, baked=False, keep=keep, alone=True)
     try:
         return decoder.frame()
     except _Ended:  # this clip is too short and goes round: where it is by then only shows when it is read from the start
-        decoder = _Decoder(shot, w, h, grade, baked=False)
+        decoder = _Decoder(shot, w, h, grade, baked=False, keep=keep)
         for _ in range(shot.lead + j):
             decoder.frame()
         return decoder.frame()
@@ -577,9 +658,9 @@ def _one(shot: _Shot, j: int, w: int, h: int, grade: str) -> np.ndarray:
 # ---------------------------------------------------------------- what goes on top
 
 class _Sprite:
-    """A see-through picture, turned into yuv once so laying it over a frame costs a millisecond."""
+    """A see-through picture, turned into yuv once so laying it over a frame costs a millisecond. at: where it goes, even numbers."""
 
-    def __init__(self, img: Image.Image, opacity: float = 1.0):
+    def __init__(self, img: Image.Image, at: tuple = (0, 0), opacity: float = 1.0):
         w, h = img.size
         self.parts = []
         box = img.getchannel("A").getbbox()
@@ -588,10 +669,8 @@ class _Sprite:
         x0, y0, x1, y1 = box[0] // 2 * 2, box[1] // 2 * 2, min(w, (box[2] + 1) // 2 * 2), min(h, (box[3] + 1) // 2 * 2)
         rgba = np.asarray(img.crop((x0, y0, x1, y1)), np.float32)
         alpha = rgba[..., 3] / 255 * opacity
-        r, g, b = (rgba[..., i] / 255 for i in range(3))
-        luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        planes = (16 + 219 * luma, 128 + 224 * (b - luma) / 1.8556, 128 + 224 * (r - luma) / 1.5748)
-        for i, plane in enumerate(planes):
+        x0, y0, x1, y1 = x0 + at[0], y0 + at[1], x1 + at[0], y1 + at[1]
+        for i, plane in enumerate(_yuv(rgba[..., :3] / 255)):
             a, ink, step = alpha, plane * alpha, 1
             if i:  # colour is stored at half size
                 a, ink = (x.reshape(x.shape[0] // 2, 2, -1, 2).mean((1, 3)) for x in (a, ink))
@@ -606,87 +685,92 @@ class _Sprite:
             under[...] = (under * keep + add) >> 8
 
 
-def _resized(img: Image.Image, scale: float) -> Image.Image:
-    """The same picture, grown or shrunk around the middle of what is on it."""
-    box = img.getchannel("A").getbbox()
-    if scale == 1 or not box:
-        return img
-    piece = img.crop(box)
-    piece = piece.resize((round(piece.width * scale), round(piece.height * scale)), Image.BICUBIC)
-    out = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    out.paste(piece, (round((box[0] + box[2] - piece.width) / 2), round((box[1] + box[3] - piece.height) / 2)))
-    return out
+@dataclass
+class _Thing:
+    """A text or the artwork, and from which frame to which it is there."""
+    kind: str
+    about: dict
+    first: int
+    last: int                      # the frame after it
+    enters: tuple = ()             # size and opacity in its first frames
+    box: tuple | None = None       # the room that 1.1 had for the words
 
 
-@lru_cache(maxsize=8)
-def _words(text: str, style: str, pos: str, w: int, h: int, box: tuple | None = None) -> Image.Image:
-    return textart.hook_png({"text": text, "style": style, "pos": pos}, w, h, box)
-
-
-@lru_cache(maxsize=4)
-def _known_cover(stamp: tuple, layout: str, w: int, h: int) -> Image.Image | None:
-    return textart.cover_png(stamp[0], layout, w, h)
-
-
-def _cover(path, layout: str, w: int, h: int) -> Image.Image | None:
-    """The artwork takes a third of a second to draw and hardly ever changes."""
-    known = path and layout in textart.CARDS and os.path.isfile(path)
-    return _known_cover(_stamp(path), layout, w, h) if known else textart.cover_png(path, layout, w, h)
+POP = ((0.80, 0.35), (0.93, 0.80), (1.02, 1.0), (1.045, 1.0), (1.03, 1.0), (1.012, 1.0))   # the artwork: a quick pop
+APPEAR = ((1.0, 0.35), (1.0, 0.7))                                                        # a text: only not all at once
+PULSE = (1.035, 1.026, 1.018, 1.011, 1.005)                                               # big artwork, every second beat
 
 
 def _cover_from(plan: dict) -> int:
     return max(0, int((plan.get("cover") or {}).get("from_frame") or 0))
 
 
-def _soft_from(plan: dict) -> int | None:
-    """From which frame the footage is only a background for the cover art."""
-    layout = (plan.get("cover") or {}).get("layout")
-    return _cover_from(plan) if plan.get("cover_path") and layout in ("center", "endcard") else None
+def _on_top(plan: dict) -> list[_Thing]:
+    """Everything that lies over the pictures, what is in front last."""
+    if _as_before(plan):
+        return _on_top_before(plan)
+    total, drop, cover, out = int(plan["frames"]), plan.get("drop_frame"), plan.get("cover") or {}, []
+    if plan.get("cover_path") and cover.get("layout") in textart.CARDS:
+        first, last = layers.span({"from": _cover_from(plan), **cover}, total, drop)
+        out.append(_Thing("art", cover, first, last, POP if first else ()))
+    for text in layers.texts(plan):
+        if text.get("until") == "drop" and "to" not in (plan.get("hook") or {}):  # how 1.1 said it
+            text["to"] = "drop"
+        first, last = layers.span(text, total, drop)
+        out.append(_Thing("text", text, first, last, APPEAR if first else ()))
+    return out
+
+
+def _on_top_before(plan: dict) -> list[_Thing]:
+    """The same for a video of 1.0 or 1.1. Big artwork owned the middle there, so the words sat above it. Those that were at the
+    top anyway kept the same shape from the first frame, so that they never jumped to other lines when the artwork came."""
+    total, cover, hook = int(plan["frames"]), plan.get("cover") or {}, {**layers.TEXT, "text": "", **(plan.get("hook") or {})}
+    # Words that go at the drop. When the drop is the first frame they would never be there at all, so then they stay.
+    last = plan.get("drop_frame") if hook.get("until") == "drop" and plan.get("drop_frame") else total
+    layout = cover.get("layout") if plan.get("cover_path") else None
+    if layout not in textart.CARDS:
+        return [_Thing("text", hook, 0, last, box=textart.SAFE)]
+    start, box = _cover_from(plan), textart.CARDS[layout].hook_box
+    art = _Thing("art", {**layers.ART, "layout": layout}, start, total, POP if start else ())
+    if layout == "corner":
+        return [art, _Thing("text", hook, 0, last, box=box)]
+    above = {**hook, "pos": "top"}
+    if start and (hook["pos"] != "top" or hook["style"] == "big_center"):
+        return [art, _Thing("text", hook, 0, min(start, last), box=textart.SAFE), _Thing("text", above, start, last, box=box)]
+    return [art, _Thing("text", above, 0, last, box=box)]
+
+
+def softens(layout) -> bool:
+    """Is the picture behind the artwork soft and dark in this layout?"""
+    return layout in ("center", "endcard")
 
 
 class _Overlay:
-    ENTER = ((0.80, 0.35), (0.93, 0.80), (1.02, 1.0), (1.045, 1.0), (1.03, 1.0), (1.012, 1.0))  # size, opacity: a quick pop
-    PULSE = (1.035, 1.026, 1.018, 1.011, 1.005)                                               # every second beat
-
     def __init__(self, plan: dict, w: int, h: int):
-        cover, hook = plan.get("cover") or {}, plan.get("hook") or {}
-        layout = cover.get("layout", "none")
-        self.cover = _cover(plan.get("cover_path"), layout, w, h)
-        self.card = textart.CARDS[layout] if self.cover else None
-        self.start = _cover_from(plan) if self.cover else None
-        # Words that go at the drop. When the drop is the first frame they would never be there at all, so then they stay.
-        self.gone = plan.get("drop_frame") if hook.get("until") == "drop" else None
-        self.big = self.card is not None and layout != "corner"
+        self.w, self.h, self.cover, self.things = w, h, plan.get("cover_path"), _on_top(plan)
         self.sprites = {}
         beat = 60 / float(plan["bpm"]) * 30
-        self.beats = {round(i * 2 * beat) for i in range(int(plan["frames"] / beat / 2) + 1)} if self.big else set()
+        self.beats = {round(i * 2 * beat) for i in range(int(plan["frames"] / beat / 2) + 1)}
 
-        # A big cover owns the middle, so the hook sits above it. One that is at the top anyway keeps the same
-        # shape from the first frame, so its words never jump to other lines when the cover arrives.
-        box = self.card.hook_box if self.card else None
-        look = hook.get("text") or "", hook.get("style"), hook.get("pos") or "top"
-        self.hook = self.hook_with_cover = _Sprite(_words(look[0], look[1], "top" if self.big else look[2], w, h, box))
-        if self.big and self.start and (hook.get("pos", "top") != "top" or hook.get("style") == "big_center"):
-            self.hook = _Sprite(_words(*look, w, h))
-
-    def _pose(self, n: int) -> tuple[float, float]:
-        age = n - self.start
-        if self.start and age < len(self.ENTER):  # a cover that is there from frame 0 is simply there
-            return self.ENTER[age]
-        for i, scale in enumerate(self.PULSE):
-            if n - i in self.beats and n - i > 0:
-                return scale, 1.0
+    def _pose(self, thing: _Thing, n: int) -> tuple[float, float]:
+        """How big and how solid it is in this frame."""
+        if n - thing.first < len(thing.enters):  # what is there from frame 0 is simply there
+            return thing.enters[n - thing.first]
+        if thing.kind == "art" and thing.about["layout"] != "corner":
+            for i, size in enumerate(PULSE):
+                if n - i in self.beats and n - i > 0:
+                    return size, 1.0
         return 1.0, 1.0
 
     def draw(self, n: int, planes) -> None:
-        showing = self.cover is not None and n >= self.start
-        if showing:
-            pose = self._pose(n)
-            if pose not in self.sprites:
-                self.sprites[pose] = _Sprite(_resized(self.cover, pose[0]), pose[1])
-            self.sprites[pose].draw(planes)
-        if not self.gone or n < self.gone:
-            (self.hook_with_cover if showing else self.hook).draw(planes)
+        for i, thing in enumerate(self.things):
+            if thing.first <= n < thing.last:
+                size, opacity = pose = self._pose(thing, n)
+                if (i, pose) not in self.sprites:
+                    drawn = textart.on_frame(thing.about, thing.kind, self.w, self.h, self.cover, thing.box, size)
+                    self.sprites[i, pose] = _Sprite(*drawn, opacity) if drawn else None
+                if self.sprites[i, pose]:
+                    self.sprites[i, pose].draw(planes)
 
 
 def _planes(frame: np.ndarray, w: int, h: int):
@@ -709,15 +793,16 @@ def _as_image(frame: np.ndarray, w: int, h: int, size: tuple[int, int]) -> Image
 
 # ---------------------------------------------------------------- putting it together
 
-def _encoder(audio: Path, out: Path, w: int, h: int, preview: bool, log) -> subprocess.Popen:
+def _encoder(audio: Path, out: Path, w: int, h: int, film: bool, log) -> subprocess.Popen:
     tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
     return subprocess.Popen([
         ff.exe(), "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", "30", *tags, "-i", "pipe:0", "-i", str(audio),
         "-map", "0:v", "-map", "1:a", "-vf", "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
-        "-c:v", "libx264", "-preset", "ultrafast" if preview else "veryfast", "-crf", "24" if preview else "17", "-profile:v", "high",
+        "-c:v", "libx264", "-preset", "ultrafast" if film else "veryfast", "-crf", "23" if film else "17", "-profile:v", "high",
+        # A film gets a key frame every 12, so that it follows a finger on the timeline at once.
         # 12 Mbit/s keeps the longest allowed video (58 s) under 100 MB. No B-frames: they need an edit list too.
-        "-maxrate", "12M", "-bufsize", "24M", "-bf", "0", "-g", "60", "-pix_fmt", "yuv420p", *tags,
+        "-maxrate", "12M", "-bufsize", "24M", "-bf", "0", "-g", "12" if film else "60", "-pix_fmt", "yuv420p", *tags,
         "-c:a", "copy", "-map_metadata", "-1", "-use_editlist", "0", "-movflags", "+faststart", "-f", "mp4", str(out),
     ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
 
@@ -732,32 +817,80 @@ def _part(out: Path) -> Path:
     return out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part.mp4")
 
 
-def picture(plan: dict, frame: int, out_jpg, w: int = 1080, h: int = 1920) -> str:
-    """One finished frame of the video as a jpg, words and artwork and all, without making the video."""
+class _Finish:
+    """The last step for the pictures, before the words go on: the filter, and the softness behind big artwork."""
+
+    def __init__(self, plan: dict, w: int, h: int, top: bool, grade: tuple | None = None):
+        self.w, self.h, self.flash = w, h, _old_flash(plan)
+        self.name, self.amount, old = grade or _grade(plan)
+        if old:                    # _Look has done it already
+            self.name = "none"
+        things = [] if not top or _as_before(plan) else _on_top(plan)
+        self.soft = next((range(t.first, t.last) for t in things if t.kind == "art" and softens(t.about["layout"])), ())
+
+    def __call__(self, frame: np.ndarray, n: int) -> np.ndarray:
+        planes = _planes(frame, self.w, self.h)
+        if n in self.flash:
+            _whiten(planes, self.flash[n])
+        if self.name == "none" and n not in self.soft:
+            return frame
+        if self.name != "none":
+            planes = [np.asarray(p) for p in filters.apply(planes, self.name, self.amount, n)]
+        if n in self.soft:
+            planes = [_softened(p, dark) for p, dark in zip(planes, (16, 128, 128))]
+        return np.concatenate([p.reshape(-1) for p in planes])
+
+
+def _softened(plane: np.ndarray, dark: int) -> np.ndarray:
+    """What `filter: blur() brightness()` does on the page, with the numbers in SOFT."""
+    img = Image.fromarray(plane)
+    small = img.reduce(max(1, round(img.width / 135)))
+    table = [round(dark + (v - dark) * (1 - SOFT["dark"])) for v in range(256)]
+    return np.asarray(small.filter(ImageFilter.GaussianBlur(SOFT["blur"] * small.width)).point(table).resize(img.size, Image.BICUBIC))
+
+
+def _in_order(frames, finish: _Finish, helpers: int):
+    """Finishes a few pictures at the same time and gives them back one after the other."""
+    with ThreadPoolExecutor(helpers) as pool:
+        waiting = deque()
+        for n, frame in enumerate(frames):
+            waiting.append(pool.submit(finish, frame, n))
+            if len(waiting) > helpers:
+                yield waiting.popleft().result()
+        while waiting:
+            yield waiting.popleft().result()
+
+
+def _seen(plan: dict, frame: int, w: int, h: int, top: bool, keep: bool = False, grade: tuple | None = None) -> tuple[int, np.ndarray]:
+    """One frame of the video, without reading the ones before it."""
     n = min(max(int(frame), 0), int(plan["frames"]) - 1)
-    shots, grade = _shots(plan, _soft_from(plan)), plan.get("grade") or "none"
+    name, _, old = grade or _grade(plan)
+    shots = _shots(plan, _soft_before(plan) if top else None)
     i = next(i for i, shot in enumerate(shots) if n < shot.at + shot.frames)
-    seen = _joined(shots, i, n - shots[i].at, lambda k, j: _one(shots[k], j, w, h, grade), w, h)
-    planes = _planes(seen, w, h)
-    if n in (flash := _old_flash(plan)):
-        _whiten(planes, flash[n])
-    _Overlay(plan, w, h).draw(n, planes)
+    seen = _joined(shots, i, n - shots[i].at, lambda k, j: _one(shots[k], j, w, h, name if old else "none", keep), w, h)
+    return n, _Finish(plan, w, h, top, grade)(seen, n)
+
+
+def picture(plan: dict, frame: int, out_jpg, w: int = 1080, h: int = 1920, top: bool = True) -> str:
+    """One finished frame of the video as a jpg, without making the video. top: with the words and the artwork over it."""
+    n, seen = _seen(plan, frame, w, h, top)
+    if top:
+        _Overlay(plan, w, h).draw(n, _planes(seen, w, h))
     return textart.save_jpg(_as_image(seen, w, h, (w, h)), out_jpg)
 
 
-def warm(plan: dict, on_progress=None) -> None:
-    """Reads the clips and the sound of this plan for its previews, so that the first change in the editor is quick too.
-    Nothing is made. Stops when `on_progress` raises, like render()."""
-    with tempfile.TemporaryDirectory(prefix="mrpostman-") as tmp, ThreadPoolExecutor(1) as helper:
-        sound = helper.submit(_audio, plan, int(plan["frames"]) / 30, Path(tmp))
-        frames = _Footage(_shots(plan, _soft_from(plan)), 540, 960, plan.get("grade") or "none", False, True)
-        try:
-            for n, _ in enumerate(frames):
-                if on_progress and n % 10 == 0:
-                    on_progress(n / plan["frames"])
-        finally:
-            frames.close()
-        sound.result()
+def look(plan: dict, frame: int, grade: str, out_jpg, w: int = 180, h: int = 320) -> str:
+    """That moment with that filter at its full strength, and nothing on top. It comes out of what the film has read, so ten
+    of them are there at once."""
+    _, seen = _seen(plan, frame, *FILM, False, True, (grade if grade in GRADES else "none", 1.0, False))
+    return textart.save_jpg(_as_image(seen, *FILM, (w, h)), out_jpg)
+
+
+def _soft_before(plan: dict) -> int | None:
+    """In videos of 1.0 and 1.1: from which frame the clips are only a background for the artwork. That was done to each
+    clip by itself, before the changes between them."""
+    layout = (plan.get("cover") or {}).get("layout")
+    return _cover_from(plan) if _as_before(plan) and plan.get("cover_path") and softens(layout) else None
 
 
 def _old_flash(plan: dict) -> dict:
@@ -766,42 +899,63 @@ def _old_flash(plan: dict) -> dict:
     return {drop + i: a for i, a in enumerate(FLASH)} if plan.get("flash") and drop else {}
 
 
-def render(plan: dict, out_path, on_progress=None, preview: bool = False) -> dict:
+def film_key(plan: dict) -> str:
+    """The same for two plans with the same film. The texts and the artwork on top are not in it."""
+    shots = [astuple(shot) for shot in _shots(plan, None)]
+    pictures = [(seg.get("clip_id"), _changed(seg["path"]) if seg.get("clip_id") == ARTWORK else 0) for seg in plan["segments"]]
+    about = VERSION, str(plan["song_path"]), float(plan["start"]), int(plan["frames"]), _grade(plan), sorted(_old_flash(plan).items()), pictures, shots
+    return hashlib.sha1(json.dumps(about).encode()).hexdigest()[:16]
+
+
+def _changed(path) -> int:
+    """The id of a clip changes when its file does. The artwork has no such id."""
+    return os.stat(path).st_mtime_ns if os.path.isfile(path) else 0
+
+
+def film(plan: dict, out_path, on_progress=None) -> dict:
+    """The video without its texts and artwork, small and as quick as possible: somebody is waiting for it."""
+    return _make(plan, out_path, on_progress, True)
+
+
+def render(plan: dict, out_path, on_progress=None) -> dict:
     """Makes the video. `on_progress` gets a number from 0 to 1. If it raises, the render stops and cleans up."""
-    w, h = (540, 960) if preview else (int(plan.get("width") or 1080), int(plan.get("height") or 1920))
+    out = Path(out_path).absolute()
+    drop, total = plan.get("drop_frame"), int(plan["frames"])
+    thumb = paths.thumbs_dir() / f"{out.stem}.jpg", min(total - 1, drop + 12 if drop is not None else total // 3)
+    return {**_make(plan, out, on_progress, False, thumb), "thumb": str(thumb[0])}
+
+
+def _make(plan: dict, out_path, on_progress, film: bool, thumb: tuple | None = None) -> dict:
+    w, h = FILM if film else (int(plan.get("width") or 1080), int(plan.get("height") or 1920))
     total = int(plan["frames"])
     seconds = total / 30
     out = Path(out_path).absolute()
     out.parent.mkdir(parents=True, exist_ok=True)
     part = _part(out)  # the real name only ever holds a finished video
-    thumb = paths.thumbs_dir() / f"{out.stem}.jpg"
-    drop = plan.get("drop_frame")
-    flash, grade = _old_flash(plan), plan.get("grade") or "none"
-    thumb_at = min(total - 1, drop + 12 if drop is not None else total // 3)
+    name, _, old = _grade(plan)
 
     def tell(done: float) -> None:
         if on_progress:
             on_progress(min(1.0, done))
 
-    encoder = frames = None
+    encoder = frames = done = None
     with tempfile.TemporaryDirectory(prefix="mrpostman-") as tmp, tempfile.TemporaryFile() as log, ThreadPoolExecutor(1) as helper:
         try:
             tell(0.0)
-            shots = _shots(plan, _soft_from(plan))
+            shots = _shots(plan, None if film else _soft_before(plan))
             sound = helper.submit(_audio, plan, seconds, Path(tmp))
-            frames = _Footage(shots, w, h, grade, _is_old(plan) and not preview, preview)
-            overlay = _Overlay(plan, w, h)
+            frames = _Footage(shots, w, h, name if old else "none", _is_old(plan) and _as_before(plan) and not film, film)
+            overlay = None if film else _Overlay(plan, w, h)
             audio = sound.result()
             tell(0.05)
-            encoder = _encoder(audio, part, w, h, preview, log)
+            encoder = _encoder(audio, part, w, h, film, log)
+            done = _in_order(frames, _Finish(plan, w, h, not film), 3)
             try:
-                for n, frame in enumerate(frames):
-                    planes = _planes(frame, w, h)
-                    if n in flash:
-                        _whiten(planes, flash[n])  # under the text, so the hook never blinks away
-                    overlay.draw(n, planes)
-                    if n == thumb_at:
-                        _as_image(frame, w, h, (360, 640)).save(thumb, quality=86)
+                for n, frame in enumerate(done):
+                    if overlay:
+                        overlay.draw(n, _planes(frame, w, h))
+                    if thumb and n == thumb[1]:
+                        _as_image(frame, w, h, (360, 640)).save(thumb[0], quality=86)
                     encoder.stdin.write(frame.data)
                     if n % 10 == 0:
                         tell(0.05 + 0.92 * n / total)
@@ -820,9 +974,11 @@ def render(plan: dict, out_path, on_progress=None, preview: bool = False) -> dic
         finally:
             if frames:
                 frames.close()
+            if done:
+                done.close()
             if encoder and encoder.poll() is None:
                 encoder.kill()
                 encoder.wait()
             part.unlink(missing_ok=True)
     tell(1.0)
-    return {"path": str(out), "duration": seconds, "size": out.stat().st_size, "thumb": str(thumb)}
+    return {"path": str(out), "duration": seconds, "size": out.stat().st_size}

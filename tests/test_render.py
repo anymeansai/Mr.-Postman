@@ -1,5 +1,7 @@
 """Real renders with tiny clips: every frame, the sound position and the file format are checked in the output."""
 
+import json
+import os
 import re
 import subprocess
 import time
@@ -7,9 +9,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
-from postman import ff, paths, render, textart
+from postman import ff, layers, paths, planner, render, textart
 from postman.ff import FFError
 
 RED, GREEN, BLUE, YELLOW = (220, 30, 30), (30, 200, 40), (30, 40, 220), (220, 210, 30)
@@ -78,6 +80,11 @@ def make_plan(media, names, song="song.wav", start=1.0, **more):
             "cover": {"layout": "none", "from_frame": 0}, "grade": "none", "flash": False, **more}
 
 
+def small(plan):
+    """The same video a quarter of the size: everything is on it, and it is made in a moment."""
+    return {**plan, "width": 540, "height": 960}
+
+
 def frames_of(path, w=54, h=96):
     """Every frame, shrunk, in RGB. Done here and not by ffmpeg, whose shrinking on a Mac now and then gets a frame's colours wrong."""
     p = ff.probe(path)
@@ -106,7 +113,7 @@ def sync_error_ms(video, song, start):
 def test_every_frame_is_from_the_right_clip(media, tmp_path):
     names = [("red", 11, 0.1), ("green", 10, 0.3), ("blue", 21, 0.0), ("red", 1, 0.9), ("short", 20, 0.1), ("green", 7, 0.0)]
     seen = []
-    result = render.render(make_plan(media, names), tmp_path / "out.mp4", seen.append, preview=True)
+    result = render.render(small(make_plan(media, names)), tmp_path / "out.mp4", seen.append)
     colours = {"red": RED, "green": GREEN, "blue": BLUE, "short": YELLOW}  # `short` is 6 frames long, so it loops
     want = np.array([colours[n] for n, count, _ in names for _ in range(count)])
     got = frames_of(result["path"]).mean((1, 2))
@@ -146,7 +153,7 @@ def test_file_is_what_the_platforms_ask_for(media, tmp_path):
 def test_drop_flash_cover_and_hook(media, tmp_path):
     plan = make_plan(media, [("blue", 10, 0), ("blue", 20, 0)], drop_frame=10, flash=True, cover_path=str(media["cover"]),
                      cover={"layout": "endcard", "from_frame": 18}, hook={"text": "drop", "style": "black_box", "pos": "center"})
-    f = frames_of(render.render(plan, tmp_path / "drop.mp4", preview=True)["path"])
+    f = frames_of(render.render(small(plan), tmp_path / "drop.mp4")["path"])
     corner = f[:, 2:8, 2:8].mean((1, 2, 3))
     assert corner[9] < 110 and corner[10] > 225 and corner[10] > corner[11] > corner[12] > corner[14] + 10
     assert abs(corner[14] - corner[9]) < 6
@@ -158,7 +165,7 @@ def test_drop_flash_cover_and_hook(media, tmp_path):
 
 def test_a_video_that_starts_on_the_drop_does_not_open_white(media, tmp_path):
     plan = make_plan(media, [("blue", 10, 0)], drop_frame=0, flash=True)  # plans saved by older versions say so
-    f = frames_of(render.render(plan, tmp_path / "open.mp4", preview=True)["path"])
+    f = frames_of(render.render(small(plan), tmp_path / "open.mp4")["path"])
     assert np.abs(f[:4].mean((1, 2)) - BLUE).max() < 14
 
 
@@ -207,7 +214,7 @@ def test_zoom_starts_at_rest_and_punches_on_the_drop(media):
 
 
 def test_phone_clips_stay_upright_and_hdr_looks_normal(media, tmp_path):
-    f = frames_of(render.render(make_plan(media, [("phone", 6, 0), ("hlg", 6, 0)]), tmp_path / "p.mp4", preview=True)["path"])
+    f = frames_of(render.film(make_plan(media, [("phone", 6, 0), ("hlg", 6, 0)]), tmp_path / "p.mp4")["path"])
     flat = Image.fromarray(np.zeros((180, 320), np.uint8))
     ImageDraw.Draw(flat).rectangle((0, 0, 79, 179), fill=255)
     turned = np.asarray(flat.rotate(90, expand=True).resize((54, 96))).astype(int)  # what the phone's own player shows
@@ -219,12 +226,12 @@ def test_phone_clips_stay_upright_and_hdr_looks_normal(media, tmp_path):
 def test_broken_clip_is_named_and_nothing_is_left_behind(media, tmp_path):
     out = tmp_path / "v" / "bad.mp4"
     with pytest.raises(FFError, match="broken.mp4") as e:
-        render.render(make_plan(media, [("red", 5, 0), ("broken", 5, 0)]), out, preview=True)
+        render.render(small(make_plan(media, [("red", 5, 0), ("broken", 5, 0)])), out)
     assert e.value.detail
     with pytest.raises(FFError, match="gone.mp4"):
-        render.render(make_plan({**media, "gone": tmp_path / "gone.mp4"}, [("gone", 5, 0)]), out, preview=True)
+        render.film(make_plan({**media, "gone": tmp_path / "gone.mp4"}, [("gone", 5, 0)]), out)
     with pytest.raises(FFError, match="after the end of “song.wav”"):
-        render.render(make_plan(media, [("red", 5, 0)], start=99), out, preview=True)
+        render.film(make_plan(media, [("red", 5, 0)], start=99), out)
     assert list(out.parent.iterdir()) == []
 
 
@@ -243,7 +250,7 @@ def test_the_encoder_of_a_killed_program_cannot_spoil_the_next_try(media, tmp_pa
         names.update(file.name for file in tmp_path.glob(".one.*part.mp4"))
 
     for _ in range(2):
-        result = render.render(make_plan(media, [("red", 20, 0)]), tmp_path / "one.mp4", still_writing, preview=True)
+        result = render.film(make_plan(media, [("red", 20, 0)]), tmp_path / "one.mp4", still_writing)
         assert np.abs(frames_of(result["path"]).mean((1, 2)) - RED).max() < 14
     assert len(names) == 2 and all(re.fullmatch(r"\.one\.[0-9a-f]{8}\.part\.mp4", name) for name in names)
     assert {*tmp_path.glob(".*")} == {*keep}
@@ -251,7 +258,8 @@ def test_the_encoder_of_a_killed_program_cannot_spoil_the_next_try(media, tmp_pa
         ghost.close()
 
 
-def test_render_can_be_stopped(media, tmp_path):
+@pytest.mark.parametrize("make", [render.render, render.film])
+def test_render_can_be_stopped(media, tmp_path, make):
     class Stop(Exception):
         pass
 
@@ -261,7 +269,7 @@ def test_render_can_be_stopped(media, tmp_path):
 
     began = time.time()
     with pytest.raises(Stop):
-        render.render(make_plan(media, [("red", 30, 0)] * 6), tmp_path / "s" / "stop.mp4", stop, preview=True)
+        make(small(make_plan(media, [("red", 30, 0)] * 6)), tmp_path / "s" / "stop.mp4", stop)
     assert time.time() - began < 15 and list((tmp_path / "s").iterdir()) == []
 
 
@@ -294,9 +302,9 @@ def new_plan(clips, cuts, **more):
     return {**make_plan({"song.wav": "none"}, []), "segments": segments, "frames": sum(c[0] for c in cuts), **more}
 
 
-def shown(plan, w=W, h=H, preview=False, grade="none", baked=False):
-    """Every frame before the words go on, not squeezed by an encoder."""
-    footage = render._Footage(render._shots(plan, render._soft_from(plan)), w, h, grade, baked, preview)
+def shown(plan, w=W, h=H, film=False, grade="none", baked=False):
+    """Every frame before the filter and the words, not squeezed by an encoder."""
+    footage = render._Footage(render._shots(plan, render._soft_before(plan)), w, h, grade, baked, film)
     try:
         return np.array(list(footage))
     finally:
@@ -401,13 +409,13 @@ def test_only_a_few_clips_are_read_at_once(ramp, monkeypatch):
             stop(self)
     monkeypatch.setattr(render, "_Decoder", Counted)
     plan = new_plan([(ramp, 0.1 * i) for i in range(9)], [(8, "fade", 8)] * 9)
-    for preview, limit in ((False, 3), (True, 6)):
+    for film, limit in ((False, 3), (True, 6)):
         most.clear()
-        assert len(shown(plan, preview=preview)) == 72
+        assert len(shown(plan, film=film)) == 72
         assert max(most) == limit and not alive
 
 
-# ---------------------------------------------------------------- old videos, previews and single pictures
+# ---------------------------------------------------------------- old videos, films and single pictures
 
 def test_old_plans_are_made_the_old_way(media, busy, tmp_path, monkeypatch):
     made, command = [], render._Decoder._command
@@ -421,7 +429,7 @@ def test_old_plans_are_made_the_old_way(media, busy, tmp_path, monkeypatch):
     render.render(plan, tmp_path / "old.mp4")
     made.sort()                                                                # two are read at once, in either order
     made = [m[1:] for m in made]
-    assert [m[:2] for m in made] == [(0, 0)] * 2 and all(render.GRADES["punch"] in m[2] for m in made)
+    assert [m[:2] for m in made] == [(0, 0)] * 2 and all(render.OLD_GRADES["punch"] in m[2] for m in made)
     assert "perspective" not in made[0][2] and f"gte((on-1+0),0)*{render.PUNCH}" in made[1][2]
 
 
@@ -434,7 +442,7 @@ def test_a_clip_starts_on_the_frame_the_plan_means(media, ramp):
         assert level(shown(old, baked=baked)).round().tolist() == [12, 13, 14, 15, 16]
 
 
-@pytest.mark.parametrize("grade", render.GRADES)
+@pytest.mark.parametrize("grade", render.OLD_GRADES)
 def test_the_quick_way_looks_like_the_real_thing(media, busy, grade):
     plan = make_plan({**media, "busy": busy}, [("busy", 4, 0), ("busy", 6, 1)], drop_frame=4, cover_path=str(media["cover"]),
                      cover={"layout": "endcard", "from_frame": 8})
@@ -445,10 +453,10 @@ def test_the_quick_way_looks_like_the_real_thing(media, busy, grade):
     assert apart[:8].max() < 2.5 and apart[8:].max() < 4                       # of 255. From frame 8 on it is blurred
 
 
-def test_a_preview_shows_what_the_video_will_be(busy):
+def test_a_film_shows_what_the_video_will_be(busy):
     kinds = [("cut", 0), ("whip", 6), ("glitch", 4), ("shake", 5), ("fade", 10), ("flash", 3)]
     plan = new_plan([(busy, 0.4 * i) for i in range(6)], [(12, *k) for k in kinds])
-    big, small = shown(plan, 360, 640), shown(plan, 180, 320, preview=True)
+    big, small = shown(plan, 360, 640), shown(plan, 180, 320, film=True)
     half = big[:, :360 * 640].reshape(-1, 320, 2, 180, 2).mean((2, 4)).reshape(len(big), -1)
     apart = np.abs(half - small[:, :180 * 320]).mean(1)
     assert len(big) == len(small) == 72 and apart.max() < 6
@@ -470,16 +478,14 @@ def test_a_change_only_reads_what_is_new(media, busy, tmp_path, monkeypatch):
 
     def again():
         read.clear()
-        path = render.render(plan, tmp_path / "x.mp4", preview=True)["path"]
+        path = render.film(plan, tmp_path / "x.mp4")["path"]
         reads = read.count("clip"), read.count("song")
         return *reads, frames_of(path)
 
     monkeypatch.setattr(render, "_probe", lambda *a: ff.Probe(3, 360, 640, 30, True, False, False))
-    render.warm(plan)
-    assert read.count("clip") == 5 and read.count("song") == 1
     clips, songs, first = again()
-    assert (clips, songs) == (0, 0)                                            # so the first change is as quick as the next
-    plan["hook"] = {"text": "Nova", "style": "white_box", "pos": "bottom"}
+    assert (clips, songs) == (5, 1)
+    assert again()[:2] == (0, 0)
     plan["grade"], plan["segments"][2]["zoom"] = "warm", 1.1
     plan["segments"][1]["into"] = {"type": "glitch", "frames": 4}
     clips, songs, second = again()
@@ -505,7 +511,7 @@ def test_one_picture_is_the_one_in_the_video(media, busy, tmp_path):
     plan = new_plan([(busy, 0.2), (busy, 1.5), (media["short"], 0.1), (busy, 0.0)], [(12, "cut", 0), (12, "whip", 6), (20, "fade", 8), (12, "flash", 3)],
                     song_path=str(media["song.wav"]), cover_path=str(media["cover"]), cover={"layout": "corner", "from_frame": 0},
                     hook={"text": "night bus", "style": "outline", "pos": "bottom"}, grade="cold")
-    video = frames_of(render.render(plan, tmp_path / "v.mp4", preview=True)["path"])
+    video = frames_of(render.render(small(plan), tmp_path / "v.mp4")["path"])
     for n in (0, 5, 11, 12, 14, 20, 24, 30, 43, 44, 50, 99):                   # 30: long after the short clip went round
         out = render.picture(plan, n, tmp_path / "p" / "one.jpg", 540, 960)
         got = np.asarray(Image.open(out).resize((54, 96), Image.BOX)).astype(int)
@@ -522,7 +528,7 @@ def test_words_that_go_at_the_drop(media, busy, tmp_path):
     def words(until, drop, **more):
         plan = new_plan([(media["blue"], 0), (media["blue"], 0)], [(10, "cut", 0), (12, "cut", 0)], drop_frame=drop,
                         song_path=str(media["song.wav"]), hook={"text": "night bus", "style": "white_box", "pos": "top", **until}, **more)
-        out = render.render(plan, tmp_path / "w.mp4", preview=True)["path"]
+        out = render.render(small(plan), tmp_path / "w.mp4")["path"]
         there = [int(f[12:40].min(axis=2).max()) > 150 for f in frames_of(out)]           # white in a blue picture
         for n in (9, 10, 21):                                                             # the cover picture is the same
             one = np.asarray(Image.open(render.picture(plan, n, tmp_path / "w.jpg", 540, 960)).resize((54, 96), Image.BOX))
@@ -533,6 +539,339 @@ def test_words_that_go_at_the_drop(media, busy, tmp_path):
     assert words({"until": "drop"}, 10, cover_path=str(media["cover"]), cover={"layout": "corner", "from_frame": 0}) == go
     assert words({"until": "end"}, 10) == words({}, 10) == stay                           # {}: a plan from before 1.1
     assert words({"until": "drop"}, None) == words({"until": "drop"}, 0) == stay
+
+
+# ---------------------------------------------------------------- what is new in 1.2: the film, the filters, things on top
+
+@pytest.fixture(scope="session")
+def club(tmp_path_factory):
+    """Dark, with coloured lights and something pale in the middle, and it moves."""
+    out = tmp_path_factory.mktemp("club") / "club.mp4"
+    ff.run([*QUIET, "-f", "lavfi", "-i", "color=0x120c20:s=540x960:r=30:d=3", "-vf",
+            "drawbox=x=40:y=60:w=90:h=500:c=0x20d0c0:t=fill,drawbox=x=400:y=100:w=70:h=520:c=0xd030c0:t=fill,"
+            "drawbox=x=190:y=300:w=160:h=200:c=0xe0b090:t=fill,drawbox=x=0:y=700:w=540:h=260:c=0x302018:t=fill,scroll=h=0.004",
+            "-c:v", "libx264", "-qp", "8", "-pix_fmt", "yuv420p", out])
+    return out
+
+
+def plan_12(clip, art=None, cuts=((20, "cut", 0), (20, "fade", 8), (20, "cut", 0)), **more):
+    """A plan of 1.2: it has seconds."""
+    plan = new_plan([(clip, .3 * i) for i in range(len(cuts))], cuts, cover_path=art and str(art))
+    return {**plan, "seconds": plan["frames"] / 30, "amount": 1.0, "hook": {**layers.TEXT, "text": ""}, "cover": {**layers.ART}, **more}
+
+
+def seen(plan, n, folder, w=540, h=960, **how):
+    return np.asarray(Image.open(render.picture(plan, n, folder / "seen.jpg", w, h, **how)).convert("RGB")).astype(int)
+
+
+STOOD = {   # where 1.1 had "night bus, out now" and its artwork, in a full frame
+    ("outline", "top"): (247, 251, 833, 467), ("outline", "center"): (247, 696, 833, 912), ("outline", "bottom"): (247, 1140, 833, 1356),
+    ("white_box", "top"): (308, 232, 772, 446), ("white_box", "center"): (308, 698, 772, 912), ("white_box", "bottom"): (308, 1164, 772, 1379),
+    ("black_box", "top"): (295, 232, 785, 456), ("black_box", "center"): (295, 693, 785, 917), ("black_box", "bottom"): (295, 1154, 785, 1378),
+    ("big_center", "top"): (106, 260, 877, 651), ("big_center", "center"): (277, 269, 810, 1342), ("big_center", "bottom"): (106, 959, 877, 1351),
+    "corner": (415, 1110, 665, 1360), "center": (190, 630, 890, 1330), "endcard": (150, 590, 930, 1370), "poster": (218, 688, 862, 1332)}
+
+
+@pytest.mark.parametrize("what", STOOD)
+def test_things_nobody_moved_stand_where_1_1_had_them(media, what):
+    art = isinstance(what, str)
+    thing = {**layers.ART, "layout": what} if art else {**layers.TEXT, "text": "night bus, out now", "style": what[0], "pos": what[1]}
+    kind, cover = ("art", str(media["cover"])) if art else ("text", None)
+    assert np.abs(np.subtract(solid(drawn(thing, kind, cover=cover)), STOOD[what])).max() <= 1
+    if not art:
+        assert np.abs(np.subtract(solid(textart.hook_png(thing)), STOOD[what])).max() <= 1
+    # And by itself it is the same picture, with its middle where `placed` says.
+    alone = textart.art_png(cover, thing) if art else textart.text_png(thing)
+    at = textart.placed(thing, {"cover_path": cover}, kind)
+    assert np.abs(np.subtract(alone.size, (at["w"] * 1080, at["h"] * 1920))).max() <= .5
+    left, top = at["x"] * 1080 - alone.width / 2, at["y"] * 1920 - alone.height / 2
+    box = solid(alone)
+    assert np.abs(np.add(box, (left, top, left, top)) - STOOD[what]).max() <= 1.6
+
+
+@pytest.mark.parametrize("layout, pos", [("corner", "top"), ("corner", "center"), ("corner", "bottom"), ("center", "top"),
+                                         ("endcard", "top"), ("poster", "top")])
+def test_words_of_1_1_stay_beside_the_artwork(layout, pos):
+    """Any change turns its plan into one of today, and the editor shows that one from the start."""
+    analysis = {"bpm": 174.0, "beat": 60 / 174, "first_downbeat": 0.0, "duration": 60.0, "bars": 43, "drops": [], "energy": [1.0] * 43}
+    for style in ("outline", "white_box", "black_box"):
+        for text in ("wait for it", "this one is for everybody on the night bus home"):
+            old = make_plan({"c": "/c.mp4", "song.wav": "/s.wav"}, [("c", 331, 0)], start=0.0, bars=8, cover_path="/a.jpg",
+                            cover={"layout": layout, "from_frame": 0 if layout == "corner" else 250},
+                            hook={"text": text, "style": style, "pos": pos, "until": "end"})
+            words = next(thing for thing in render._on_top(old) if thing.kind == "text")
+            was = solid(drawn(words.about, box=words.box))
+            now = solid(drawn(planner.replan(old, {}, analysis, [], {"grade": "warm"}, 1)["hook"]))
+            assert now[3] <= textart.CARDS[layout].hook_box[3] and abs(sum(now[::2]) - 1080) <= 12        # clear of it, in the middle
+            edge = {"top": now[1] - was[1], "bottom": now[3] - was[3]}.get(pos, (now[1] + now[3] - was[1] - was[3]) / 2)
+            assert abs(edge) <= 4 and .6 < (now[2] - now[0]) / (was[2] - was[0]) < 1.25
+
+
+@pytest.mark.parametrize("style", textart.STYLES)
+def test_a_bigger_text_is_drawn_bigger_and_not_blown_up(style):
+    text = {**layers.TEXT, "text": "this one goes out to everybody on the last bus home", "style": style}
+    one, three = textart.text_png(text), textart.text_png({**text, "size": 3.0})
+    assert np.abs(np.subtract(three.size, np.multiply(one.size, 3))).max() <= 2
+    on = lambda img: np.asarray(Image.alpha_composite(Image.new("RGBA", img.size, (90, 90, 90, 255)), img).convert("L")).astype(int)
+    assert np.abs(on(three.resize(one.size, Image.LANCZOS)) - on(one)).mean() < 5           # the same lines: other breaks give 10 to 70
+    steps = lambda img: np.percentile(np.abs(np.diff(on(img), axis=1)), 99.7)
+    if style != "neon":                                                                      # that one is soft by nature
+        assert steps(three) > 1.7 * steps(one.resize(three.size, Image.BICUBIC))             # with edges of its own
+    half = textart.text_png({**text, "size": 3.0}, .5)
+    assert np.abs(np.subtract(half.size, np.divide(three.size, 2))).max() <= 1
+
+
+def test_line_breaks_stay():
+    lines = lambda text: textart._block(text, "outline", "top", textart.SAFE).lines
+    assert lines("night\nbus") == ("night", "bus") and lines("night bus") == ("night bus",)
+    assert lines("\n night \n\n bus\n") == ("night", "", "bus")                             # a gap that somebody made
+    typed = "this one goes\nout to everybody\non the night bus\ntonight"                      # all of them fit: no other breaks for bigger letters
+    for style in textart.STYLES:
+        for pos in ("top", "center"):
+            assert "\n".join(textart._block(typed, style, pos, textart.SAFE).lines).lower() == typed, (style, pos)
+    tall = lambda text: (lambda box: box[3] - box[1])(solid(drawn({"text": text, "style": "white_box"})))
+    assert tall("night\n\nbus") > 1.4 * tall("night\nbus")
+    gap = drawn({"text": "night\n\nbus", "style": "white_box"}).getchannel("A").crop((540, 0, 541, 1920))
+    assert (np.diff((np.asarray(gap).ravel() > 200).astype(int)) == 1).sum() == 2            # no empty box between the two
+
+
+def test_colours_of_a_text():
+    def colours(**how):
+        img = textart.text_png({"text": "HHH", **how})
+        x = np.asarray(img)[..., :3][np.asarray(img)[..., 3] > 250]
+        return {tuple(int(v) for v in c) for c, n in zip(*np.unique(x, axis=0, return_counts=True)) if n > .05 * len(x)}
+    assert colours(style="outline") == {(255, 255, 255), (0, 0, 0)}
+    assert colours(style="outline", color="#ff2030") == {(255, 32, 48), (0, 0, 0)}
+    assert colours(style="outline", color="#101010") == {(16, 16, 16), (255, 255, 255)}      # black in black: nobody could read that
+    for style in ("white_box", "black_box"):
+        assert colours(style=style, color="#ffe600") == {(255, 230, 0), textart.BLACK}
+        assert colours(style=style, color="#1030a0") == {(16, 48, 160), (255, 255, 255)}
+    assert (255, 32, 48) in colours(style="plain", color="#ff2030")
+    glow = np.asarray(textart.text_png({"text": "HHH", "style": "neon", "color": "#20ff40"}))
+    rim = glow[(glow[..., 3] > 60) & (glow[..., 3] < 200)].astype(int)
+    assert (rim[:, 1] > rim[:, 0] + 60).mean() > .8                                          # the light around it has the colour
+    assert textart.text_png({"text": " \n", "style": "neon"}).size == (1, 1)
+
+
+def test_what_the_page_shows_is_what_comes_out(media, club, tmp_path):
+    """Built the way the page does it: the film, soft and dark behind big artwork, and the cut out pictures on it."""
+    art = Image.linear_gradient("L").resize((300, 200)).convert("RGB")
+    art.save(tmp_path / "art.png")
+    plan = plan_12(club, tmp_path / "art.png", drop_frame=20, grade="warm", amount=.6,
+                   hook={**layers.TEXT, "text": "wait for\nthe drop", "x": .4, "y": .3, "size": 1.3, "turn": 12.0, "to": "drop"},
+                   texts=[{**layers.TEXT, "id": "t1", "text": "night bus", "style": "neon", "from": 10},
+                          {**layers.TEXT, "id": "t2", "text": "out friday", "style": "white_box", "color": "#ffe600", "x": .97, "y": .8, "size": 1.8, "turn": -70.0}],
+                   cover={**layers.ART, "layout": "endcard", "x": .55, "y": .6, "size": .8, "turn": -9.0, "from": 40})
+    for n, there in {5: "hook t2", 19: "hook t1 t2", 20: "t1 t2", 58: "art t1 t2"}.items():
+        page = Image.fromarray(seen(plan, n, tmp_path, top=False).astype(np.uint8))
+        if "art" in there:
+            soft, dark = render.SOFT["blur"] * 540, render.SOFT["dark"]
+            page = page.filter(ImageFilter.GaussianBlur(soft)).point(lambda v: v * (1 - dark))
+        bare, page = np.asarray(page).astype(int), page.convert("RGBA")
+        for thing in [plan["cover"], *layers.texts(plan)]:
+            kind = "art" if "layout" in thing else "text"
+            if thing.get("id", "art") in there.split():
+                at = textart.placed(thing, plan, kind)
+                png = textart.art_png(plan["cover_path"], thing, .5) if kind == "art" else textart.text_png(thing, .5)
+                png = png.resize((round(at["w"] * 540), round(at["h"] * 960))).rotate(-thing["turn"], Image.BICUBIC, expand=True)
+                sheet = Image.new("RGBA", page.size, (0, 0, 0, 0))
+                sheet.paste(png, (round(at["x"] * 540 - png.width / 2), round(at["y"] * 960 - png.height / 2)))
+                page.alpha_composite(sheet)
+        real, page = seen(plan, n, tmp_path), np.asarray(page.convert("RGB")).astype(int)
+        assert np.abs(real - page).mean() < 2.5, n
+        assert np.abs(real - bare).mean() > 3 * np.abs(real - page).mean(), n               # and there is a lot on it
+
+
+def test_things_come_and_go_when_they_should(media, club, tmp_path):
+    def there(plan, spot):
+        frames = frames_of(render.render(small(plan), tmp_path / "v.mp4")["path"])
+        bare = frames_of(render.render(small({**plan, "hook": {**layers.TEXT, "text": ""}}), tmp_path / "v.mp4")["path"])
+        return np.abs(frames - bare)[:, spot].mean((1, 2, 3))
+    text, song = {**layers.TEXT, "text": "XXXX", "style": "white_box"}, str(media["song.wav"])
+    how_much = there(plan_12(club, drop_frame=40, song_path=song, hook={**text, "from": 10, "to": "drop"}), slice(12, 21))
+    assert how_much[:10].max() < 2 and how_much[40:].max() < 2                               # not a frame longer
+    full = how_much[12:40].min()
+    assert .15 * full < how_much[10] < .6 * full < how_much[11] < .95 * full                 # soft for two frames, then it is there
+    how_much = there(plan_12(club, drop_frame=40, song_path=song, hook=text), slice(12, 21))
+    assert how_much.min() > .8 * how_much.max()                                              # there from the first frame: at once, and to the end
+
+
+def test_a_turned_thing_has_smooth_edges(media):
+    box = drawn({**layers.ART, "layout": "center", "turn": 10.0, "size": .8}, "art", cover=media["cover"])
+    alpha = np.asarray(box.getchannel("A")).astype(int)
+    row = alpha[500:1400, :540]
+    left = (row > 250).argmax(1)[400:700]
+    ahead = np.array([alpha[900 + i, x - 1] for i, x in enumerate(left)])
+    assert len(set(ahead)) > 25                                                              # every row meets the edge at another place
+    assert np.abs(np.diff(left)).max() <= 1
+
+
+def test_things_outside_the_frame_are_no_trouble(media):
+    for x, y, turn in ((0, 0, 0), (1, 1, 30), (0, 1, 180), (1, .5, -90)):
+        for size in (.2, 1, 5):
+            for kind, thing in (("text", {**layers.TEXT, "text": "night bus"}), ("art", {**layers.ART, "layout": "poster"})):
+                img, at = textart.on_frame({**thing, "x": x, "y": y, "turn": turn, "size": size}, kind, 270, 480, cover=media["cover"])
+                assert img.getbbox() and at[0] % 2 == at[1] % 2 == 0
+                assert at[0] >= 0 and at[1] >= 0 and at[0] + img.width <= 270 and at[1] + img.height <= 480
+
+
+def test_where_the_artwork_is_when_its_file_is_gone(media, tmp_path):
+    thing = {**layers.ART, "layout": "center"}
+    gone = textart.placed(thing, {"cover_path": str(tmp_path / "gone.jpg")}, "art")           # the editor still opens
+    assert gone == textart.placed(thing, {"cover_path": str(media["cover"])}, "art")
+    assert textart.placed({**layers.ART}, {"cover_path": None}, "art") == {"x": .5, "y": .5, "w": 0, "h": 0}
+    nothing = textart.placed({**layers.TEXT, "text": ""}, {}, "text")
+    assert nothing["w"] == 0 and nothing["x"] == .5 and .1 < nothing["y"] < .2
+
+
+# ---- the artwork between the clips
+
+def test_the_artwork_as_a_picture(media, club, tmp_path):
+    art = Image.new("RGB", (400, 400), (200, 40, 40))
+    ImageDraw.Draw(art).rectangle((0, 0, 399, 399), outline=(40, 220, 40), width=24)          # all four edges have to be seen
+    art.save(tmp_path / "art.png")
+    plan = plan_12(club, tmp_path / "art.png", ((12, "cut", 0), (60, "whip", 6), (12, "fade", 8), (12, "cut", 0)), song_path=str(media["song.wav"]))
+    for i in (1, 2):
+        plan["segments"][i] |= {"clip_id": "artwork", "path": str(tmp_path / "art.png"), "src_start": 0, "clip_seconds": None}
+    f = shown(plan, 270, 480)
+    assert len(f) == 96
+    def green(n):  # from where to where the edge is seen, on the line through the middle
+        y, u, v = (np.asarray(Image.fromarray(p).resize((270, 480))).astype(float)[240] for p in render._planes(f[n], 270, 480))
+        hits = np.flatnonzero((v < 110) & (u < 115) & (y > 90))
+        return hits[0], hits[-1]
+    first, last = green(16), green(66)
+    assert first[0] > 8 and first[1] < 262 and last[0] > 2 and last[1] < 268                  # whole, from begin to end
+    assert last[0] < first[0] - 5 and last[1] > first[1] + 5                                  # and it came closer
+    y, _, v = render._planes(f[40], 270, 480)
+    assert 20 < y[30].mean() < .75 * y[240, 80:190].mean() and v[15].mean() > 150             # behind it a dark copy, just as red
+    assert np.abs(f[12].astype(int) - f[40]).mean() > 3                                       # the whip shows the clip as well
+    assert (shown(plan, 270, 480, film=True) == f).mean() > .3
+    with pytest.raises(FFError, match="gone.png"):
+        render.film({**plan, "segments": [{**plan["segments"][1], "path": str(tmp_path / "gone.png"), "frames": 96}]}, tmp_path / "x.mp4")
+
+
+# ---- the film
+
+def test_the_film_has_nothing_on_top(media, club, tmp_path):
+    plan = plan_12(club, media["cover"], song_path=str(media["song.wav"]), start=1.0, grade="red", hook={**layers.TEXT, "text": "night bus"},
+                   cover={**layers.ART, "layout": "endcard", "from": 30})
+    bare = {**plan, "hook": {**layers.TEXT, "text": ""}, "cover": {**layers.ART}}
+    made = render.film(plan, tmp_path / "film.mp4")
+    assert made["path"] == str(tmp_path / "film.mp4") and made["duration"] == 2 and set(made) == {"path", "duration", "size"}
+    film, video = frames_of(made["path"]), frames_of(render.render(small(bare), tmp_path / "bare.mp4")["path"])
+    assert len(film) == 60 and np.abs(film - video).mean() < 2
+    assert abs(sync_error_ms(made["path"], media["song.wav"], 1.0)) < 1
+    about = ff.probe(made["path"])
+    assert (about.width, about.height, about.fps) == (540, 960, 30)
+    for n in (3, 40):
+        assert np.abs(seen(plan, n, tmp_path, top=False) - seen(bare, n, tmp_path)).max() == 0
+
+
+def test_the_key_of_a_film(media, club, tmp_path):
+    plan = plan_12(club, media["cover"], grade="warm")
+    plan["segments"][1] |= {"clip_id": "artwork", "path": str(media["cover"])}
+    change = lambda **new: {**json.loads(json.dumps(plan)), **new}
+    key = render.film_key(plan)
+    assert isinstance(key, str) and render.film_key(json.loads(json.dumps(plan))) == key
+    for same in (change(hook={**layers.TEXT, "text": "night bus"}), change(texts=[{**layers.TEXT, "id": "t1", "text": "x"}]),
+                 change(cover={**layers.ART, "layout": "endcard", "from": 30}), change(flow="x", pace="hard", sections=[], bars=9)):
+        assert render.film_key(same) == key
+    pictures = [change() for _ in range(5)]
+    pictures[0]["segments"][0]["src_start"] = .5
+    pictures[1]["segments"][0]["path"] = "other.mp4"
+    pictures[2]["segments"][2]["into"] = {"type": "zoom", "frames": 0}
+    pictures[3]["segments"][0]["frames"], pictures[3]["segments"][1]["frames"] = 21, 19
+    pictures[4]["segments"][0]["zoom"] = 1.1
+    others = [*pictures, change(grade="cold"), change(amount=.5), change(start=2.0), change(song_path="other.wav")]
+    assert len({key, *map(render.film_key, others)}) == 1 + len(others)
+    off = render.film_key(change(grade="none"))
+    assert off == render.film_key(change(amount=0)) == render.film_key(change(grade="none", amount=.4))
+    cover = tmp_path / "art.png"
+    keys = []
+    for colour in ("red", "blue"):                                             # other artwork under the same name
+        Image.new("RGB", (50, 50), colour).save(cover)
+        os.utime(cover, ns=(len(keys), len(keys)))
+        plan["segments"][1]["path"] = str(cover)
+        keys.append(render.film_key(plan))
+    assert keys[0] != keys[1]
+
+
+def test_ten_looks_read_the_clip_once(club, tmp_path, monkeypatch):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(club.read_bytes())
+    plan, started, popen = plan_12(clip, grade="gritty", amount=.5), [], subprocess.Popen
+    monkeypatch.setattr(render, "_probe", lambda *a: ff.Probe(3, 540, 960, 30, True, False, False))
+    monkeypatch.setattr(subprocess, "Popen", lambda args, *a, **kw: started.append(1) or popen(args, *a, **kw))
+    looks = {}
+    for grade in render.GRADES:
+        path = render.look(plan, 45, grade, tmp_path / f"{grade}.jpg")
+        looks[grade] = np.asarray(Image.open(path)).astype(int)
+        assert looks[grade].shape == (320, 180, 3)
+    assert len(started) == 1
+    plain = seen({**plan, "grade": "none"}, 45, tmp_path, 180, 320)
+    assert np.abs(looks["none"] - plain).mean() < 2
+
+
+# ---- the filters
+
+def test_there_are_ten_filters_and_they_differ(club, tmp_path):
+    assert list(render.GRADES) == list(render.GRADE_NAMES) == ["none", "punch", "warm", "cold", "mono", "gritty", "vhs", "night", "red", "faded"]
+    looks = {g: seen(plan_12(club, grade=g), 30, tmp_path, 270, 480) for g in render.GRADES}
+    for a in looks:
+        for b in looks:
+            assert a == b or np.abs(looks[a] - looks[b]).mean() > 5, (a, b)
+        dark, light = np.percentile(looks[a].max(-1), (5, 99))
+        assert dark < 80 and light > 150, a                                                   # deep enough, and never only mud
+    tint = {g: looks[g].mean((0, 1)) for g in looks}
+    assert np.ptp(looks["mono"], -1).max() < 12 and np.ptp(looks["gritty"], -1).max() < 12
+    assert tint["red"][0] > 3 * tint["red"][1:].max() and tint["night"][2] > 1.5 * tint["night"][0]
+    assert tint["warm"][0] - tint["warm"][2] > tint["none"][0] - tint["none"][2] + 8 > tint["cold"][0] - tint["cold"][2] + 12
+    assert np.percentile(looks["faded"], 2) > np.percentile(looks["none"], 2) + 15
+
+
+@pytest.mark.parametrize("grade", [g for g in render.GRADES if g != "none"])
+def test_a_filter_is_the_same_in_every_size_and_as_strong_as_asked(club, tmp_path, grade):
+    plan = plan_12(club, grade=grade)
+    big, little = (seen(plan, 30, tmp_path, w, w * 16 // 9) for w in (1080, 540))
+    coarse = lambda x: x.reshape(48, x.shape[0] // 48, 27, x.shape[1] // 27, 3).mean((1, 3))
+    assert np.abs(coarse(big) - coarse(little)).mean() < 5                                    # without a filter it is 3: the video tool shrinks a bit darker
+    none, half = seen({**plan, "grade": "none"}, 30, tmp_path), seen({**plan, "amount": .5}, 30, tmp_path)
+    assert (seen({**plan, "amount": 0}, 30, tmp_path) == none).all()
+    assert np.abs(coarse(half) - (coarse(none) + coarse(little)) / 2).max() < 8               # in the middle between the two
+
+
+def test_grain_never_stands_still(club, tmp_path):
+    still = plan_12(club, cuts=((30, "cut", 0),), grade="gritty")
+    still["segments"][0]["still"] = True
+    a, b, again = (seen(still, n, tmp_path) for n in (10, 11, 10))
+    assert np.abs(a - b).mean() > 1 and (a == again).all()
+
+
+def test_a_video_of_1_1_keeps_its_colours(club, tmp_path):
+    old = {**new_plan([(club, .5)], [(20, "cut", 0)]), "grade": "cold"}
+    made = seen(old, 5, tmp_path)
+    assert np.abs(made - seen({**old, "amount": 1.0}, 5, tmp_path)).mean() > 4                # 1.2 does it its own way
+    curves = render._curves("cold", False)
+    planes = [Image.fromarray(p).point(t) for p, t in zip(render._planes(shown(old, 540, 960)[5], 540, 960), curves)]
+    by_hand = render._as_image(np.concatenate([np.asarray(p).reshape(-1) for p in planes]), 540, 960, (540, 960))
+    assert np.abs(np.asarray(by_hand).astype(int) - made).mean() < 2
+
+
+def test_a_video_of_1_1_keeps_its_colours_when_something_else_is_changed(club, media, tmp_path):
+    analysis = {"bpm": 174.0, "beat": 60 / 174, "first_downbeat": 0.0, "duration": 60.0, "bars": 43, "drops": [], "energy": [1.0] * 43}
+    old = {**new_plan([(club, .5), (club, .2), (club, .9)], [(21, "cut", 0)] * 3), "grade": "mono", "cover_path": str(media["cover"])}
+
+    def change(plan, **what):
+        return planner.replan(plan, {}, analysis, [], what, 1)
+    typed = change(change(old, text="hook", set={"text": "hello"}), art={"layout": "corner"})
+    assert render.film_key(typed) == render.film_key(old)                                     # nothing to wait for either
+    assert (seen(typed, 5, tmp_path, top=False) == seen(old, 5, tmp_path, top=False)).all()
+    mixed = change(typed, segment=1, clip_id="artwork")                                       # and what is new looks the same
+    assert np.ptp(seen(mixed, 30, tmp_path, top=False), axis=2).max() <= 3 and render._grade(mixed)[2]
+    for what in ({"grade": "mono"}, {"amount": .9}, {"grade": "cold"}):
+        today = change(typed, **what)
+        assert render._grade(today) == (what.get("grade", "mono"), what.get("amount", 1.0), False)
+        assert render.film_key(today) != render.film_key(old)
 
 
 # ---------------------------------------------------------------- reading files
@@ -628,6 +967,19 @@ def test_thumbnail_and_sound_errors(media, tmp_path):
 
 # ---------------------------------------------------------------- text and cover
 
+def drawn(thing, kind="text", w=1080, h=1920, **more):
+    """A whole clear frame with the thing on it, the way the video gets it."""
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    if part := textart.on_frame(thing, kind, w, h, **more):
+        out.paste(*part)
+    return out
+
+
+def solid(img):
+    """Where it is really there: leaves out the soft shadow."""
+    return img.getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()
+
+
 LONG = "when the bassline comes in and everyone in the car stops talking and stares straight ahead for sixteen bars " * 4
 
 
@@ -635,27 +987,27 @@ LONG = "when the bassline comes in and everyone in the car stops talking and sta
 def test_hooks_are_never_clipped(style):
     for text in ("wait for the drop...", LONG, "A" * 70):
         for box in (None, textart.CARDS["endcard"].hook_box):
-            img = textart.hook_png({"text": text, "style": style, "pos": "top" if box else "center"}, 540, 960, box)
-            solid = img.getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()  # leaves out the soft shadow
-            x0, y0, x1, y1 = box or textart.SAFE
-            assert x0 / 2 <= solid[0] and y0 / 2 <= solid[1] and solid[2] <= x1 / 2 and solid[3] <= y1 / 2
+            box = box or textart.SAFE
+            x0, y0, x1, y1 = box
+            seen = solid(drawn({"text": text, "style": style, "pos": "center" if box == textart.SAFE else "top"}, w=540, h=960, box=box))
+            assert x0 / 2 <= seen[0] and y0 / 2 <= seen[1] and seen[2] <= x1 / 2 and seen[3] <= y1 / 2
 
 
 def test_a_hook_can_sit_at_the_bottom():
     def where(**hook):
-        box = textart.hook_png({"text": "night bus", "style": "white_box", **hook}, 540, 960).getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()
+        box = solid(drawn({"text": "night bus", "style": "white_box", **hook}, w=540, h=960))
         return box[1], box[3]
     top, middle, bottom = (where(pos=pos) for pos in ("top", "center", "bottom"))
     assert top[1] < middle[0] and middle[1] < bottom[0] and bottom[1] == pytest.approx(textart.SAFE[3] / 2, abs=2)
     for style in textart.STYLES:
         for text in ("", "  \n ", None):
-            assert textart.hook_png({"text": text, "style": style, "pos": "bottom"}, 54, 96).getbbox() is None
+            assert textart.on_frame({"text": text, "style": style, "pos": "bottom"}, "text", 54, 96) is None
 
 
 def test_big_words_that_are_not_in_the_middle_leave_room_for_a_face():
     """In the middle they fill the picture. Low or high they take a quarter of it at most, and are still the biggest."""
     def height(pos, style="big_center", text="night bus out now"):
-        box = textart.hook_png({"text": text, "style": style, "pos": pos}, 540, 960).getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()
+        box = solid(drawn({"text": text, "style": style, "pos": pos}, w=540, h=960))
         return (box[3] - box[1]) / 960
     assert height("center") > .35
     for pos in ("top", "bottom"):
@@ -668,9 +1020,9 @@ def test_words_at_the_bottom_make_room_for_the_artwork(media):
     def lowest(layout, n):
         plan = make_plan(media, [("red", 40, 0)], hook={"text": "night bus", "style": "outline", "pos": "bottom"},
                          cover_path=str(media["cover"]), cover={"layout": layout, "from_frame": 0 if layout == "corner" else 20})
-        overlay = render._Overlay(plan, 540, 960)
-        sprite = overlay.hook_with_cover if overlay.cover is not None and n >= overlay.start else overlay.hook
-        return sprite.parts[0][0].stop * 2
+        there = [t for t in render._on_top(plan) if t.kind == "text" and t.first <= n < t.last]
+        assert len(there) == 1
+        return solid(drawn(there[0].about, box=there[0].box))[3]
     assert lowest("none", 0) > 1360 and lowest("corner", 0) <= 1110            # the small artwork starts at 1110
     for layout in ("center", "endcard", "poster"):                             # the big ones fill the middle: up it goes
         assert lowest(layout, 0) > 1360 and lowest(layout, 30) <= 700
@@ -679,7 +1031,7 @@ def test_words_at_the_bottom_make_room_for_the_artwork(media):
 def test_hook_text_is_cleaned():
     style = textart.STYLES["outline"]
     assert textart._clean("this \U0001f525\U0001f525 one ❤️ hits — “hard”", style)[0] == "this one hits — “hard”"
-    assert textart.hook_png({"text": "\U0001f525", "style": "outline", "pos": "top"}, 54, 96).getbbox() is None
+    assert textart.on_frame({"text": "\U0001f525", "style": "outline", "pos": "top"}, "text", 54, 96) is None
 
 
 @pytest.mark.parametrize("text,left_to_right", [
@@ -713,12 +1065,12 @@ def test_the_half_space_of_persian_keeps_letters_apart(monkeypatch):
 
 @pytest.mark.skipif(not any(Path(f).exists() for f in textart.OTHER_FONTS), reason="no font with these letters here")
 def test_a_hebrew_hook_is_not_drawn_backwards(monkeypatch):
-    drawn, text = [], ImageDraw.ImageDraw.text
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda pen, at, line, **how: (drawn.append(line), text(pen, at, line, **how)))
+    lines, text = [], ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda pen, at, line, **how: (lines.append(line), text(pen, at, line, **how)))
     hook = "\u05d0\u05d1\u05d2 " * 9 + "\u05d3\u05d4\u05d5"
-    textart.hook_png({"text": hook, "style": "white_box"}, 270, 480)
-    assert len(drawn) > 1 and set(drawn[0].split()) == {"\u05d2\u05d1\u05d0"}  # the first words stay on the first line
-    assert drawn[-1].startswith("\u05d5\u05d4\u05d3 \u05d2\u05d1\u05d0")
+    textart.on_frame({"text": hook, "style": "white_box"}, "text", 270, 480)
+    assert len(lines) > 1 and set(lines[0].split()) == {"\u05d2\u05d1\u05d0"}  # the first words stay on the first line
+    assert lines[-1].startswith("\u05d5\u05d4\u05d3 \u05d2\u05d1\u05d0")
 
 
 def test_covers_of_every_kind(tmp_path):
@@ -730,11 +1082,12 @@ def test_covers_of_every_kind(tmp_path):
     Image.fromarray(np.full((90, 90), 40000, np.uint16)).save(tmp_path / "deep.png")
     art.quantize(8).save(tmp_path / "old.gif")
     for file in tmp_path.iterdir():
-        img = textart.cover_png(file, "center", 270, 480)
-        assert img.size == (270, 480) and img.mode == "RGBA" and img.getpixel((135, 245))[3] == 255
+        img = drawn({"layout": "center"}, "art", 270, 480, cover=file)
+        assert img.mode == "RGBA" and img.getpixel((135, 245))[3] == 255
     for layout in textart.CARDS:
-        assert textart.cover_png(tmp_path / "print.jpg", layout, 270, 480).getbbox()
-    assert textart.cover_png(None, "center", 270, 480) is None and textart.cover_png(tmp_path / "tiny.png", "none", 270, 480) is None
+        assert drawn({"layout": layout}, "art", 270, 480, cover=tmp_path / "print.jpg").getbbox()
+    assert textart.on_frame({"layout": "center"}, "art", 270, 480) is None
+    assert textart.on_frame({"layout": "none"}, "art", 270, 480, cover=tmp_path / "tiny.png") is None
     (tmp_path / "notes.jpg").write_text("not a picture")
     logo = Image.new("RGBA", (900, 90), (0, 0, 0, 0))  # wide and see-through: shown whole, on a background it stands out from
     logo.paste((0, 0, 0, 255), (0, 0, 60, 90))
@@ -745,7 +1098,7 @@ def test_covers_of_every_kind(tmp_path):
     assert textart.open_cover(tmp_path / "solid.png", 450).size == (200, 100)
     for name in ("notes.jpg", "gone.jpg"):
         with pytest.raises(FFError, match=name):
-            textart.cover_png(tmp_path / name, "center", 270, 480)
+            textart.on_frame({"layout": "center"}, "art", 270, 480, cover=tmp_path / name)
 
 
 def test_a_dark_16_bit_cover_stays_dark(tmp_path):

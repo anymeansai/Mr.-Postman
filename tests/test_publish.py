@@ -2249,7 +2249,7 @@ class App:
         when = {"when": "now"}
         if ahead != {"days": 0}:
             at = self.clock.now() + timedelta(**(ahead or {"days": 2}))
-            when = {"when": "schedule", "start_date": f"{at:%Y-%m-%d}", "time": f"{at:%H:%M}"}
+            when = {"when": "schedule", "times": {video: f"{at:%Y-%m-%dT%H:%M}"}}
         made = self.engine.approve({"video_ids": [video], "platforms": [platform], "previewed": True, "consent": True,
                                     "tiktok": TIKTOK, **when})
         return made["posts"][0]["id"]

@@ -54,6 +54,17 @@ def click(selector, from_left=None):
         time.sleep(.08)
 
 
+def drag(selector, right, down):
+    """Takes hold of the middle of something and moves it, the way a hand does."""
+    x, y, high = js(f"const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerHeight]")
+    x, y = window.x + x, window.y + window.height - high + y
+    steps = [(Quartz.kCGEventMouseMoved, 0), (Quartz.kCGEventLeftMouseDown, 0), *((Quartz.kCGEventLeftMouseDragged, i / 10) for i in range(1, 11)), (Quartz.kCGEventLeftMouseUp, 1)]
+    for kind, part in steps:
+        at = (x + right * part, y + down * part)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, kind, at, Quartz.kCGMouseButtonLeft))
+        time.sleep(.05)
+
+
 def press(*keys):
     for key in keys:
         for down in (True, False):
@@ -65,6 +76,38 @@ def check(what, right, seen=None):
     print("LOOK", "ok   " if right else "WRONG", what, "" if seen is None else seen, flush=True)
     if not right:
         wrong.append(what)
+
+
+def edit():
+    """The editor: the film plays, and the text goes where the hand puts it."""
+    js("location.hash = '#review/edit/' + S.videos[0].id; return 1")
+    until("const f = document.querySelector('#ed-video'); return f.offsetParent && f.readyState > 1 && f.duration > 5", 60, "the film is in the editor")
+    until("return document.querySelector('#ed-things > *')?.offsetParent && true", 10, "the text lies on the film")
+    time.sleep(1)
+    picture("editor")
+    where = "const t = editor.d.view.texts[0]; return [t.x, t.y, t.size]"
+    first, high = js(where), js("return document.querySelector('#ed-things').getBoundingClientRect().height")
+    drag("#ed-things > *", 0, .3 * high)
+    time.sleep(2)
+    moved = js(where)
+    check("a text can be dragged", abs(moved[1] - first[1] - .3) < .03 and moved[2] == first[2], [first, moved])
+    drag("#ed-held [data-at=se]", 40, 20)
+    time.sleep(2)
+    bigger = js(where)
+    check("a corner makes it bigger", bigger[2] > 1.1 * first[2] and abs(bigger[1] - moved[1]) < .15, bigger)
+    was = js("return editor.d.view.sections.map(s => s.beats)")
+    drag("#tl-speed .tl-edge", -60, 0)
+    time.sleep(3)
+    now = js("return editor.d.view.sections.map(s => s.beats)")
+    check("a part of the song can be stretched", now[0] < was[0] and sum(now[:2]) == sum(was[:2]), [was, now])
+    until("return editor.d.view.film.state === 'ready' && document.querySelector('#ed-video').readyState > 1", 60, "the film with the new cuts")
+    click("#ed-play")
+    time.sleep(3)
+    seen = js("const f = document.querySelector('#ed-video'); return {at: f.currentTime, paused: f.paused, wide: f.videoWidth, error: f.error && f.error.code}")
+    check("the film plays in the editor", seen["at"] > 1 and not seen["paused"] and seen["wide"] == 540, seen)
+    picture("editor changed")
+    click("#ed-play")
+    check("everything is saved by the way", js("return document.querySelector('#ed-undo').disabled") is False)
 
 
 def walk():
@@ -81,18 +124,20 @@ def walk():
     picture("review")
     js("stopVideos(); location.hash = '#review/post'; return 1")
     until("const it = document.querySelector('[name=when][value=schedule]'); if (!it?.closest('label').offsetParent) return false; it.click(); return true", 10, "it can be scheduled")
-    until("return document.querySelector('#p-date').offsetParent && true", 10, "the day can be picked")
+    until("const it = document.querySelector('#p-rows [type=date]'); it?.scrollIntoView({block: 'center'}); return it?.offsetParent && true", 10, "the day can be picked")
     year = time.localtime().tm_year + 1
-    click("#p-date", from_left=18)
+    click("#p-rows [type=date]", from_left=18)
     time.sleep(1)
     picture("day")
     press(*(RIGHT if key == ">" else DIGITS[key] for key in f"01>15>{year}"))  # Apple's box waits for the arrow key
     time.sleep(1.5)  # the page asks for news in the meantime, which must not undo what was typed
-    day = js("return [document.querySelector('#p-date').value, P.date, document.querySelector('#p-facts').innerText]")
+    day = js("return [document.querySelector('#p-rows [type=date]').value, Object.values(P.slots)[0].day, document.querySelector('#p-facts').innerText]")
     check("a day typed on the keyboard stays that day", day[:2] == [f"{year}-01-15"] * 2 and "Jan 15" in day[2], day)
     press(ESCAPE)
     picture("day typed")
-    js("P.when = ''; location.hash = '#make'; return 1")
+    js("P.when = ''; return 1")
+    edit()
+    js("location.hash = '#make'; return 1")
     until("return document.querySelector('#m-songs .song')?.offsetParent && true", 10, "the song is on the Make page")
     click("#m-songs .song")
     time.sleep(1)
@@ -144,5 +189,5 @@ def run():
 
 
 window = webview.create_window("Mr Postman check", URL, width=1100, height=720, x=20, y=40, background_color="#0d0d11")
-threading.Timer(150, lambda: (print("LOOK took too long", flush=True), os._exit(1))).start()
+threading.Timer(300, lambda: (print("LOOK took too long", flush=True), os._exit(1))).start()
 webview.start(run, private_mode=False)
