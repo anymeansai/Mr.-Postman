@@ -691,7 +691,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
             <div class="seg" id="ed-tabs" role="radiogroup" aria-label="Which caption" hidden></div>
             <textarea id="ed-cap" rows="3" aria-label="Caption"></textarea>
             <p class="small dim" id="ed-count" hidden></p>
-            <div class="ed-top ed-foot"><label class="sw" id="ed-same-l"><input type="checkbox" id="ed-same"><span>Same everywhere</span></label><button class="link small" id="ed-keep">Keep for next videos</button></div>
+            <div class="ed-top ed-foot"><label class="sw" id="ed-same-l"><input type="checkbox" id="ed-same"><span>Same everywhere</span></label><button class="link small" id="ed-keep">Keep for next time</button></div>
           </section>
         </div>
 
@@ -2128,7 +2128,7 @@ const editor = {
     show($('ed-tabs'), !d.same); pick('ed-tab', this.tab); attr($('ed-cap'), 'aria-label', d.same ? 'Caption for every place' : `Caption on ${NAMES[place]}`);
     $('ed-same').checked = d.same; $('ed-cap').placeholder = planned(videoOf(d.id)) ? 'No caption' : 'Type it now, or wait for the usual one';
     show($('ed-count'), text.length > most * 0.9); txt($('ed-count'), `${text.length} of ${most} characters`); $('ed-cap').maxLength = most;
-    show($('ed-keep'), !locked && planned(videoOf(d.id))); txt($('ed-keep'), d.kept ? 'Kept for next videos' : 'Keep for next videos'); $('ed-keep').disabled = d.kept;
+    show($('ed-keep'), !locked && planned(videoOf(d.id))); txt($('ed-keep'), d.kept ? 'Kept for next time' : 'Keep for next time'); $('ed-keep').disabled = d.kept;
     show($('ed-yt'), planned(videoOf(d.id))); attr($('ed-tags'), 'data-off', locked); show($('ed-tag'), !locked);
     sync($('ed-tags'), d.tags, t => t, t => h('span', { class: 'tag' }, h('span', { title: t }, t), h('button', { type: 'button', 'aria-label': `Take off ${t}`, onclick: () => { const at = this.d.tags.indexOf(t); this.d.tags.splice(at, 1); this.typed('tags'); (all('.tag button', $('ed-tags'))[at] || $('ed-tag')).focus(); } }, icon('x'))), el => show(el.lastChild, !locked));
     const size = tagSize(d.tags); txt($('ed-tags-n'), locked ? d.tags.length ? '' : 'No tags' : !d.tags.length ? 'Type a tag and press Enter.' : size > TAGS_MOST * 0.8 ? `${size} of ${TAGS_MOST} characters` : 'Filled in from your song. Take off what you do not want.');

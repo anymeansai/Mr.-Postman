@@ -170,7 +170,7 @@ What people see on the profile. videos.cover = {"kind":"frame","frame"} | {"kind
 
 ### Words, and what is remembered
 - same_caption (setting, on at the start): one text for all places. Off: each place its own, and Facebook gets the song link in what nobody typed.
-- "Keep for next videos" stores the text as a pattern with the song ("{song} by {artist}") and in the settings for songs without one of their own. Typed tags that do not follow from the song go to the setting `tags`.
+- "Keep for next time" stores the text as a pattern with the song ("{song} by {artist}") and in the settings for songs without one of their own. Typed tags that do not follow from the song go to the setting `tags`.
 - Remembered by itself: look (pace, transitions) from the last batch; last_post (places, time, vary, rhythm, when, and TikTok's answers with the account they were given for) from the last approval that worked (somebody who posted before 1.1: read from their last posts at the first start); the hashtags of the song that was changed last, for new songs.
 
 ### Rules for posts

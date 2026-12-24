@@ -1796,7 +1796,7 @@ def test_one_caption_or_one_for_each_place(pretend):
   assert.deepEqual(await asked('/api/settings'), [{ same_caption: false }]); await page.check('#ed-tabs [value=tiktok]', { force: true }); assert.equal(await page.inputValue('#ed-cap'), 'everywhere');
   await page.check('#ed-tabs [value=instagram]', { force: true }); await page.check('#ed-same'); await says('Saved'); assert.equal((await patch()).captions.all.caption, 'only for pictures', 'not the one that was on the page'); assert(await page.isHidden('#ed-tabs'));
 
-  await page.click('#ed-keep'); await comesUp('text=Kept for next videos'); assert.equal((await patch()).keep, true); await page.fill('#ed-cap', 'x'); await seen('text=Keep for next videos');
+  await page.click('#ed-keep'); await comesUp('text=Kept for next time'); assert.equal((await patch()).keep, true); await page.fill('#ed-cap', 'x'); await seen('text=Keep for next time');
   // a video that has different ones never says that they are the same
   await it(s => { const c = s.videos[1].captions; s.videos[1].captions = { ...c, facebook: { title: '', caption: 'with the link' } }; }); await open('v1'); assert(!await page.isChecked('#ed-same')); await seen('#ed-tabs');
 """)
