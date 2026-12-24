@@ -70,8 +70,11 @@ class Screen : Activity() {
         })
         Program.screen = this
         show()
-        if (saved == null && Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+    }
+
+    /** Asked when the first video is being made, because then there is something to tell. A no is fine, and Android remembers it. */
+    fun askToTell() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
     }
 

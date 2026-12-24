@@ -82,6 +82,7 @@ class Program : Service() {
     fun busy(now: Boolean) {
         if (now) awake.acquire() else awake.release()
         notes.notify(1, note(now))
+        if (now) main.post { screen?.askToTell() }
     }
 
     fun zone(): String = TimeZone.getDefault().id

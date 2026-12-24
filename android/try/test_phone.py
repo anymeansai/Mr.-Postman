@@ -76,9 +76,8 @@ def test_by_hand(world, tmp_path):  # noqa: F811
 
     began = time.monotonic()
     phone.launch()
-    press("^Allow\\|")  # to show a notification
     page.there()
-    print(f"the page was there after {time.monotonic() - began:.0f} s, with the question about notifications in between")
+    print(f"the page was there after {time.monotonic() - began:.0f} s")
     phone.open_page()
     ask = phone.ask
     picture("01 first start")
@@ -127,8 +126,9 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     page.js("(() => { const n = $('m-num'); n.value = 1; n.dispatchEvent(new Event('input', { bubbles: true })); n.dispatchEvent(new Event('change', { bubbles: true })) })()")
     page.tap("#go-one")
     began = time.monotonic()
-    until(lambda: ask("GET", "/api/state")["videos"], 30, "starting")
-    time.sleep(3)
+    until(lambda: find("^Allow\\|"), 30, "the question about notifications")
+    picture("09 may it tell")
+    press("^Allow\\|")
     picture("09 being made")
     shell("cmd statusbar expand-notifications")
     time.sleep(1)

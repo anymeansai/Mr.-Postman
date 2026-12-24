@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 export PYTHONDONTWRITEBYTECODE=1 APP=io.github.anymeansai.mrpostman.dev
 seen=android/out/seen; mkdir -p $seen
-end() { code=$?; adb logcat -d > $seen/logcat.txt; adb pull -q /data/data/$APP/files/data/postman.log $seen/ 2>/dev/null; echo "--- what the phone wrote down"; grep -E "python|postman|AndroidRuntime|FATAL|ActivityManager.*mrpostman|DEBUG  " $seen/logcat.txt | tail -${LINES_OF_LOG:-80} | cut -c1-300; exit $code; }
+end() { code=$?; adb logcat -d > $seen/logcat.txt; adb pull -q /data/data/$APP/files/data/postman.log $seen/ 2>/dev/null; echo "--- what the phone wrote down"; grep -E "python|postman|AndroidRuntime|FATAL|DEBUG  " $seen/logcat.txt | grep -vE "avc:|nativeloader|libsigchain|WindowManager|ImsResolver|BackPreview|vulkan" | tail -${LINES_OF_LOG:-80} | cut -c1-300; exit $code; }
 trap end EXIT
 # A picture of the whole screen, into the log too, so that it can be looked at without downloading anything.
 picture() { adb exec-out screencap -p > "$seen/$1.png"; uv run --no-sync python android/try/picture.py "$seen/$1.png"; }
