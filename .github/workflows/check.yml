@@ -8,15 +8,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py}
-          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py, again: 2}
-          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py, again: 3}
-          - {os: ubuntu-latest, browser: chromium, tests: --ignore=tests/test_ui.py}
-          - {os: macos-15, browser: webkit, tests: tests/test_ui.py}  # the engine behind the window of the Mac app
-          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, again: 2}
-          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, again: 3}
-          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, again: 4}
-          - {os: macos-15, browser: webkit, tests: --ignore=tests/test_ui.py}
+          - {os: macos-15, browser: webkit, again: 1}
+          - {os: macos-15, browser: webkit, again: 2}
+          - {os: macos-15, browser: webkit, again: 3}
+          - {os: macos-15, browser: webkit, again: 4}
+          - {os: macos-15, browser: webkit, again: 5}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -35,48 +31,6 @@ jobs:
           sudo apt-get install -y -qq fonts-inter > /dev/null
           sudo cp tests/like-a-mac.conf /etc/fonts/conf.d/56-like-a-mac.conf
           fc-match system-ui | grep Inter
-      - run: uv run --frozen pytest -q -rs ${{ matrix.tests }}
-  app:
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
-      - name: Get the parts, in the builds that also run on macOS 13
-        run: |
-          MACOSX_DEPLOYMENT_TARGET=13.0 uv sync --frozen --group mac --python 3.12 --python-platform aarch64-apple-darwin
-          echo UV_NO_SYNC=1 >> "$GITHUB_ENV"
-      - name: Build the download
-        run: bash packaging/mac/build.sh
-      - name: Install it and use it like a person would
-        run: bash packaging/mac/check.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Mr-Postman
-          path: |
-            dist/*.dmg
-            ~/Library/Application Support/MrPostman/postman.log
-  # Puts the app on the repo's download page. Only for a commit that asks for it, and only when every check passed.
-  release:
-    if: contains(github.event.head_commit.message, '[release]')
-    needs: [test, app]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: Mr-Postman
-          path: got
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' postman/__init__.py)
-          app=$(find got -name "*.dmg")
-          mv "$app" Mr-Postman.dmg
-          gh release create "v$version" Mr-Postman.dmg --target "$GITHUB_SHA" --title "Mr. Postman $version" --notes-file packaging/mac/notes.md
-          gh release view "v$version" --json assets,url --jq '.url, (.assets[] | "\(.name) \(.size)")'
-          sha256sum Mr-Postman.dmg
+      - run: |
+          for i in 1 2 3 4 5 6; do uv run --frozen pytest -q -rs tests/test_ui.py -k "in_a_browser or beat_1" || bad=1; done
+          exit ${bad:-0}

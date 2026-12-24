@@ -228,6 +228,7 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => wrong.push(e.message));
     page.on('console', m => m.type() === 'error' && !/status of 404/.test(m.text()) && wrong.push(m.text() + ' ' + m.location().url)); // no pictures here
+    page.on('requestfailed', r => console.error('LOST', width, new Date().toISOString().slice(17), r.method(), r.url(), r.resourceType(), r.failure()?.errorText, JSON.stringify(r.headers().range || '')));
     await page.addInitScript(() => {
       window.starts = []; const start = AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start = function (t, from) { starts.push({ t, from, now: this.context.currentTime, first: beat.a.first_downbeat }); return start.apply(this, arguments); };
@@ -293,6 +294,7 @@ def in_browser(script: str, base: str, engine: str | None = None) -> str:
         assert not asked, f"{engine} is not here"
         pytest.skip("needs Node with Playwright")
     done = subprocess.run(["node", "-e", script, "x", base, engine], capture_output=True, text=True, timeout=90)
+    print(done.stderr)
     assert done.returncode == 0, done.stderr
     return done.stdout
 
