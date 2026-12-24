@@ -1,0 +1,8 @@
+# What the program needs on the phone. No scipy, keyring, tzlocal and imageio-ffmpeg: see postman/dsp.py, secrets.py and androidapp.py.
+numpy==2.6.0rc1
+pillow==13.1.0.dev0
+httpx==0.29.0
+starlette==1.11.2
+uvicorn==0.58.0
+python-multipart==0.0.37
+tzdata==2026.6
