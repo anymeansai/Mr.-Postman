@@ -1,0 +1,151 @@
+"""The Android app: the same local program, on a thread of the app instead of a process of its own (see android/).
+
+Everything that is different on a phone is in here, so the rest of the program does not have to know. `phone` is the app's
+side of it, `Program` in android/src/main/kotlin.
+"""
+import logging
+import os
+import secrets
+import threading
+import time
+import webbrowser
+from zoneinfo import ZoneInfo
+
+from postman import __main__ as desk
+from postman.engine import Engine, Refused, clean_name
+
+log = logging.getLogger("postman")
+_engine = _server = None
+
+
+class Awake:
+    """Tells the app when something is being made or sent, so that the phone does not doze off in the middle of it."""
+
+    def __init__(self, phone):
+        self._phone, self._lock, self._users = phone, threading.Lock(), 0
+
+    def __enter__(self):
+        self._count(1)
+
+    def __exit__(self, *_):
+        self._count(-1)
+
+    def _count(self, more: int) -> None:
+        with self._lock:
+            self._users += more
+            self._phone.busy(self._users > 0)
+
+
+class Browser(webbrowser.BaseBrowser):
+    def __init__(self, phone):
+        super().__init__("phone")
+        self._phone = phone
+
+    def open(self, url, new=0, autoraise=True):
+        self._phone.browse(url)
+        return True
+
+
+class PhoneEngine(Engine):
+    def __init__(self, phone):
+        super().__init__()
+        self._phone, self.awake = phone, Awake(phone)
+
+    @property
+    def tz(self):
+        return ZoneInfo(self._phone.zone())  # asked each time: a phone travels
+
+    def open(self, body: dict) -> dict:
+        """There are no folders to look into on a phone. A finished video goes where its other films are instead."""
+        if body.get("what") != "save":
+            return super().open(body)
+        file = self.video_file(body.get("id"), "path")
+        if not file or not os.path.isfile(file):
+            raise Refused("The video file is gone. Press New version to make it again.", 404)
+        self._phone.save(str(file), clean_name(os.path.basename(file), "video.mp4"))
+        return {"ok": True}
+
+    def finish_youtube(self, query: dict) -> dict:
+        """The browser lies over the app now. When all went well nobody has to look for the way back."""
+        info = super().finish_youtube(query)
+        if info.get("ok"):
+            self._phone.front()
+        return info
+
+
+def start(phone, home: str, data: str, ffmpeg: str) -> int:
+    """Comes back with the port once the page can be opened."""
+    global _engine, _server
+    os.environ.update(MRPOSTMAN_HOME=home, MRPOSTMAN_DATA=data, MRPOSTMAN_FFMPEG=ffmpeg)
+    import uvicorn
+
+    from postman.server import create_app
+
+    lock = desk._take_lock()
+    if lock is None:
+        raise RuntimeError("another copy is running")
+    desk._start_log()
+    webbrowser.register("phone", None, Browser(phone), preferred=True)
+    engine = _engine = PhoneEngine(phone)
+    token = engine.store.setting("_token")  # kept, so a page left open still works after a restart
+    if not token:
+        token = secrets.token_urlsafe(32)
+        engine.store.set_setting("_token", token)
+    sock = desk._open_port(desk.PORT)
+    port = sock.getsockname()[1]
+    server = _server = uvicorn.Server(uvicorn.Config(
+        create_app(engine, port, token, stop), log_config=None, access_log=False, server_header=False, lifespan="off",
+        timeout_graceful_shutdown=2))
+
+    def run() -> None:
+        with lock:
+            engine.start()
+            try:
+                server.run(sockets=[sock])
+            except BaseException:
+                log.exception("the server stopped")
+            finally:
+                engine.stop()
+        phone.closed()
+
+    threading.Thread(target=run, name="postman").start()
+    threading.Thread(target=_tell_parts, name="parts", daemon=True).start()
+    return port
+
+
+def stop() -> None:
+    if _server:
+        _server.should_exit = True
+
+
+def leave() -> None:
+    """The person has swiped the app away. What is being made or sent is finished first, then it closes."""
+    def wait() -> None:
+        while not _engine._phone.seen():
+            jobs = _engine.state()["jobs"]
+            if not (jobs["rendering"] or jobs["queued"] or jobs["sending"]):
+                return stop()
+            time.sleep(5)
+
+    threading.Thread(target=wait, name="leave", daemon=True).start()
+
+
+def _tell_parts() -> None:
+    """Into the log: what this copy is made of. The first thing to know when somebody says that it does not work."""
+    import platform
+    import sqlite3
+    import ssl
+
+    import numpy
+    import PIL
+    from PIL import features
+
+    from postman import VERSION, ff
+
+    time.sleep(3)  # after the page
+    tool = ff._call(["-version"], 20, stdout=-1).stdout.decode("utf-8", "replace").splitlines() or ["does not start"]
+    text = (f"Mr. Postman {VERSION}, Python {platform.python_version()} {platform.machine()}, pages of {os.sysconf('SC_PAGE_SIZE')}, "
+            f"numpy {numpy.__version__}, Pillow {PIL.__version__} with FreeType {features.version('freetype2')}, "
+            f"jpg {features.check('jpg')}, webp {features.check('webp')}, SQLite {sqlite3.sqlite_version}, {ssl.OPENSSL_VERSION}, {tool[0]}")
+    log.info(text)
+    print(text, flush=True)

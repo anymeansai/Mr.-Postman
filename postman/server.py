@@ -24,7 +24,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from postman import VERSION
+from postman import DEVICE, VERSION
 from postman.engine import Engine, Refused, plain
 from postman.store import new_id
 
@@ -255,6 +255,8 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
             return small_page("A part is missing",
                               "The screen of Mr. Postman is not where it should be. Install Mr. Postman again.")
         page = page.replace("__TOKEN__", token)
+        if DEVICE != "Mac":  # the page is written for a Mac; what makes no sense elsewhere is marked .on-mac
+            page = re.sub(r"\bMac\b", DEVICE, page).replace("<html ", f'<html data-on="{DEVICE}" ', 1)
         return HTMLResponse(page, headers={"content-security-policy": policy(page), "cache-control": "no-store"})
 
     @route("GET", "/api/hello")

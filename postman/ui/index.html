@@ -40,6 +40,7 @@ svg.i { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: currentCo
 svg.p { width: 1.2em; height: 1.2em; flex: none; fill: currentColor; }
 :focus-visible { outline: 3px solid var(--hot); outline-offset: 3px; border-radius: 6px; }
 .sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[data-on=phone] .on-mac, html:not([data-on=phone]) .on-phone { display: none !important; } /* folders to open, and the phone's own gallery */
 .dim { color: var(--dim); }
 .small { font-size: .9rem; }
 #skip:focus { position: fixed; z-index: 90; top: 10px; left: 10px; width: auto; height: auto; margin: 0; clip-path: none; }
@@ -561,6 +562,7 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
 <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
 <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
 <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 5H5v14h14v-4M13 4h7v7M20 4l-9 9"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></symbol>
 <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.7 2.2c-.9.5-1.2.9-1.2 1.8M12 16.7v.1"/></symbol>
 <symbol id="i-stamp" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM4 7l8 6 8-6"/></symbol>
 <symbol id="i-photo" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
@@ -668,7 +670,7 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
       <div class="card stack" id="c-opts" data-err>
         <div class="row between"><div class="row" id="c-folder">
           <label class="btn" style="position:relative"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add clips<input type="file" id="f-clips" accept="video/*,.mov,.mp4,.m4v" multiple class="sr"></label>
-          <button class="btn quiet" id="c-open"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Open the folder</button>
+          <button class="btn quiet on-mac" id="c-open"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Open the folder</button>
         </div>
         <div class="row" id="c-pick"><button class="btn hot" id="c-choose">Choose clips</button></div>
         <label class="sw" id="c-mixrow"><span id="c-mixt">Mix in stock clips too</span><input type="checkbox" id="c-mix"></label></div>
@@ -684,7 +686,7 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
         <div class="card stack" style="margin-top:12px">
           <div class="tight" data-err>
             <label class="field"><span>Clips from Pexels</span><input type="text" id="px-term" maxlength="80" placeholder="Search word, like: forest fog" autocomplete="off"></label>
-            <div class="row"><button class="btn" id="px-find"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg>Find clips on Pexels</button><button class="btn" id="px-add"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add what I downloaded</button></div>
+            <div class="row"><button class="btn" id="px-find"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg>Find clips on Pexels</button><button class="btn on-mac" id="px-add"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add what I downloaded</button></div>
           </div>
         </div>
       </details>
@@ -946,8 +948,8 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
 </main>
 
 <footer>
-  <span class="grow" id="foot-home"></span>
-  <button class="link" id="foot-videos">Open my videos</button>
+  <span class="grow on-mac" id="foot-home"></span>
+  <button class="link on-mac" id="foot-videos">Open my videos</button>
   <button class="link" id="foot-quit">Close Mr. Postman</button>
 </footer>
 
@@ -1184,6 +1186,17 @@ function arrive() {
   if (S && zone !== S.timezone) refresh(); // the reload waited for this
 }
 addEventListener('hashchange', arrive);
+// The back button of a phone: closes what is open, then goes one page back. False: nothing is left, and the app goes out of sight.
+function phoneBack() {
+  const open = all('dialog[open]').at(-1), { view, extra } = route();
+  if (open) open.close();
+  else if (extra && editor.d?.sel) editor.select(null);
+  else if (extra) go(extra.startsWith('edit') ? editor.back : view);
+  else if (view !== 'make') go('make');
+  else if (M.song) $('m-bar').querySelector('.btn:last-child').click(); // "Change", back to the songs
+  else return false;
+  return true;
+}
 $('burger').onclick = () => $('menu').showModal();
 $('menu').addEventListener('click', e => { if (e.target.closest('a')) $('menu').close(); });
 document.addEventListener('click', e => { if (e.target.closest('[data-close]')) e.target.closest('dialog').close(); });
@@ -1937,7 +1950,8 @@ function makeCard(video) {
     h('div', { class: 'foot' }, h('span', { class: 'no' }),
       h('button', { class: 'btn quiet', onclick: () => editor.open(id) }, 'Edit'),
       h('button', { class: 'btn icon quiet', title: 'New version', 'aria-label': 'New version', onclick: e => run(e.currentTarget, () => remix(id)) }, icon('shuffle')),
-      h('button', { class: 'btn icon quiet', title: 'Delete', 'aria-label': 'Delete', onclick: e => run(e.currentTarget, () => removeVideo(id)) }, icon('trash'))));
+      h('button', { class: 'btn icon quiet', title: 'Delete', 'aria-label': 'Delete', onclick: e => run(e.currentTarget, () => removeVideo(id)) }, icon('trash')),
+      h('button', { class: 'btn icon quiet on-phone', title: 'Save to my phone', 'aria-label': 'Save to my phone', onclick: e => run(e.currentTarget, async () => { await call('POST', '/api/open', { what: 'save', id }); toast('Saved. It is with your other videos now.'); }) }, icon('save'))));
   return card;
 }
 function patchCard(card, v, no) {
@@ -1952,7 +1966,7 @@ function patchCard(card, v, no) {
   txt(wait.firstElementChild, { queued: 'Up next', rendering: 'Making it', failed: "This one didn't work" }[v.status]);
   wait.querySelector('i').style.width = percent(v.progress) + '%';
   show(card.querySelector('.seen'), wasSeen(v)); txt(card.querySelector('.no'), no);
-  attr(edit, 'aria-label', `Edit video ${no}`); txt(edit, onCalendar(v) ? 'Open' : 'Edit'); show(mix, !making(v) && !onCalendar(v)); attr(mix, 'aria-label', `New version of video ${no}`);
+  attr(edit, 'aria-label', `Edit video ${no}`); txt(edit, onCalendar(v) ? 'Open' : 'Edit'); show(mix, !making(v) && !onCalendar(v)); attr(mix, 'aria-label', `New version of video ${no}`); show(card.querySelector('.on-phone'), ready);
   if (v.status === 'failed') { if (card.dataset.why !== v.error) { card.dataset.why = v.error || ''; clearError(play).append(errorLine(v.error || 'Press New version to try again.')); } }
   else if ('why' in card.dataset) { delete card.dataset.why; clearError(play); }
 }
