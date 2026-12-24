@@ -5,7 +5,6 @@ MRPOSTMAN_BROWSER picks the engine: chromium when it is not set, webkit is what 
 that was asked for by name and is missing is a failure, so nothing is skipped without anybody noticing.
 """
 
-import contextlib
 import io
 import json
 import os
@@ -228,7 +227,7 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
     const page = await browser.newPage({ viewport: { width, height: 800 } }), wrong = [];
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => wrong.push(e.message));
-    page.on('console', m => m.type() === 'error' && !/status of 404/.test(m.text()) && wrong.push(m.text())); // no pictures here
+    page.on('console', m => m.type() === 'error' && !/status of 404/.test(m.text()) && wrong.push(m.text() + ' ' + m.location().url)); // no pictures here
     await page.addInitScript(() => {
       window.starts = []; const start = AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start = function (t, from) { starts.push({ t, from, now: this.context.currentTime, first: beat.a.first_downbeat }); return start.apply(this, arguments); };
@@ -314,8 +313,10 @@ def pretend():
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            with contextlib.suppress(ConnectionError):  # the page went on without it
+            try:
                 self.wfile.write(body)
+            except ConnectionError as e:  # the page went on without it
+                print("not sent:", self.command, self.path, e)
 
         def do_GET(self):
             path = self.path.split("?")[0]
@@ -632,11 +633,11 @@ def test_beat_1_is_here(pretend):
 
   // While it plays a finger is late, so there the nearest measured beat is meant.
   const whole = async (shift, what) => { const off = ((await view()).first - first - shift) / len; near(off, Math.round(off), 0.002, what); };
-  await page.click('#b-play'); await page.waitForTimeout(400); const before = (await asked('/api/songs/s1/beat')).length; await page.click('#b-tap'); await still(); assert((await view()).playing);
+  const tap = (late, from = first) => page.evaluate(late => new Promise(ok => { const spin = () => { const x = (beat.ear() - late.first) / late.len; if (Math.abs(x - Math.round(x) - late.by / late.len) < 0.03) { $('b-tap').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); $('b-tap').click(); ok(); } else setTimeout(spin, 2); }; spin(); }), { by: late, first: from, len });
+  await page.click('#b-play'); await page.waitForTimeout(400); const before = (await asked('/api/songs/s1/beat')).length; await tap(0.05, first + 0.11); await still(); assert((await view()).playing);
   const sent = (await asked('/api/songs/s1/beat')).slice(before); assert.equal(sent.length, 1); assert.deepEqual(Object.keys(sent[0]), ['downbeat']); await whole(0.11, 'whole beats');
 
   // When the measured beats are half a beat beside the drums, none of them can be meant: then it is the drum next to the finger.
-  const tap = late => page.evaluate(late => new Promise(ok => { const spin = () => { const x = (beat.ear() - late.first) / late.len; if (Math.abs(x - Math.round(x) - late.by / late.len) < 0.03) { $('b-tap').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); $('b-tap').click(); ok(); } else setTimeout(spin, 2); }; spin(); }), { by: late, first, len });
   for (const late of [0.04, -0.03]) {
     await page.evaluate(t => beat.place(t), first + len / 2); await whole(len / 2, 'half a beat beside'); await tap(late); await still(); await whole(0, `the drum, tapped ${late} s beside it`);
     await page.evaluate(t => beat.place(t), first); await tap(late * 2); await still(); await whole(0, 'right lines stay right');
@@ -1541,8 +1542,10 @@ class Studio:
         web.send_header("Content-Type", "video/mp4")
         web.send_header("Content-Length", str(last + 1 - first))
         web.end_headers()
-        with contextlib.suppress(ConnectionError):  # the page changed its mind
+        try:
             web.wfile.write(data[first:last + 1])
+        except ConnectionError as e:  # the page changed its mind
+            print("not sent:", web.path, asked and asked[0], e)
         return True
 
     def show(self, web, path):

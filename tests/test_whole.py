@@ -42,7 +42,7 @@ BEAT = 60 / 174
 # No two of one row are equally bright: some videos come out in black and white, and a cut has to be seen there too.
 # None is nearly white, or the white flash on the drop would not be seen after it.
 COLOURS = ("e02020", "20c030", "2030e0", "e0d020", "d020d0", "20d0d0", "f0a020", "101010")
-STOCK = ("702090", "a0e060", "4070c0", "f0c0d0")
+STOCK = ("702090", "a0e060", "4070c0", "301020")  # four that also differ in black and white
 SIZES = ("360x640", "640x360", "540x960", "400x400")  # upright, wide, sharp, square
 
 # The real program, told where its four outside addresses are.
@@ -262,7 +262,8 @@ def check_on_the_beat(file, song, one, drop, segments):
     assert good, "\n".join(  # which frames, how far off, and what was seen around them
         [f"{file.name}: starts at {start:.3f}, drop at frame {hit_at}, changes {changes.tolist()}, meant {meant}"]
         + [f"frame {c} is {x * 1000:.0f} ms off: {seen[c - 2:c + 3].round().tolist()}" for c, x in zip(cuts, off) if x > 1 / 60])
-    assert hit_at in cuts or not 0 < hit_at < len(seen), "the drop has its own cut"  # unless the video begins with it
+    assert hit_at in cuts or not 0 < hit_at < len(seen), (  # the drop has its own cut, unless the video begins with it
+        f"no cut on frame {hit_at}, the drop: {seen[hit_at - 2:hit_at + 5].round().tolist()}, changes {changes.tolist()}, meant {meant}")
     assert abs(len(heard) / 22050 - len(seen) / 30) < 0.05  # sound and picture stop together
 
 
@@ -382,7 +383,7 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert remembered["tiktok"]["account"] == program.state()["connections"]["tiktok"]["account"]
 
     # One more, from stock clips, posted right now. Each service makes the post and the program dies there and then.
-    stock = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 1, "mode": "stock",
+    stock = program.ask("POST", "/api/batches", {"song_id": song["id"], "count": 1, "mode": "stock", "transitions": ["cut"],
                                                  "stock_term": "neon street"})["video_ids"]
     (third,) = program.finished(stock)
     assert {w["caption"] for w in third["captions"].values()} == {"Night Bus is out"}  # kept from the last one, like its tag
