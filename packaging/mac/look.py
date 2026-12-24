@@ -141,7 +141,7 @@ def edit():
     then = js("return editor.d.view.start_bar")
     check("another part of the song can be pressed", then > bar, [bar, then])
     picture("editor other part")
-    js("document.querySelector('#ed-video').pause(); return 1")
+    js("editor.stop(); return 1")
     check("everything is saved by the way", js("return document.querySelector('#ed-undo').disabled") is False)
 
 

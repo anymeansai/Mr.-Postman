@@ -1981,7 +1981,7 @@ const thumbUrl = v => `/api/videos/${v.id}/thumb?v=${version(v)}.${v.picture || 
 let playing = null; // the one video that is allowed to play
 function stopVideos() {
   if (playing) { playing.el.pause(); playing.el.remove(); playing.card.removeAttribute('data-on'); playing.card.querySelector('.line').style.width = '0'; playing.card.querySelector('.play use').setAttribute('href', '#i-play'); playing = null; }
-  $('ed-video').pause();
+  editor.stop();
 }
 function playCard(card, id) {
   if (playing?.id === id) {
@@ -2137,7 +2137,7 @@ const editor = {
   },
   enter(v) {
     const d = this.d = this.desk(v.id);
-    Object.assign(d, { stamp: '', tool: null, zoom: 1, source: null, at: 0, drawn: '', goOn: false, until: null, due: null });
+    Object.assign(d, { stamp: '', tool: null, zoom: 1, source: null, at: 0, drawn: '' });
     all('.err', $('r-edit')).forEach(e => e.remove()); this.menu(false); $('tl-box').scrollLeft = 0; show($('ed-held'), false);
     this.tab = this.tab || PLATFORMS[0]; $('ed-tag').value = '';
     const el = $('ed-video'); el.pause(); el.removeAttribute('src'); el.removeAttribute('poster'); el.load(); show($('ed-still'), false);
@@ -2145,7 +2145,7 @@ const editor = {
     if (this.back === 'review') R.batch = v.batch_id;
   },
   leave() {
-    const d = this.d; letGo(); this.d = null; this.going = null; $('ed-video').pause(); clearTimeout(this.timer);
+    const d = this.d; letGo(); this.d = null; this.going = null; this.stop(); clearTimeout(this.timer); this.forget = setTimeout(() => { this.song = null; }, 60000);
     this.tidy(d, 1);
     if (!videoOf(d.id)) return this.desks.delete(d.id); // deleted: there is nothing left to save
     this.keep(d).then(again => again && toast("Saved. I'm making the full version now."), e => toast(`Not saved yet: ${e.message}`));
@@ -2180,13 +2180,13 @@ const editor = {
   take(video) { if (video?.id) { S.videos = S.videos.map(v => v.id === video.id ? video : v); lastText = ''; } },
   // What was pressed stays as pressed until the last answer is here, so nothing jumps back in between.
   async change(d, body) {
-    this.going = null; d.sending++; d.turn++; d.played = 0; d.saved = false; this.paint();
+    this.going = null; d.sending++; d.turn++; d.played = 0; d.saved = false; if (body.undo && grip?.d !== d) d.start = d.long = null; this.paint();
     const send = () => {
       const now = d.next || d.view; if (body.undo && !now?.can_undo) return now; // pressed once more than there was to take back
       return call('POST', `/api/videos/${d.id}/edit`, ['undo', 'segment', 'section', 'sections'].some(k => k in body) ? { ...body, n: now?.n } : body); // "picture 5" may be another one since it was changed in a second window
     };
     try { return d.next = await this.write(send); }
-    catch (e) { d.lost = true; d.due = null; throw e; }
+    catch (e) { d.lost = true; throw e; }
     finally {
       if (!--d.sending) { d.view = d.next || d.view; d.next = null; this.landed(d); if (d.lost) this.load(d); d.lost = false; }
       this.paint(); this.follow(d);
@@ -2337,57 +2337,176 @@ const editor = {
     toast(changed === 0 ? 'They all had it already' : { caption: `The caption is on ${many} now`, title: `The title is on ${many} now`, tags: `The tags are on ${many} now`, cover: `${many} got this kind of cover`, words: `${many} got this text. I'm making that now.`, art: `${many} got the artwork like this. I'm making that now.`, look: `${many} got this filter. I'm making that now.` }[what]);
   },
 
-  /* ----- the film ----- */
-  get playing() { return !$('ed-video').paused && !$('ed-video').ended; },
-  toggle() {
-    const el = $('ed-video'), d = this.d; if (!d?.source) return;
-    if (this.playing || d.goOn || d.due) return this.stop();
-    if (el.duration && el.currentTime > el.duration - 0.1) el.currentTime = 0;
-    d.until = null; clearError($('ed-big')); el.play().catch(() => {});
-  },
-  stop() { const { d } = this; if (d) { d.goOn = false; d.due = d.until = null; } $('ed-video').pause(); },
-  // From second t of the video. With "until" it stops there, and the line is back at t.
+  /* ----- the film, and the song under it ----- */
+  // Two things can make the sound: the film, or the song itself. Another start, length or cuts need another film, and that takes seconds. The song is there
+  // inside the press. Meanwhile the old film goes on without a sound (its cuts fall on the beat as well), and the new one, when it is here, first runs along
+  // without a sound too, a little faster or slower, until it is at the same moment as the song. Only then it takes over what is heard.
+  // The rest of the page calls playFrom, hear, seek, toggle and stop, and asks "playing" and d.at. Nothing else may start or pause ed-video.
+  on: null, // it plays: { d, until, back, film }. film: that is what is heard now. Without that, and without a tune, it waits for one of them
+  tune: null, // the song while it sounds: { node, gain, from, t, at, stop }: second `t` of the video, which is from + t in the song, sounds at `at` on the clock of the sound card
+  song: null, // the song of this video, read when the editor opens: { id, rate, sides }
+  late: 0.03, // how long the film takes from play() to its first picture that moves. Learned on the way
+  get playing() { return !!this.on; },
+  toggle() { const { d } = this; if (this.on) this.stop(); else if (d?.source) this.playFrom(d.at > this.long(d) - 0.1 ? 0 : d.at); },
+  // From second t of the video as it is on the screen now. With `until` it stops there, and the line goes back to t.
   playFrom(t, { until = null } = {}) {
-    const { d } = this; if (!d) return; this.seek(t); d.due = null; if (!d.source) return; d.until = until == null ? null : { from: d.at, to: until };
-    clearError($('ed-big')); if (!this.playing) $('ed-video').play().catch(() => {});
+    const { d } = this; if (!d) return; if (!this.fits(d) || $('ed-video').readyState < 2) return this.hear(t, { until });
+    t = this.begin(d, t, until); this.hush(); this.roll(d, t); this.head();
   },
-  // The same, right after a change that needs another film. Other cuts have the same sound, so they are heard at once. Another part of the song waits for its film.
+  // The same, right after a change that needs another film (start, length, cuts, transitions), in the same press.
   hear(t = 0, { until = null } = {}) {
-    const { d } = this; if (!d) return; if (d.start == null && d.sung === d.view?.start_bar) return this.playFrom(t, { until });
-    this.stop(); this.seek(t); d.due = [t, { until }];
+    const { d } = this, el = $('ed-video'); if (!d) return;
+    const now = this.clock(), along = this.playing && Math.abs(t - now) < 0.1, { tune, on } = this; t = this.begin(d, t, until); requestAnimationFrame(() => { if (this.on) this.paint(); });
+    if (along && on.film && this.under(d)) return; // the film is heard up to here, and from here on the song
+    if (along && tune && Math.abs(tune.from - this.songAt(d)) < 0.01) this.shut(); // it sounds already, and nothing about that is another one
+    else if (!this.sing(d, along ? now : t, along)) { this.hush(); if (this.fits(d) && el.readyState > 1) return this.roll(d, t); } // no song (yet): the film has it, or will have it
+    // Safari only lets a video start with sound when it was started in a press before. That is this one, and the film that comes later goes into the same <video>.
+    el.muted = true; if (d.source) el.play().catch(() => {}); else el.load();
+    if (along && this.tune && !el.seeking && Math.abs(el.currentTime - t) < 0.3) return; // it runs along already
+    if (d.source) el.pause(); if (el.readyState) el.currentTime = Math.min(t + (this.tune ? this.tune.lead : 0), el.duration - 0.05); // and it starts when the song gets there
+    this.head();
   },
-  catchUp(d) { if (d.view?.film?.state === 'failed') d.due = null; if (d.due && !d.sending && !d.soon.start && d.source === d.view?.film?.key) this.playFrom(...d.due); },
-  seek(t) {
-    const d = this.d, el = $('ed-video'); if (!d) return;
-    d.at = Math.max(0, Math.min(t, this.seconds(d) - 0.03));
+  stop() { // also what is still to come: a film that gets ready later does not start by itself
+    const { on, d } = this, el = $('ed-video'); if (!on) return el.pause();
+    on.d.at = Math.min(this.clock(), this.seconds(on.d)); this.on = null; this.hush(); cancelAnimationFrame(this.raf); el.pause(); el.playbackRate = 1; el.muted = false;
+    if (el.readyState && Math.abs(el.currentTime - on.d.at) > 0.04 && on.d.at < el.duration) el.currentTime = on.d.at;
+    playButtons(); clearTimeout(this.rest); this.rest = setTimeout(() => { if (!this.on && !beat.playing) beat.ctx?.suspend().catch(() => {}); }, 20000); // or the Mac never goes to sleep
+    if (d && d.id === editing()) this.paint();
+  },
+  seek(t) { // silent when it is stopped, and when it plays it goes on from there
+    const { d, on } = this, el = $('ed-video'); if (!d) return;
+    d.at = Math.max(0, Math.min(t, this.long(d) - 0.03)); if (on && (d.at < on.back || d.at > on.until)) on.until = null; // out of the part that was playing
+    if (this.tune) this.sing(d, d.at);
     if (el.readyState && !el.seeking) el.currentTime = d.at; else d.want = d.at; // while it is still looking up one place, only the latest wish counts
     this.head();
   },
   seconds(d) { return d.view ? d.view.frames / FPS : videoOf(d.id)?.duration || $('ed-video').duration || 1; },
   frame: d => between(0, Math.floor(d.at * FPS + 0.05), (d.view?.frames || 1) - 1),
+
+  long: d => d.long ?? editor.seconds(d), // what was asked for and is not answered yet counts as done
+  songAt(d) { return d.view && songOf(videoOf(d.id)?.song_id)?.analysis ? this.slice(d).from : null; }, // which second of the song is the first one of the video
+  fits(d) { // is the film that is there the one of what is on the screen?
+    const { source, view } = d; if (!source || d.start != null || d.long != null) return false;
+    return source.startsWith('file') ? onCalendar(videoOf(d.id)) || !view || view.film?.state === 'failed' : !d.sending && source === view?.film?.key;
+  },
+  clock() { // the one clock: which second of the video is heard right now
+    const { tune, shown, on } = this, el = $('ed-video'); if (tune) return Math.max(tune.t, tune.t + this.ear() - tune.at);
+    if (!on?.film || el.readyState < 2) return (on?.d || this.d)?.at ?? 0;
+    return shown != null && Math.abs(el.currentTime - shown) < 0.25 ? shown : el.currentTime; // the picture that is really on the screen, where the browser can tell
+  },
+  ear() { // on the clock of the sound card, a little behind it: that is how long the speakers need
+    const c = beat.ctx, o = c.getOutputTimestamp?.(), about = c.currentTime - (c.outputLatency || c.baseLatency || 0), t = o?.performanceTime > 0 ? o.contextTime + (performance.now() - o.performanceTime) / 1000 : about;
+    return Math.abs(t - about) < 0.5 ? Math.min(c.currentTime, t) : about; // some WebKits give a stamp from another clock, seconds away
+  },
+  begin(d, t, until) {
+    if (playing) stopVideos(); clearError($('ed-big')); clearTimeout(this.rest); t = between(0, t, Math.max(0, this.long(d) - 0.05));
+    const c = beat.ctx ||= new AudioContext({ latencyHint: 'interactive' }); c.resume().catch(() => {}); // always in the press, also when only the film plays: the song may be needed later
+    this.on = { d, until, back: t }; d.at = t; playButtons(); cancelAnimationFrame(this.raf); this.raf = requestAnimationFrame(() => this.run()); return t;
+  },
+  finished() { const { d, until, back } = this.on, end = this.long(d); this.stop(); if (d !== this.d) return; if (until != null) return this.seek(back); d.at = end; this.head(); },
+  run() { // while it plays. The next one is asked for first, so the line goes on whatever happens here
+    const { on, d, tune } = this; if (!on) return; if (on.d !== d) return this.stop();
+    this.raf = requestAnimationFrame(() => this.run()); const t = this.clock(), end = tune ? tune.stop : on.until;
+    d.at = t < d.at && t > d.at - 0.1 ? d.at : t; // the film counts in pictures: never a hair back when it takes over
+    if (end != null && t >= end - 0.01) return this.finished();
+    this.head(); if (!tune) return;
+    if (beat.ctx.state !== 'running' && performance.now() - tune.since > 1000) { this.hush(); on.noSong = true; if (this.fits(d)) this.roll(d, d.at); return; } // this computer lets no song out: then the film alone
+    this.march(d, t);
+  },
+
+  /* the song */
+  async listen(d) { // read before anybody presses. As whole numbers, that is half as big: 60 MB for six minutes
+    const { song_id: id } = videoOf(d.id), a = songOf(id)?.analysis, { song } = this; clearTimeout(this.forget); if (!a || song?.id === id && !(song.lost && song.d !== d)) return;
+    const mine = this.song = { id, d }, breathe = () => new Promise(ok => setTimeout(ok)); if (a.duration > 900) return; // a whole evening does not fit
+    try {
+      const res = await fetch(`/api/songs/${id}/audio`); if (!res.ok) throw new Error(`no song: ${res.status}`);
+      const sound = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await res.arrayBuffer()), sides = [];
+      for (let n = 0; n < Math.min(2, sound.numberOfChannels); n++) {
+        const from = sound.getChannelData(n), to = new Int16Array(from.length); sides.push(to);
+        for (let i = 0; i < to.length;) { for (const end = Math.min(to.length, i + 2e6); i < end; i++) to[i] = between(-1, from[i], 1) * 32767; await breathe(); if (this.song !== mine) return; }
+      }
+      Object.assign(mine, { rate: sound.sampleRate, sides });
+      if (this.on && !this.tune && !this.on.film) this.sing(this.on.d, this.on.d.at); // pressed already
+    } catch (e) { mine.lost = true; console.info(e.message); } // the film has its sound anyway, only later
+  },
+  piece(d) { // the stretch of the song that lies under this video
+    const { song } = this, from = this.songAt(d), long = this.long(d), had = song?.piece; if (!song?.sides || song.id !== videoOf(d.id)?.song_id || from == null) return null;
+    if (had && had.from === from && had.long >= long) return had;
+    const first = Math.round(from * song.rate), n = Math.min(Math.round(long * song.rate), song.sides[0].length - first); if (n < 1) return null;
+    const buffer = new AudioBuffer({ numberOfChannels: song.sides.length, length: n, sampleRate: song.rate }); let top = 1;
+    song.sides.forEach((side, i) => { const to = buffer.getChannelData(i); for (let k = 0; k < n; k++) { const x = side[first + k]; to[k] = x / 32768; if (x > top) top = x; else if (-x > top) top = -x; } });
+    return song.piece = { from, long, buffer, loud: Math.min(1, 0.891 * 32768 / top) }; // the film turns a loud song down a little, by as much: postman/render.py, CEILING
+  },
+  sing(d, t, along) { // along: t is what is heard at this moment, and it goes on from there
+    const it = !this.on.noSong && this.piece(d), c = beat.ctx; if (!it) return false; const at = c.currentTime + 0.02; if (along) t += at - this.ear(); if (t >= it.long) return false;
+    const node = new AudioBufferSourceNode(c, { buffer: it.buffer }), gain = new GainNode(c, { gain: 0 }), g = gain.gain; node.connect(gain).connect(c.destination);
+    g.setValueAtTime(0, at); g.linearRampToValueAtTime(it.loud, at + 0.01); this.hush(along ? at : 0); node.start(at, t);
+    node.onended = () => { if (this.tune?.node === node && this.clock() > this.tune.stop - 0.3) this.finished(); }; // in a tab in the background nothing else looks at the clock
+    this.tune = { node, gain, from: it.from, loud: it.loud, t, at, stop: null, since: performance.now(), look: 0, sum: 0, steady: 0, lead: this.late + 0.1 }; this.on.film = false; this.shut(); return true;
+  },
+  under(d) { // the film is heard, and the song goes on in its place. Silent from the moment on when the song has reached the ear
+    const el = $('ed-video'); if (!this.sing(d, el.currentTime, true)) return false;
+    const { tune } = this; setTimeout(() => { if (this.tune === tune) { el.muted = true; this.paint(); } }, (tune.at - this.ear()) * 1000 + 8); return true;
+  },
+  shut() { // when it stops: with the video, or with the part of it that was pressed
+    const { tune, on } = this, stop = on.until ?? this.long(on.d), g = tune.gain.gain; if (tune.stop === stop) return; tune.stop = stop;
+    const end = tune.at + stop - tune.t, now = Math.max(beat.ctx.currentTime, tune.at + 0.011); g.cancelScheduledValues(now); g.setValueAtTime(tune.loud, Math.max(now, end - (on.until == null ? 0.15 : 0.01))); g.linearRampToValueAtTime(0, Math.max(now + 0.005, end)); tune.node.stop(Math.max(now, end));
+  },
+  hush(at = 0, fade = 0.012) { // softly, or it clicks
+    const { tune } = this; if (!tune) return; this.tune = null; tune.node.onended = null;
+    const from = Math.max(at, beat.ctx.currentTime), g = tune.gain.gain; g.cancelScheduledValues(from); g.setValueAtTime(from < tune.at + 0.01 ? g.value : tune.loud, from); g.linearRampToValueAtTime(0, from + fade); tune.node.stop(from + fade + 0.005);
+  },
+  agree(d) { // Undo, a refusal, or an answer that moved the start as well: what is heard goes along with what is on the screen
+    const { on, tune } = this; if (!on || on.d !== d || d.sending || d.start != null || d.long != null) return; const from = this.songAt(d), was = tune ? tune.from : d.sung; if (from == null || was == null) return;
+    if (Math.abs(was - from) < 0.01) return tune && this.shut(); if (on.noSong || !this.piece(d)) return;
+    const { back } = on, t = this.clock(); this.hush(); this.hear(Math.min(t, this.long(d) - 0.1), on); this.on.back = back;
+  },
+
+  /* the film */
+  roll(d, t) { // with its own sound
+    const el = $('ed-video'); this.on.film = true; el.playbackRate = 1; el.muted = false; if (Math.abs(el.currentTime - t) > 0.01) { if (el.seeking) d.want = t; else el.currentTime = t; }
+    el.play().catch(e => { if (e.name === 'NotAllowedError' && this.on?.film) this.stop(); });
+  },
+  march(d, t) { // it runs along with the song. The right one takes over the sound as soon as both are at the same moment
+    const el = $('ed-video'), { tune, on } = this, off = el.currentTime - t, now = performance.now(), wait = ms => { tune.look = now + ms; tune.sum = tune.steady = 0; };
+    if (!el.muted) { if (now - tune.since > 250) el.muted = true; return; } // not both: some WebKits turn the sound on again by themselves
+    if (!d.source || el.readyState < 2 || el.seeking) return;
+    if (t > el.duration - 0.2) return el.paused || el.pause(); // shorter than what is heard: its last picture stays
+    if (off < -0.35 || off > 0.7) { tune.lead = Math.min(1.5, tune.lead * 1.5); el.pause(); el.playbackRate = 1; el.currentTime = Math.min(t + tune.lead, el.duration - 0.05); return; } // too far to catch up
+    if (el.paused) { if (off < this.late) { tune.fresh = off > this.late - 0.05; el.play().catch(() => {}); wait(150); } return; }
+    if (on.noFilm || !this.fits(d) || now < tune.look) return; tune.tries ||= now; // for the old one roughly is enough
+    tune.sum += off; if (++tune.steady < 6 && !(tune.steady > 2 && now - tune.look > 250)) return; const by = tune.sum / tune.steady, tight = between(0.012, (now - tune.tries - 2000) / 40000, 0.08); // on a slow computer better a hair off than never
+    if (tune.fresh) { tune.fresh = false; this.late = between(0, this.late - by, 0.4); }
+    if (Math.abs(by) > tight && tune.was && Math.abs(by) > tune.was / 2) { tune.was = 0; el.pause(); el.currentTime = Math.min(t + this.late + 0.25, el.duration - 0.05); return; } // where that does not help (some WebKits lose as much as they win): once more, begun as much earlier as it was late
+    if (Math.abs(by) > tight) { // a little faster or slower, for just as long as that needs
+      tune.was = Math.abs(by);
+      const ms = between(120, Math.abs(by) * 4000, 900); el.playbackRate = between(0.5, 1 - by * 1000 / ms, 1.8); setTimeout(() => { if (this.tune === tune) el.playbackRate = 1; }, ms); return wait(ms + 120);
+    }
+    el.muted = false; if (el.paused) { on.noFilm = true; el.muted = true; el.play().catch(() => {}); return; } // Safari does not want it to be heard: then the song has the sound to the end
+    on.film = true; on.over = now; this.hush(0, 0.03);
+  },
   // One player for the finished video and every film. The last picture stays up until the new one is there: no black gap. It goes on from the same place, with the sound if it was on.
   source(d, key, url, poster) {
     if (d.source === key) return;
-    const el = $('ed-video'), still = $('ed-still'); d.goOn = this.playing || d.goOn; if (d.goOn && !el.ended) d.at = el.currentTime; d.source = key; d.sung = d.view?.start_bar;
+    const el = $('ed-video'), still = $('ed-still');
+    if (url && (this.tune && !el.muted || this.on?.film && el.readyState > 1 && this.under(d))) return; // it is heard: first the song goes on in its place, and in a moment this comes again
+    if (this.on) { d.at = this.clock(); this.on.film = false; } d.source = key; d.sung = d.view?.start;
     if (el.videoWidth && el.readyState > 1) { still.width = el.videoWidth; still.height = el.videoHeight; still.getContext('2d').drawImage(el, 0, 0); show(still, true); }
     if (!url) { el.removeAttribute('src'); el.load(); show(still, false); return; }
     if (poster && !d.at) el.poster = poster; else el.removeAttribute('poster');
     el.src = url;
-    el.onloadeddata = () => { if (d !== this.d) return; d.want = null; if (d.at) el.currentTime = Math.min(d.at, el.duration - 0.05); else show(still, false); if (d.goOn) { d.goOn = false; el.play().catch(() => {}); } };
+    el.onloadeddata = () => {
+      if (d !== this.d) return; d.want = null; const { tune } = this, t = tune ? this.clock() + tune.lead : d.at; el.muted = !!tune;
+      if (t) el.currentTime = Math.min(t, el.duration - 0.05); else show(still, false); if (this.on && !tune) this.roll(d, el.currentTime);
+    };
   },
   head() { // the line that shows where you are, and what is on the picture there
-    const d = this.d; if (!d) return; const long = this.seconds(d); d.at = Math.min(d.at, long); // it can be shorter now
+    const d = this.d; if (!d) return; const long = this.long(d); d.at = Math.min(d.at, long); // it can be shorter now
     txt($('ed-time').firstChild, clock(d.at)); txt($('ed-time').lastChild, ` / ${clock(long)}`); const jump = $('tl-jump'), at = Math.round(d.at / long * 1000); if (jump.value !== String(at)) jump.value = at; fill(jump); attr(jump, 'aria-valuetext', `${clock(d.at)} of ${clock(long)}`); if (!d.view) return;
     const w = $('tl-in').clientWidth, x = Math.min(1, d.at * FPS / d.view.frames) * w, box = $('tl-box');
     $('tl-head').style.transform = `translateX(${x}px)`; attr($('tl-wave'), 'aria-valuenow', Math.round(d.at)); attr($('tl-wave'), 'aria-valuetext', `${clock(d.at)} of ${clock(long)}`);
     if (this.playing && d.zoom > 1 && (x < box.scrollLeft || x > box.scrollLeft + box.clientWidth - 24)) box.scrollLeft = x - 24;
     if (d.tool === 'song') this.songHead(d); this.live();
-  },
-  run() { // while it plays. "shown" is the picture that is really on the screen, where the browser can tell
-    const d = this.d, t = $('ed-video').currentTime; if (!d || !this.playing) return;
-    this.raf = requestAnimationFrame(() => this.run()); d.at = this.shown != null && Math.abs(t - this.shown) < 0.25 ? this.shown : t; // the next one is asked for first, so the line goes on whatever happens here
-    if (d.until && t >= d.until.to - 0.02) { const { from } = d.until; this.stop(); return this.seek(from); }
-    this.head();
   },
 
   /* ----- what lies on the film ----- */
@@ -2558,22 +2677,22 @@ const editor = {
     txt(b, !nextUp ? 'See the calendar' : going ? 'Almost there' : 'Next'); txt(rest, nextUp && !going ? ': where and when' : ''); txt(btn.lastElementChild, nextUp && !going && good.length > 1 || good.length < list.length && list.length > 1 ? `${good.length < list.length ? '' : 'all '}${plural(good.length, 'video')}` : ''); // one that did not work stays here
   },
   paintPicture(d, v, locked) {
+    if (!locked && d.view) this.listen(d); this.agree(d);
     const { view } = d, ready = v.status === 'ready', failed = v.status === 'failed', key = view?.film?.key, broken = !locked && view?.film?.state === 'failed' && !d.films.has(key);
     if (ready && (locked || !view && d.why || broken && !d.source)) this.source(d, `file ${version(v)}`, `/api/videos/${v.id}/file?v=${version(v)}`, thumbUrl(v)); // looking only, or no film to be had: the finished one
     else if (!locked && !d.sending && d.films.has(key)) this.source(d, key, d.films.get(key));
     else if (failed || locked && !ready) this.source(d, null);
     const none = !d.source, wait = $('ed-wait'), soon = $('ed-soon'), pill = $('ed-pill'), first = none && !failed && !broken; // first: it was never there yet
-    show(wait, failed || none && !view && !ready); show($('ed-big'), !none && !failed); $('tl-play').disabled = none || failed;
-    attr($('tl-play'), 'data-wait', first); show($('tl-made'), first); $('tl-made').style.width = percent(view ? 0.3 + (view.film?.progress || 0) * 0.7 : (v.progress || 0) * 0.3) + '%'; playButtons();
+    show(wait, failed || none && !view && !ready); show($('ed-big'), !none && !failed); const wait1 = first && !this.playing; $('tl-play').disabled = (none || failed) && !this.playing; // the song can be heard before the first film is there
+    attr($('tl-play'), 'data-wait', wait1); show($('tl-made'), wait1); $('tl-made').style.width = percent(view ? 0.3 + (view.film?.progress || 0) * 0.7 : (v.progress || 0) * 0.3) + '%'; playButtons();
     txt(wait.firstElementChild, failed ? v.error || "This one didn't work." : !planned(v) && S.jobs.message || 'Getting your video ready');
     show(wait.children[1], !failed); wait.children[1].classList.add('idle'); show($('ed-again'), failed);
     const part = none && view && !failed && (view.segments.findLast(s => s.at <= this.frame(d)) || view.segments[0]), src = part && thumbOf(part, v.song_id); // a first impression, and the texts can be moved already
     show(soon, !!src); if (src && soon.getAttribute('src') !== src) soon.src = src;
-    const busy = view && !locked && !failed && !broken && !d.films.has(key) && !d.sending;
+    const busy = view && !locked && !failed && !broken && (d.sending ? !!this.tune : !d.films.has(key));
     show(pill, !failed && (broken || busy)); attr(pill, 'data-bad', broken);
     txt(pill.firstElementChild, broken ? view.film.error || "That change didn't work. Press Undo." : none ? 'Getting your video ready' : 'Updating');
     show(pill.lastElementChild, !broken); pill.querySelector('i').style.width = percent(view?.film?.progress) + '%';
-    this.catchUp(d);
   },
   takeWords(d, v) { // news from the program, except for what is being typed
     const c = v.captions || {}, here = el => document.activeElement === $(el), mine = k => d.dirty.has(k);
@@ -2745,15 +2864,20 @@ const editor = {
 
   /* ----- the song ----- */
   slice(d) { // the piece of the song that is in the video, the way it was pressed last
-    const { view } = d, a = songOf(videoOf(d.id)?.song_id)?.analysis, bar = d.start ?? view.start_bar, seconds = d.long ?? view.frames / FPS, from = (a?.first_downbeat || 0) + bar * view.beat * 4;
-    return { a, bar, seconds, from, to: from + seconds, drop: (a?.drops || []).find(t => t >= from - 0.05 && t < from + seconds) };
+    const { view } = d, a = songOf(videoOf(d.id)?.song_id)?.analysis, one = (a?.beat || view.beat) * 4, seconds = this.long(d), long = seconds / one, late = Math.floor((view.drop_frame || 0) / FPS / one + 0.01); let bar = d.start ?? view.start_bar;
+    if (d.long != null) { // another length can need another start: never one that loses the drop, or runs out of the song. Like _start_for() and _last_start() in postman/planner.py
+      if (d.start == null && late > long * 2 / 3) bar += late - Math.max(1, Math.floor(Math.min(8, Math.max(2, 0.4 * long + 0.3), long * 2 / 3 + 1e-9)));
+      if (a) bar = between(0, bar, Math.max(0, Math.floor((a.duration - a.first_downbeat - seconds) / one + 0.001)));
+    }
+    const from = bar === view.start_bar && view.start != null ? view.start : (a?.first_downbeat || 0) + bar * one;
+    return { a, one, bar, seconds, from, to: from + seconds, drop: (a?.drops || []).find(t => t >= from - 0.05 && t < from + seconds) };
   },
   waves() { // the song in its row. It goes along while another start is being picked
     const d = this.d, view = d?.view, el = $('tl-wave'); if (!view || !el.clientWidth) return;
-    const { a, bar, from, to, drop } = this.slice(d), frame = d.start == null ? view.drop_frame : drop == null ? null : (drop - from) * FPS, share = (frame || 0) / view.frames;
+    const { a, bar, from, to, drop } = this.slice(d), frame = (d.start ?? d.long) == null ? view.drop_frame : drop == null ? null : (drop - from) * FPS, share = (frame || 0) / view.frames;
     const sig = [d.id, bar, view.frames, frame, el.clientWidth, el.clientHeight, devicePixelRatio].join(); // drawn again only when something about it changed
     if (d.drawn !== sig) { d.drawn = sig; drawCut(el, { ...view, drop_frame: frame }, a, from); }
-    show($('tl-drop'), frame != null); $('tl-drop').style.left = share * 100 + '%'; attr($('tl-drop'), 'data-late', share > 0.9); txt($('n-times'), a ? `${clock(from)} to ${clock(to)}` : '');
+    show($('tl-drop'), frame != null); $('tl-drop').t = frame / FPS; $('tl-drop').style.left = share * 100 + '%'; attr($('tl-drop'), 'data-late', share > 0.9); txt($('n-times'), a ? `${clock(from)} to ${clock(to)}` : '');
     attr(el, 'aria-valuemax', Math.round(this.seconds(d)));
   },
   paintSong(d) { // the whole song, with the piece that is in the video as a window over it
@@ -2763,14 +2887,14 @@ const editor = {
     for (let px = 1; px < w; px += 3) { const inside = px >= x(from) && px <= x(to), y = Math.max(1, (wave[Math.floor(px / w * wave.length)] || 0) * (H / 2 - 16)); g.fillStyle = inside ? BONE : '#656b7b'; g.fillRect(px, mid - y, 2, y * 2); }
     g.font = '600 11px system-ui'; const every = [15, 30, 60, 120, 300].find(s => x(s) > 74) || 600; for (let t = every; t < a.duration - every / 4; t += every) { const text = clock(t), wide = g.measureText(text).width; g.fillStyle = '#121419d0'; g.fillRect(x(t) - wide / 2 - 3, H - 15, wide + 6, 15); g.fillStyle = '#a9acb7'; g.fillText(text, x(t) - wide / 2, H - 4); }
     const drops = a.drops || []; for (const t of drops) { g.fillStyle = HOT; g.fillRect(x(t) - 1, 0, 2, H); }
-    sync($('sg-drops'), drops.map((t, i) => ({ t, i, next: drops[i + 1] ?? a.duration })), it => it.i, it => h('button', { type: 'button', onclick: () => { const { d } = this, t = it.t, { a } = this.slice(d); this.part(Math.round((t - a.first_downbeat) / (d.view.beat * 4)) - 2, true); this.hear(); } }), (b, it) => {
-      txt(b, drops.length > 1 ? `DROP ${it.i + 1}` : 'DROP'); b.style.left = share(it.t); b.style.maxWidth = share(it.next - it.t); attr(b, 'title', 'Start just before this drop'); attr(b, 'aria-label', `Start just before the drop at ${clock(it.t)}`);
+    sync($('sg-drops'), drops.map((t, i) => ({ t, i, next: drops[i + 1] ?? a.duration })), it => it.i, it => h('button', { type: 'button', onclick: e => { const { d } = this; this.part(barAt(d, e.currentTarget.t) - 2, true); this.hear(); } }), (b, it) => {
+      b.t = it.t; txt(b, drops.length > 1 ? `DROP ${it.i + 1}` : 'DROP'); b.style.left = share(it.t); b.style.maxWidth = share(it.next - it.t); attr(b, 'title', 'Start just before this drop'); attr(b, 'aria-label', `Start just before the drop at ${clock(it.t)}`);
     });
     const part = $('sg-part'); part.style.left = share(from); part.style.width = `max(8px, ${share(seconds)})`; this.songHead(d);
     const words = `${clock(from)} to ${clock(to)}`, news = drop == null ? 'No drop in it' : drop - from < 1 ? 'Starts on the drop' : `The drop comes after ${Math.round(drop - from)} s`; txt($('ed-part-t').firstChild, words); txt($('ed-part-t').lastChild, news);
     attr(el, 'aria-valuemax', view.last_start_bar); attr(el, 'aria-valuenow', bar); attr(el, 'aria-valuetext', `${words}. ${news}`); $('sg-early').disabled = bar <= 0; $('sg-late').disabled = bar >= view.last_start_bar;
-    const now = d.long ?? view.seconds ?? view.frames / FPS, most = view.most_seconds ?? 60, one = LENGTHS.find(s => Math.abs(s - now) < 0.05), other = d.other || one == null;
-    if (!d.sending) pick('ed-len', other ? 'other' : String(one)); for (const r of all('input[name=ed-len]')) r.disabled = Number(r.value) > most + 0.05; show($('ed-secs-l'), other);
+    const now = seconds, most = view.most_seconds ?? 60, one = LENGTHS.find(s => Math.abs(s - now) < 0.05), other = d.other || one == null;
+    pick('ed-len', other ? 'other' : String(one)); for (const r of all('input[name=ed-len]')) r.disabled = Number(r.value) > most + 0.05; show($('ed-secs-l'), other);
     $('ed-secs').max = Math.min(60, Math.floor(most)); if (document.activeElement !== $('ed-secs')) $('ed-secs').value = Math.round(now * 10) / 10;
   },
   songHead(d) { $('sg-head').style.left = `${between(0, d.at / this.slice(d).seconds * 100, 100)}%`; },
@@ -3015,20 +3139,21 @@ function keysOn(id, e) { // the same as with the hand, for whoever has a keyboar
 }
 
 /* the timeline */
-const fromHere = () => { const { d } = editor; return d.at < editor.seconds(d) - 1 ? d.at : 0; };
+const fromHere = () => { const { d } = editor; return d.at < editor.long(d) - 1 ? d.at : 0; };
 quick('tl-match', d => editor.change(d, { sections: 'auto' }));
 for (const r of all('input[name=ed-pace]')) r.onchange = () => { editor.set(r, { pace: r.value }); editor.hear(fromHere()); };
 $('ed-flow').onchange = e => { if (e.target.value) { editor.set(e.target, { flow: e.target.value }); editor.hear(fromHere()); } };
 $('ed-trans').append(...Object.keys(CHANGES).map(name => h('label', {}, h('input', { type: 'checkbox', value: name, onchange: e => { editor.set(e.target, { transitions: ['cut', ...all('input:checked', $('ed-trans')).flatMap(b => CHANGES[b.value])] }); editor.hear(fromHere()); } }), h('span', {}, name))));
 radios($('ed-len'), 'ed-len', [...LENGTHS.map(s => [String(s), `${s} s`]), ['other', 'Other']], (s, el) => {
-  const { d } = editor; d.other = s === 'other'; if (!d.other) return editor.last(el, Number(s)); editor.paint(); $('ed-secs').focus({ preventScroll: true }); $('ed-secs').select();
+  const { d } = editor; d.other = s === 'other'; if (!d.other) return editor.last(el, Number(s), true); editor.paint(); $('ed-secs').focus({ preventScroll: true }); $('ed-secs').select();
 });
-editor.last = (from, seconds) => { editor.set(from, { seconds }); editor.hear(); };
+editor.last = (from, seconds, aloud) => { const { d } = editor, at = editor.playing && d.at < seconds - 1 ? d.at : 0; d.soon.start?.send().catch(e => editor.tell(d, 'ed-song', e)); d.long = seconds; editor.set(from, { seconds }); if (aloud) editor.hear(at); };
 $('ed-secs').onchange = e => { // any length: what makes no sense becomes the nearest that does
-  const { d } = editor, asked = Number(String(e.target.value).replace(',', '.')), most = Math.min(60, d.view.most_seconds ?? 60), seconds = asked > 0 ? Math.round(between(5, asked, most) * 100) / 100 : d.view.seconds; e.target.value = seconds;
-  if (seconds !== d.view.seconds) editor.last(e.target, seconds);
+  const { d } = editor, asked = Number(String(e.target.value).replace(',', '.')), most = Math.min(60, d.view.most_seconds ?? 60), seconds = asked > 0 ? Math.round(between(5, asked, most) * 100) / 100 : editor.long(d); e.target.value = seconds;
+  if (Math.abs(seconds - editor.long(d)) > 0.01) editor.last(e.target, seconds, entered); // silent when something else was pressed: that may have been Play
 };
-$('ed-secs').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
+let entered = false;
+$('ed-secs').onkeydown = e => { if (e.key === 'Enter') { entered = true; e.target.blur(); entered = false; } };
 radios($('tl-level'), 'tl-level', LEVELS.map((name, i) => [String(i), h('i', { style: `--n:${[1, 2, 4, 8, 14][i]}` }), name]), i => editor.level(editor.d.part, Number(i)));
 for (const r of all('#tl-level input')) attr(r.nextElementSibling, 'data-level', r.value);
 $('tl-split').onclick = () => { const { d } = editor, i = d.part, beat = editor.splitAt(d), list = editor.parts(d).map(p => ({ ...p })), p = list[i]; if (beat == null) return; list.splice(i, 1, { ...p, beats: beat - p.beat, own: true }, { ...p, beat, beats: p.beat + p.beats - beat, own: true }); d.part = i + 1; if (!editor.playing) editor.seek(beat * d.view.beat + 0.001); editor.names(d, list); editor.now(d, 'sections', 'tl-split'); };
@@ -3036,7 +3161,7 @@ $('tl-join').onclick = () => { const { d } = editor, i = d.part, list = editor.p
 const segment = () => editor.d.clip;
 quick('tl-other', d => editor.change(d, { segment: segment(), clip: 'other' }));
 $('tl-before').onclick = () => editor.choose(segment() - 1); $('tl-after').onclick = () => editor.choose(segment() + 1);
-radios($('tl-into'), 'tl-into', Object.entries(COMES_IN), (into, el) => { const { d } = editor, at = d.view.segments[segment()].at / FPS; editor.set(el, { segment: segment(), into }); editor.hear(Math.max(0, at - 1), { until: Math.min(at + 1.5, editor.seconds(d)) }); }); // from just before it, or there is nothing to see
+radios($('tl-into'), 'tl-into', Object.entries(COMES_IN), (into, el) => { const { d } = editor, at = d.view.segments[segment()].at / FPS; editor.set(el, { segment: segment(), into }); editor.hear(Math.max(0, at - 1), { until: Math.min(at + 1.5, editor.long(d)) }); }); // from just before it, or there is nothing to see
 $('tl-move').oninput = e => {
   const { d } = editor, i = segment(), src_start = Number(e.target.value), film = $('tl-peek').querySelector('video'); if (film?.readyState) film.currentTime = src_start;
   editor.later(d, 'move', 'tl-move', 450, () => editor.change(d, { segment: i, src_start }));
@@ -3053,22 +3178,30 @@ for (const [id, set] of [
   ['tw-from', (t, n, drop) => ({ from: n <= 0 ? null : n === drop ? 'drop' : n, ...n >= t.at + t.frames - SHORTEST && { to: null } })], ['tw-to', (t, n, drop) => ({ to: n === drop ? 'drop' : n, ...n <= t.at + SHORTEST && { from: null } })],
   ['tw-drop', () => ({ to: 'drop', from: null })], ['tw-late', () => ({ from: 'drop', to: null })], ['tw-all', () => ({ from: null, to: null })]]) $(id).onclick = () => { const { d } = editor; atLine(d, set); editor.now(d, d.words, id); };
 $('tl-play').onclick = $('ed-big').onclick = () => editor.toggle();
-$('tl-drop').onclick = () => { const { d } = editor; editor.playFrom(d.view.drop_frame / FPS + 0.001); };
-$('tl-jump').oninput = e => { const { d } = editor; editor.seek(e.target.value / 1000 * editor.seconds(d)); };
+$('tl-drop').onclick = e => editor.playFrom(e.currentTarget.t + 0.001);
+$('tl-jump').oninput = e => { const { d } = editor; editor.seek(e.target.value / 1000 * editor.long(d)); };
 const film = $('ed-video');
-const playButtons = (name = editor.playing ? 'Stop' : 'Play', icon = editor.playing ? '#i-pause' : '#i-play') => { for (const id of ['tl-play', 'ed-big']) { attr($(id), 'aria-label', name); $(id).querySelector('use').setAttribute('href', icon); } txt($('tl-play').lastElementChild, $('tl-play').hasAttribute('data-wait') ? 'Almost ready' : name); };
+const playButtons = () => { const [name, icon] = editor.playing ? ['Stop', '#i-pause'] : ['Play', '#i-play']; for (const id of ['tl-play', 'ed-big']) { attr($(id), 'aria-label', name); $(id).querySelector('use').setAttribute('href', icon); } txt($('tl-play').lastElementChild, $('tl-play').hasAttribute('data-wait') ? 'Almost ready' : name); };
 const eachPicture = (_, { mediaTime }) => { editor.shown = mediaTime; film.requestVideoFrameCallback(eachPicture); };
 film.requestVideoFrameCallback?.(eachPicture);
-film.onplay = () => { if (playing) stopVideos(); playButtons('Stop', '#i-pause'); if (!film.seeking) show($('ed-still'), false); editor.last_t = film.currentTime; cancelAnimationFrame(editor.raf); editor.run(); };
-film.onpause = film.onended = e => { playButtons('Play', '#i-play'); const { d } = editor; if (e.type === 'ended' && d?.until) { const { from } = d.until; d.until = null; editor.seek(from); } if (S) editor.paint(); };
-film.ontimeupdate = () => { // only what really played counts as watched, not a jump along the timeline
-  const { d } = editor, t = film.currentTime, by = t - editor.last_t; editor.last_t = t; if (!d?.source || film.paused || by <= 0 || by > 1.5) return;
-  if ((d.played += by) / film.duration < 0.6) return; const v = videoOf(d.id), whole = d.source === `file ${version(v)}`;
-  if (!whole && d.source !== d.view?.film?.key) return; d.watched = d.turn;
-  if ((whole || !d.view.changed) && !wasSeen(v)) { R.seen.add(seenKey(v)); paint(); }
+film.onplay = () => { if (!film.seeking) show($('ed-still'), false); editor.last_t = film.currentTime; if (!editor.on && editor.d && !film.paused) { editor.begin(editor.d, film.currentTime, null); editor.on.film = true; } }; // begun with a key for music
+film.onpause = () => {
+  const { on, d } = editor; if (!on?.film || film.ended || !film.paused || film.readyState < 2) return;
+  if (performance.now() - on.over < 700 && editor.sing(d, film.currentTime)) { on.noFilm = film.muted = true; film.play().catch(() => {}); return; } // Safari stops a video that it does not want to be heard: then the song has the sound to the end
+  editor.stop(); // that same key, or headphones that were pulled out
+};
+film.onended = () => { if (editor.on?.film) editor.finished(); };
+film.onseeking = () => { editor.last_t = Infinity; };
+film.ontimeupdate = () => { // only what really played counts as watched: no jump along the timeline, no film from before the change, and one part heard five times is one part
+  const { d, on } = editor, t = film.currentTime, by = t - editor.last_t; editor.last_t = t; if (!d?.source || film.paused || by <= 0 || by > 1.5) return;
+  const v = videoOf(d.id), whole = d.source === `file ${version(v)}`; if (whole || editor.fits(d)) {
+    d.played ||= new Set(); for (let n = Math.floor((t - by) * 4); n <= t * 4; n++) d.played.add(n);
+    if (d.played.size / 4 / film.duration >= 0.6) { d.watched = d.turn; if ((whole || !d.view.changed) && !wasSeen(v)) { R.seen.add(seenKey(v)); paint(); } }
+  }
+  if (document.hidden && on?.film && on.until != null && t >= on.until) editor.finished(); // nobody draws the line there
 };
 film.onseeked = () => { const { d } = editor; if (!d) return; editor.last_t = film.currentTime; if (d.want != null) { const t = d.want; d.want = null; if (Math.abs(t - film.currentTime) > 0.01) { film.currentTime = t; return; } } show($('ed-still'), false); if (d.sliding) editor.peekCover(); editor.paintGrades(d); };
-film.onerror = () => { const { d } = editor; if (d?.source && film.getAttribute('src') && !making(videoOf(d.id))) complain($('ed-big'), "This video won't play here. Press New version to make it again."); };
+film.onerror = () => { const { d } = editor; if (editor.on?.film) editor.stop(); if (d?.source && film.getAttribute('src') && !making(videoOf(d.id))) complain($('ed-big'), "This video won't play here. Press New version to make it again."); };
 
 // A press on the song plays from there. Keep the button down to slide along, that is silent. A finger scrolls instead on the other rows. Edges and blocks are dragged.
 const placeAt = e => { const r = $('tl-in').getBoundingClientRect(); return (e.clientX - r.left) / r.width * editor.d.view.frames / FPS; };
@@ -3114,7 +3247,7 @@ $('tl-in').addEventListener('click', e => {
   const pic = e.target.closest('.tl-pic'), part = e.target.closest('.tl-part'), bar = e.target.closest('.tl-bar'), { d } = editor; if (!d?.view || e.target.closest('.tl-edge, .tl-drop, .tl-none')) return;
   if (bar) { if (editor.held(d) !== bar.dataset.id) editor.use(toolOf(bar.dataset.id), bar.dataset.id); return; } // with a finger: the first tap takes hold of it
   if (part) { const i = Number(part.dataset.i); editor.use('cuts', i); return editor.playPart(i); }
-  if (e.target === $('tl-wave')) { if (e.detail && !slid && (!editor.playing || d.until)) editor.playFrom(placeAt(e)); return; } // when it plays, it is there already
+  if (e.target === $('tl-wave')) { if (e.detail && !slid && (!editor.playing || editor.on.until != null)) editor.playFrom(placeAt(e)); return; } // when it plays, it is there already
   if (pic && !slid) editor.choose(Number(pic.dataset.i)); else if (e.detail && !slid) editor.seek(placeAt(e));
 });
 $('tl-speed').addEventListener('keydown', e => {
@@ -3137,26 +3270,27 @@ new ResizeObserver(() => safely(() => { const { d } = editor; if (d) { editor.fi
 narrow.addEventListener('change', () => editor.paint());
 
 // The whole song. A press puts the start of the video there and plays it. Take hold of the bright piece to slide it, or of its right edge to make it longer.
-let grip = null; // { d, x, bar, off, long }: what the hand holds here
+let grip = null; // { d, off, was, on, ... }: what the hand holds here. off: how far from the edge it took hold. was: the start and the length before that
+const letBe = ({ d, was }) => { [d.start, d.long] = d.sending ? was : [null, null]; if (d === editor.d) editor.paint(); }; // the hand changed its mind
 const songAt = e => { const { d } = editor, { a } = editor.slice(d), r = $('ed-song').getBoundingClientRect(); return between(0, (e.clientX - r.left) / r.width, 1) * a.duration; };
-const barAt = (d, t) => between(0, Math.round((t - editor.slice(d).a.first_downbeat) / (d.view.beat * 4)), d.view.last_start_bar);
+const barAt = (d, t) => { const { a, one } = editor.slice(d); return between(0, Math.round((t - a.first_downbeat) / one), d.view.last_start_bar); };
 const ghost = e => { // what a press would do
   const { d } = editor, on = e && !grip && e.pointerType === 'mouse' && d?.view, t = on && songAt(e), now = on && editor.slice(d), el = $('sg-ghost'); if (!on || t >= now.from && t <= now.to) return show(el, false);
-  const from = now.a.first_downbeat + barAt(d, t) * d.view.beat * 4; show(el, true); el.style.left = from / now.a.duration * 100 + '%'; el.style.width = `max(8px, ${now.seconds / now.a.duration * 100}%)`; attr(el, 'data-late', from > now.a.duration * 0.75); txt(el.firstChild, `Play from ${clock(from)}`);
+  const from = now.a.first_downbeat + barAt(d, t) * now.one; show(el, true); el.style.left = from / now.a.duration * 100 + '%'; el.style.width = `max(8px, ${now.seconds / now.a.duration * 100}%)`; attr(el, 'data-late', from > now.a.duration * 0.75); txt(el.firstChild, `Play from ${clock(from)}`);
 };
 $('ed-song').addEventListener('pointerdown', e => {
-  const { d } = editor; if (e.button || !d?.view) return; const t = songAt(e), { from, to, bar } = editor.slice(d), inside = t >= from && t <= to; e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.classList.add('drag'); ghost();
-  grip = { d, x: e.clientX, off: inside ? t - from : 0, was: d.start, bar }; if (!inside) editor.part(barAt(d, t));
+  const { d } = editor; if (e.button || !d?.view) return; d.soon.start?.send().catch(e => editor.tell(d, 'ed-song', e)); const t = songAt(e), { from, to } = editor.slice(d), inside = t >= from && t <= to; e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.classList.add('drag'); ghost();
+  grip = { d, x: e.clientX, off: inside ? t - from : 0, was: [d.start, d.long] }; if (!inside) editor.part(barAt(d, t));
 });
 $('ed-song').addEventListener('pointermove', e => { if (!grip) return ghost(e); grip.on ||= Math.abs(e.clientX - grip.x) > 3; if (grip.on) editor.part(barAt(grip.d, songAt(e) - grip.off)); });
 $('ed-song').addEventListener('pointerleave', () => ghost());
 $('ed-song').addEventListener('pointerup', e => { if (!grip) return; const { d, on } = grip; grip = null; e.currentTarget.classList.remove('drag'); if (d !== editor.d) return; editor.part(on ? d.start : barAt(d, songAt(e)), true); editor.hear(); });
-$('ed-song').addEventListener('pointercancel', e => { if (!grip) return; const { d, was } = grip; grip = null; e.currentTarget.classList.remove('drag'); d.start = was; if (d === editor.d) { editor.waves(); editor.paintSong(d); } });
+$('ed-song').addEventListener('pointercancel', e => { if (!grip) return; const it = grip; grip = null; e.currentTarget.classList.remove('drag'); letBe(it); });
 $('ed-song').addEventListener('keydown', e => { const { d } = editor, by = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -1, ArrowUp: 1, PageDown: -8, PageUp: 8 }[e.key], at = d.start ?? d.view.start_bar, to = { Home: 0, End: d.view.last_start_bar }[e.key] ?? (by && at + by); if (to == null) return; e.preventDefault(); editor.part(to, false); editor.hear(); });
 for (const [id, by] of [['sg-early', -1], ['sg-late', 1]]) $(id).onclick = () => { const { d } = editor; editor.part((d.start ?? d.view.start_bar) + by, false); editor.hear(); };
-$('sg-grip').addEventListener('pointerdown', e => { const { d } = editor; if (e.button || !d?.view) return; e.preventDefault(); e.stopPropagation(); editor.stop(); e.currentTarget.setPointerCapture(e.pointerId); attr(e.currentTarget, 'data-on', true); const it = editor.slice(d); grip = { d, pull: true, off: songAt(e) - it.to, bar: it.bar }; });
+$('sg-grip').addEventListener('pointerdown', e => { const { d } = editor; if (e.button || !d?.view) return; e.preventDefault(); d.soon.start?.send().catch(e => editor.tell(d, 'ed-song', e)); editor.stop(); e.currentTarget.setPointerCapture(e.pointerId); attr(e.currentTarget, 'data-on', true); const it = editor.slice(d); grip = { d, pull: true, off: songAt(e) - it.to, bar: it.bar, was: [d.start, d.long] }; });
 $('sg-grip').addEventListener('pointermove', e => { if (!grip?.pull) return; const { d, off, bar } = grip, { a, from } = editor.slice(d), most = Math.min(60, d.view.most_seconds ?? 60, a.duration - from); grip.on = true; editor.part(bar, null, Math.round(between(5, songAt(e) - off - from, most) * 2) / 2); });
-for (const type of ['pointerup', 'pointercancel']) $('sg-grip').addEventListener(type, e => { if (!grip?.pull) return; const { d, on, bar } = grip; grip = null; attr(e.currentTarget, 'data-on', null); if (type === 'pointercancel' || !on) { d.start = d.long = null; return editor.paint(); } editor.part(bar, true); editor.hear(); });
+for (const type of ['pointerup', 'pointercancel']) $('sg-grip').addEventListener(type, e => { if (!grip?.pull) return; const it = grip; grip = null; attr(e.currentTarget, 'data-on', null); if (type === 'pointercancel' || !it.on) return letBe(it); editor.part(it.bar, true); editor.hear(); });
 
 /* filter and cover */
 $('ed-amount').oninput = e => { const { d } = editor, look = d.mine.look?.grade?.value ?? d.view.grade; txt($('ed-amount-t'), `${e.target.value}%`); editor.touch(d, 'look'); editor.put(d, 'look', { grade: look, amount: e.target.value / 100 }); editor.later(d, 'look', 'ed-amount', 450, () => editor.send(d, 'look')); };
