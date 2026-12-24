@@ -30,7 +30,7 @@ class Program : Service() {
         var address: String? = null  // of the page, once it is there
         var trouble: String? = null
         var screen: Screen? = null  // the window, while there is one
-        var tell = {}  // shows the notification again, as it is now
+        var tell = {}  // shows the notification, once that is allowed
     }
 
     private var working = false
@@ -53,7 +53,7 @@ class Program : Service() {
             Log.w("postman", e)
             return stopSelf()
         }
-        tell = { notes.notify(1, note()) }
+        tell = { startForeground(1, note()) }
         thread(name = "start") {
             try {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(this))
@@ -90,7 +90,7 @@ class Program : Service() {
     fun busy(now: Boolean) {
         if (now) awake.acquire() else awake.release()
         working = now
-        tell()
+        notes.notify(1, note())
         if (now) main.post { screen?.askToTell() }
     }
 

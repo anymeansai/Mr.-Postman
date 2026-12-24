@@ -85,9 +85,9 @@ jobs:
         include:
           - {api: "36", target: google_apis}  # the newest Android that a Nothing Phone (2) gets
           - {api: "36", target: google_apis_ps16k}  # with the big pages of newer phones
-          # The newest there is. Its screen asks for something that the emulator says it has and then does not do.
-          - {api: "37.2", target: google_apis_ps16k, flags: -feature -HasSharedSlotsHostMemoryAllocator}
-          - {api: "37.2", target: google_apis, flags: -feature -GLDirectMem}
+          # The newest there is. Its screen crashes on this emulator when it looks at what lies behind the bar for gestures.
+          - {api: "37.2", target: google_apis_ps16k, buttons: "yes"}
+          - {api: "37.2", target: google_apis, channel: "3"}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -102,7 +102,7 @@ jobs:
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: bash android/try/emulator.sh "system-images;android-${{ matrix.api }};${{ matrix.target }};x86_64"
-        env: {FLAGS: "${{ matrix.flags }}"}
+        env: {BUTTONS: "${{ matrix.buttons }}", CHANNEL: "${{ matrix.channel }}"}
       - run: bash android/try/run.sh
       - uses: actions/upload-artifact@v4
         if: always()

@@ -5,7 +5,7 @@ service of the app, and its page (`postman/ui/index.html`) is the app's one wind
 
 ## Put it on a phone
 
-It needs Android 10 or newer and about 300 MB of free space, plus room for the clips.
+It needs Android 10 or newer and about 200 MB of free space, plus room for your clips and videos.
 
 **For now this is a trial copy.** It is called `...mrpostman.dev`, it is signed with a key that is thrown away after each build,
 and a newer one can only be installed after deleting the older one, with everything in it. Do not keep work in it.
@@ -53,7 +53,8 @@ Everything is as on the Mac, except:
 ## How it is built
 
 GitHub does it, in `.github/workflows/android.yml`, on every push that changes the program or this folder. Nothing has to be
-installed on a computer. It takes 15 to 30 minutes and leaves the app under **Artifacts** of the run.
+installed on a computer. The app is there after about 5 minutes (after about 20 when ffmpeg or Pillow has
+to be built again), under **Artifacts** of the run. The try on the emulator takes 15 minutes more.
 
 | What | Where |
 | --- | --- |

@@ -133,9 +133,14 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     press("^Allow\\|")
     picture("09 being made")
     shell("cmd statusbar expand-notifications")
-    time.sleep(1)
+    since = time.monotonic()
+    try:
+        until(lambda: find("Working on it"), 10, "saying that it works")
+    except AssertionError:
+        print(shell(f"dumpsys notification --noredact | grep -A25 'pkg={APP}' | head -60; logcat -d | grep -E 'NotificationService|NotificationManager' | tail -30"))
+        raise
+    print(f"the notification was there after {time.monotonic() - since:.0f} s")
     picture("10 the notification")
-    assert find("Working on it"), "nothing says that it works"
     shell("cmd statusbar collapse")
     first = ask("GET", "/api/state")["videos"][0]
     phone.finished([first["id"]])
