@@ -1,0 +1,103 @@
+name: android
+on:
+  workflow_dispatch:
+  push:
+    paths: ["android/**", "postman/**", .github/workflows/android.yml]
+permissions:
+  contents: read
+concurrency:  # a newer push makes the older try worthless
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # What does not exist ready-made for Android. Built once, then kept until its script changes.
+  parts:
+    strategy:
+      matrix:
+        part: [ffmpeg-arm64-v8a, ffmpeg-x86_64, pillow]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: kept
+        with:
+          path: |
+            android/src/main/jniLibs
+            android/wheels
+          key: ${{ matrix.part }}-${{ matrix.part == 'pillow' && hashFiles('android/pillow.sh') || hashFiles('android/ffmpeg.sh', 'android/sources.sh') }}
+      - if: steps.kept.outputs.cache-hit != 'true' && matrix.part != 'pillow'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nasm meson ninja-build > /dev/null
+          part=${{ matrix.part }}; bash android/ffmpeg.sh "${part#ffmpeg-}"
+      - if: steps.kept.outputs.cache-hit != 'true' && matrix.part == 'pillow'
+        run: |
+          pipx install uv > /dev/null
+          bash android/pillow.sh arm64_v8a,x86_64
+
+  app:
+    needs: parts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: {path: "android/src/main/jniLibs\nandroid/wheels", key: "ffmpeg-arm64-v8a-${{ hashFiles('android/ffmpeg.sh', 'android/sources.sh') }}", fail-on-cache-miss: true}
+      - uses: actions/cache/restore@v4
+        with: {path: "android/src/main/jniLibs\nandroid/wheels", key: "ffmpeg-x86_64-${{ hashFiles('android/ffmpeg.sh', 'android/sources.sh') }}", fail-on-cache-miss: true}
+      - uses: actions/cache/restore@v4
+        with: {path: "android/src/main/jniLibs\nandroid/wheels", key: "pillow-${{ hashFiles('android/pillow.sh') }}", fail-on-cache-miss: true}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "9.5.0"}
+      - name: Build it for the phone, and for the try on a pretended one
+        working-directory: android
+        run: |
+          java -version 2>&1 | head -1
+          mkdir -p build out
+          # A key for this run only: what comes out here is for trying, never for an update of an app that is in use.
+          keytool -genkeypair -keystore build/try.p12 -storetype PKCS12 -alias app -keyalg RSA -keysize 2048 -validity 60 -dname "CN=Mr Postman try" -storepass try-only
+          gradle -q assembleRelease -Pabi=x86_64 -Ppretend=yes -Pnumber=$GITHUB_RUN_NUMBER
+          cp build/outputs/apk/release/*.apk out/try-x86_64.apk
+          gradle -q assembleRelease -Pabi=arm64-v8a -Pnumber=$GITHUB_RUN_NUMBER
+          cp build/outputs/apk/release/*.apk out/Mr-Postman-dev.apk
+          ls -l out
+          tools=$(ls -d $ANDROID_HOME/build-tools/36* | tail -1)
+          for apk in out/*.apk; do $tools/zipalign -c -P 16 4 $apk && echo "$apk is aligned for pages of 16 KB"; $tools/aapt2 dump badging $apk | grep -E "^(package|native-code|uses-permission|sdkVersion|targetSdk)"; done
+          unzip -lv out/Mr-Postman-dev.apk | sort -k3 -n -r | head -30
+      - uses: actions/upload-artifact@v4
+        with: {name: apk, path: android/out/*.apk}
+
+  try:
+    needs: app
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 36, target: google_apis}  # the newest Android that a Nothing Phone (2) gets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: apk, path: android/out}
+      - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - run: uv sync --frozen --python 3.12
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_7
+          cores: 4
+          ram-size: 6144M
+          disk-size: 8G
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone America/New_York
+          script: bash android/try/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}
