@@ -348,7 +348,7 @@ dialog::backdrop { background: #06070ad9; }
 .guide ol.do li::before { content: counter(s); display: grid; place-items: center; height: 32px; border-radius: 9px; background: var(--raise); font-weight: 700; }
 code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .92em ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
 .pages { display: grid; gap: 10px; }
-#broke { position: fixed; z-index: 69; inset: auto 0 0 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 18px; padding: 10px 18px; background: var(--raise); box-shadow: 0 -1px 0 var(--line); font-weight: 600; } #broke .btn { background: var(--bone); color: var(--ink); }
+#broke { position: fixed; z-index: 69; inset: auto 0 0 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 18px; padding: 10px 18px; background: var(--raise); box-shadow: 0 -1px 0 var(--line); font-weight: 600; } #broke-go { background: var(--bone); color: var(--ink); } #broke p { flex: 0 1 auto; }
 #offline { position: fixed; z-index: 70; inset: auto 0 0 0; padding: 18px; background: var(--warn); color: var(--ink); font-weight: 650; text-align: center; }
 #dropall { position: fixed; inset: 0; z-index: 80; display: grid; place-content: center; background: #0f1014eb; border: 8px dashed var(--hot); font: 400 clamp(1.8rem, 5vw, 3.4rem)/1.1 var(--display); text-align: center; pointer-events: none; }
 
@@ -423,14 +423,14 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 .tl-pics { border-radius: 6px; background: #121419; } .tl-pic { position: absolute; top: 0; bottom: 0; padding: 0; border: 0; border-radius: 5px; overflow: hidden; background: var(--raise); cursor: pointer; }
 .tl-pic img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; opacity: .85; } .tl-pic:hover img { opacity: 1; }
 .tl-pic[data-into]::before { content: ""; position: absolute; z-index: 1; left: 3px; top: 3px; width: 7px; height: 7px; rotate: 45deg; background: var(--bone); box-shadow: 0 0 0 1.5px #0f1014b0; }
-.tl-pic[aria-selected=true] { z-index: 2; box-shadow: 0 0 0 3px var(--hot); } .tl-pic[aria-selected=true] img { opacity: 1; } .tl-pic:focus-visible { z-index: 3; outline-offset: 2px; }
+.tl-pic[data-slim] { border-radius: 1px; } .tl-pic[data-slim]::before { display: none; } .tl-pic[aria-selected=true] { z-index: 2; box-shadow: 0 0 0 3px var(--hot); } .tl-pic[aria-selected=true] img { opacity: 1; } .tl-pic:focus-visible { z-index: 3; outline-offset: 2px; }
 .tl-speed { border-radius: 8px; background: #121419; }
 .tl-part { container-type: inline-size; position: absolute; top: 0; bottom: 0; display: block; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: var(--c); color: var(--on); text-align: left; cursor: pointer; }
 .ed [data-level="0"] { --c: #2c303b; --on: #c3c6cf; --tick: #5b6172; } .ed [data-level="1"] { --c: #413d30; --on: var(--bone); --tick: #7a7258; } .ed [data-level="2"] { --c: #66571f; --on: var(--bone); --tick: #a58d3a; } .ed [data-level="3"] { --c: #a98920; --on: #0f1014; --tick: #5f4d10; } .ed [data-level="4"] { --c: var(--hot); --on: #0f1014; --tick: #a57f00; }
 .tl-part::after { content: ""; position: absolute; inset: auto 0 0 0; height: 7px; background: linear-gradient(90deg, var(--tick) 2px, transparent 0) 0 0 / calc(100% / var(--cuts-n)) 100%; } /* one mark for every clip: close together is busy */
 .tl-part > span { display: flex; align-items: center; gap: 7px; height: calc(100% - 6px); padding: 0 8px 0 10px; white-space: nowrap; line-height: 1; } .tl-part b { font-size: .86rem; font-weight: 700; } .tl-part small { font-size: .8rem; font-weight: 600; } @container (max-width: 165px) { .tl-part small { display: none; } } @container (max-width: 96px) { .tl-part i { display: none; } .tl-part > span { padding-inline: 7px 0; } } @container (max-width: 66px) { .tl-part > span { padding-inline: 6px 0; } .tl-part b { font-size: .74rem; } } @container (max-width: 46px) { .tl-part > span { visibility: hidden; } } .tl-part i { font-style: normal; }
 .tl-part:hover { filter: brightness(1.12); } .tl-part[data-sel] { box-shadow: inset 0 0 0 3px var(--bone); } .tl-part[data-sel]::after { inset: auto 3px 3px; height: 5px; } .tl-part:focus-visible { outline-offset: -4px; outline-color: var(--bone); }
-.tl-edge { position: absolute; z-index: 2; top: -2px; bottom: -2px; width: 22px; margin-left: -12px; cursor: ew-resize; touch-action: none; border-radius: 6px; } .tl-edge::before { content: ""; position: absolute; left: 8px; inset-block: 6px; width: 6px; border-radius: 4px; background: var(--bone); box-shadow: 0 0 0 2px var(--panel); } .tl-edge:hover::before, .tl-edge[data-on]::before { inset-block: 2px; background: var(--hot); }
+.tl-edge { position: absolute; z-index: 2; top: -2px; bottom: -2px; width: 22px; margin-left: -12px; cursor: ew-resize; touch-action: none; border-radius: 6px; } .tl-edge::before { content: ""; position: absolute; left: 8px; inset-block: 6px; width: 6px; border-radius: 4px; background: var(--bone); box-shadow: 0 0 0 2px var(--panel); } .tl-edge[data-slim] { width: 14px; margin-left: -8px; } .tl-edge[data-slim]::before { left: 6px; width: 2px; box-shadow: 0 0 0 1px var(--panel); } .tl-edge:hover::before, .tl-edge[data-on]::before { inset-block: 2px; background: var(--hot); }
 .tl-lanes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; } .tl-lane { position: relative; border-radius: 7px; background: #121419; }
 .tl-bar { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; gap: 6px; padding: 0 15px; border-radius: 7px; background: #3f5a8a; color: #fff; font-size: .82rem; font-weight: 600; line-height: 1; cursor: grab; touch-action: none; } .tl-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; line-height: 1.25; } .tl-bar img { flex: none; height: min(20px, 80%); aspect-ratio: 1; object-fit: cover; border-radius: 4px; pointer-events: none; }
 .tl-bar.of-art { background: #6b4687; height: auto; container-type: inline-size; } @container (max-width: 100px) { .tl-bar.of-art > span { display: none; } } .tl-bar:hover { filter: brightness(1.12); } .tl-bar[data-sel] { box-shadow: inset 0 0 0 2.5px var(--bone); } .tl-bar:active { cursor: grabbing; } .tl-bar:focus-visible { outline-offset: -3px; }
@@ -1043,7 +1043,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 </form></dialog>
 
 <div id="toast" role="status" hidden></div>
-<div id="broke" role="alert" hidden><p>Something on this page broke. Reload it, your changes are saved.</p><button class="btn" id="broke-go">Reload</button></div>
+<div id="broke" role="alert" hidden><p>Something on this page broke. Reload it, your changes are saved.</p><button class="btn" id="broke-go">Reload</button><button class="btn icon quiet" id="broke-x" aria-label="Close" title="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
 <div id="offline" role="alert" hidden>Mr. Postman is closed. Open it again and this page carries on.</div>
 <div id="dropall" hidden>Drop a song, cover art or clips</div>
 
@@ -1112,7 +1112,7 @@ const told = new Set();
 function broke(e) {
   const why = e?.error ?? e?.reason ?? e, words = String(why?.stack || why?.message || e?.message || why || '').slice(0, 2000), first = `${why?.name || ''}: ${why?.message || e?.message || ''}`;
   if (why?.status || why?.message === CLOSED || /^(AbortError|NotAllowedError)$/.test(why?.name) || /ResizeObserver loop/.test(first)) return;
-  show($('broke'), true); if (told.has(first) || told.size > 4) return; told.add(first); console.error(e); // every one of them once
+  if (told.has(first) || told.size > 4) return; told.add(first); show($('broke'), true); console.error(e); // every one of them once
   fetch('/api/trouble', { method: 'POST', headers: { 'X-Postman': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ what: `${first} ${words}`, where: location.hash }) }).catch(() => {});
 }
 const safely = work => { try { return work(); } catch (e) { broke(e); } }; // for the parts of the page that can do without each other
@@ -2525,7 +2525,7 @@ const editor = {
     show($('tl-pic'), this.sub.clips === 'clip'); show($('tl-which'), this.sub.clips === 'clip'); show($('tl-ways'), this.sub.clips === 'all');
     show($('ed-write'), this.sub.caption === 'words'); show($('ed-yt'), this.sub.caption === 'youtube');
     const host = tool === 'art' ? $('ed-art-l') : $('ed-words-l'); if ($('ed-tools').parentElement !== host) host.insertBefore($('ed-tools'), tool === 'art' ? host.lastElementChild : $('th-off')); // one set of buttons for the size, wherever it is needed
-    for (const el of [$('cv-kind'), $('cv-strip-l')]) if (el.inert !== locked) el.inert = locked;
+    for (const el of [$('cv-kind'), $('cv-strip-l'), $('tl-speed'), $('tl-lanes')]) if (el.inert !== locked) el.inert = locked;
   },
   // How big the video is and how high the rows are: whatever is free. On a phone the rows keep their height, and the video gets what is left.
   fit(d) {
@@ -2589,14 +2589,14 @@ const editor = {
   full: d => !!editor.wordsOf(d, 'hook').trim() && d.view.texts.length > MORE_TEXTS, // four texts is the most
   paintCard(d, locked) { // the text in the box, or the artwork
     if (d.view) $('tl-add').disabled = this.full(d); else $('tl-add').disabled = true;
-    if (d.tool === 'art') return this.paintArt(d); if (d.tool !== 'text') return;
     const text = this.wordsOf(d), box = $('ed-hook'), t = this.thing(d, d.words), empty = !t || !text.trim();
+    if (box.value !== text && !(document.activeElement === box && box.value.trim() === text.trim())) box.value = text; // the space that was typed last is not taken away again
+    if (box.readOnly !== locked) box.readOnly = locked; if (d.tool === 'art') return this.paintArt(d); if (d.tool !== 'text') return;
     sync($('ed-list'), d.view ? d.view.texts.filter(x => x.id === d.words || this.wordsOf(d, x.id).trim()) : [], x => x.id, x => h('button', { type: 'button', onclick: () => this.use('text', x.id) }, h('i'), h('span')), (el, x) => {
       const words = inOne(this.wordsOf(d, x.id)); attr(el, 'aria-pressed', x.id === d.words ? 'true' : 'false'); txt(el.lastChild, words || 'No words yet'); attr(el, 'title', words || null);
     });
     [...$('ed-list').children].forEach((el, i) => txt(el.firstChild, i + 1));
-    if (box.value !== text && !(document.activeElement === box && box.value.trim() === text.trim())) box.value = text; // the space that was typed last is not taken away again
-    if (box.readOnly !== locked) box.readOnly = locked; attr(box, 'placeholder', d.words === 'hook' && !d.view?.texts[1] ? 'Type your text, or leave it empty for no text' : 'Type your text');
+    attr(box, 'placeholder', d.words === 'hook' && !d.view?.texts[1] ? 'Type your text, or leave it empty for no text' : 'Type your text');
     show($('ed-add'), d.view && !this.full(d)); show($('th-off'), !empty); show($('ed-tools'), true); for (const el of [...all('#ed-words [data-in]'), $('ed-tools')]) { const off = el.dataset.in === 'look' ? !t : empty; if (el.inert !== off) el.inert = off; } // the look can be picked first, and typed after that
     const list = $('ed-list'), chip = list.querySelector('[aria-pressed=true]'), which = [d.id, d.words, list.children.length, chip?.textContent.length, list.clientWidth].join(); // on a phone they do not all fit: the open one is always to be seen
     if (chip && list.which !== which) { list.which = which; const a = list.getBoundingClientRect(), b = chip.getBoundingClientRect(); list.scrollLeft += b.left - a.left - (a.width - b.width) / 2; }
@@ -2636,10 +2636,10 @@ const editor = {
     if (!view) { for (const id of ['tl-pics', 'tl-speed', 'tl-lanes']) sync($(id), [], x => x); show($('tl-drop'), false); txt($('n-times'), ''); canvas($('tl-wave')); d.drawn = ''; return this.head(); }
     const rest = !d.sending; // a press that is on its way stays as pressed
     const chosen = d.tool === 'clips' ? d.clip : -1, stop = Math.max(0, chosen < 0 ? this.clipAt(d) : chosen), share = x => x / view.frames * 100 + '%';
-    $('tl-in').style.width = d.zoom * 100 + '%';
+    $('tl-in').style.width = d.zoom * 100 + '%'; const dot = $('tl-in').clientWidth / view.frames; // how wide one frame is
     sync($('tl-pics'), view.segments.map((s, i) => ({ ...s, i })), s => s.i, s => h('div', { class: 'tl-pic', role: 'option', 'data-i': s.i }, h('img', { alt: '', draggable: 'false', onerror: e => { e.target.style.visibility = 'hidden'; } })), (el, s) => {
       const into = s.i ? s.into || 'cut' : 'cut', src = thumbOf(s, v.song_id), label = `Clip ${s.i + 1} of ${n}, ${howLong(s.beats)}${s.clip_id === 'artwork' ? ', the artwork' : ''}${into === 'cut' ? '' : ', comes in with ' + COMES_IN[into].toLowerCase()}`;
-      el.style.left = share(s.at); el.style.width = `calc(${share(s.frames)} - 2px)`; attr(el, 'data-into', into !== 'cut' && into); attr(el, 'aria-label', label); attr(el, 'title', label);
+      el.style.left = share(s.at); el.style.width = `calc(${share(s.frames)} - min(2px, ${share(s.frames * 0.15)}))`; attr(el, 'data-slim', s.frames * dot < 9); attr(el, 'data-into', into !== 'cut' && into); attr(el, 'aria-label', label); attr(el, 'title', label);
       attr(el, 'aria-selected', s.i === chosen ? 'true' : 'false'); attr(el, 'tabindex', s.i === stop ? 0 : -1);
       if (el.firstChild.getAttribute('src') !== src) { el.firstChild.style.visibility = ''; el.firstChild.src = src; }
     });
@@ -2656,7 +2656,7 @@ const editor = {
     sync($('tl-speed'), [...list.map((p, i) => ({ ...p, i })), ...list.slice(1).map((p, i) => ({ edge: i, beat: p.beat }))], p => 'edge' in p ? `edge ${p.edge}` : p.i, p => 'edge' in p ? this.makeEdge(p.edge) : h('button', { class: 'tl-part', type: 'button', tabindex: 0 /* else Safari leaves it out */, 'data-i': p.i }, h('span', {}, h('b', {}, h('span'), h('i', {}, ' cuts')), h('small'))), (el, p) => {
       if ('edge' in p) {
         el.style.left = share(p.beat * one); attr(el, 'aria-valuemin', list[p.edge].beat + 1); attr(el, 'aria-valuemax', p.beat + list[p.edge + 1].beats - 1); attr(el, 'aria-valuenow', p.beat); attr(el, 'aria-valuetext', this.whereIs(d, p.beat));
-        attr(el, 'tabindex', part === p.edge || part === p.edge + 1 ? 0 : -1); return attr(el, 'data-on', pull?.key === 'sections' && pull.i === p.edge);
+        attr(el, 'data-slim', Math.min(list[p.edge].beats, list[p.edge + 1].beats) * one * $('tl-in').clientWidth / end < 26); attr(el, 'tabindex', part === p.edge || part === p.edge + 1 ? 0 : -1); return attr(el, 'data-on', pull?.key === 'sections' && pull.i === p.edge);
       }
       const from = p.beat * one, to = Math.min(end, (p.beat + p.beats) * one), [b, small] = el.firstChild.children; el.style.left = share(from); el.style.width = `calc(${share(to - from)} - 2px)`; el.style.setProperty('--cuts-n', Math.max(1, p.beats / EACH[p.level]));
       attr(el, 'data-level', p.level); attr(el, 'data-sel', p.i === part); attr(el, 'aria-pressed', p.i === part ? 'true' : 'false'); txt(b.firstChild, LEVELS[p.level]); txt(small, p.name);
@@ -2670,7 +2670,7 @@ const editor = {
       const on = held === t.id, [grabA, grabB] = all('.tl-grab', el); attr(lane, 'data-sel', on); el.style.left = share(t.at); el.style.width = share(t.frames); attr(el, 'data-sel', on);
       txt(el.querySelector('span'), thingName(t)); if (t.id === 'art') { const img = el.querySelector('img'), src = thumbOf({ clip_id: 'artwork' }, song); if (img.getAttribute('src') !== src) img.src = src; }
       attr(el, 'aria-label', `${t.id === 'art' ? 'Artwork' : 'Text ' + thingName(t)}, ${this.when(d, t)}`); attr(el, 'title', `${this.when(d, t)}. Drag it, or drag its ends.`);
-      for (const [g, at, name] of [[grabA, t.at, 'Start'], [grabB, t.at + t.frames, 'End']]) { attr(g, 'tabindex', on ? 0 : -1); attr(g, 'aria-valuenow', at); attr(g, 'aria-valuemax', view.frames); attr(g, 'aria-valuetext', `${(at / FPS).toFixed(1)} seconds`); attr(g, 'aria-label', `${name} of ${nameOf(t)}`); }
+      for (const [g, at, name] of [[grabA, t.at, 'Start'], [grabB, t.at + t.frames, 'End']]) { attr(g, 'tabindex', on ? 0 : -1); attr(g, 'aria-valuenow', at); attr(g, 'aria-valuemax', view.frames); attr(g, 'aria-valuetext', `${(at / FPS).toFixed(1)} seconds`); attr(g, 'aria-label', `${name} of ${t.id === 'art' ? 'the artwork' : thingName(t)}`); }
     });
   },
   when(d, t) {
@@ -3787,7 +3787,7 @@ $('guide').querySelector('form').addEventListener('submit', e => {
   });
 });
 
-$('broke-go').onclick = () => location.reload();
+$('broke-go').onclick = () => location.reload(); $('broke-x').onclick = () => show($('broke'), false);
 arrive();
 refresh();
 

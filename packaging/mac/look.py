@@ -127,13 +127,15 @@ def edit():
     check("the line goes along with it", abs(seen["line"] - seen["at"]) < .3, seen["line"])
     check("the artwork comes later", js("return editor.d.view.art.at") > 90)
     picture("editor changed")
-    click("#ed-add")  # while it plays
+    click("#tl-add")  # while it plays
     time.sleep(2)
     check("a second text can be added", js("return editor.d.view.texts.length") == 2)
     if not js("return editor.playing"):
         click("#tl-play")
         time.sleep(1)
-    bar, wide = js("editor.select(null); return [editor.d.view.start_bar, document.querySelector('#ed-song').getBoundingClientRect().width]")
+    click("#ed-bar [data-tool=song]")
+    time.sleep(1)
+    bar, wide = js("return [editor.d.view.start_bar, document.querySelector('#ed-song').getBoundingClientRect().width]")
     click("#ed-song", from_left=.97 * wide)
     time.sleep(3)
     then = js("return editor.d.view.start_bar")
