@@ -56,7 +56,8 @@ def click(selector, from_left=None):
 
 def drag(selector, right, down):
     """Takes hold of the middle of something and moves it, the way a hand does."""
-    x, y, high = js(f"const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerHeight]")
+    x, y, high = js(f"const e = document.querySelector({json.dumps(selector)}), still = e.closest('#ed-media'); if (!still) e.scrollIntoView({{block: 'center'}}); "
+                    "const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerHeight]")
     x, y = window.x + x, window.y + window.height - high + y
     steps = [(Quartz.kCGEventMouseMoved, 0), (Quartz.kCGEventLeftMouseDown, 0), *((Quartz.kCGEventLeftMouseDragged, i / 10) for i in range(1, 11)), (Quartz.kCGEventLeftMouseUp, 1)]
     for kind, part in steps:

@@ -2509,7 +2509,7 @@ const editor = {
   },
   paintParts(d) {
     const { view, sel } = d, one = view.beat * FPS, list = this.parts(d), end = view.frames, share = x => x / end * 100 + '%', part = sel?.kind === 'part' ? sel.i : -1;
-    sync($('tl-speed'), [...list.map((p, i) => ({ ...p, i })), ...list.slice(1).map((p, i) => ({ edge: i, beat: p.beat }))], p => 'edge' in p ? `edge ${p.edge}` : p.i, p => 'edge' in p ? this.makeEdge(p.edge) : h('button', { class: 'tl-part', type: 'button', 'data-i': p.i }, h('span', {}, h('small'), h('b'))), (el, p) => {
+    sync($('tl-speed'), [...list.map((p, i) => ({ ...p, i })), ...list.slice(1).map((p, i) => ({ edge: i, beat: p.beat }))], p => 'edge' in p ? `edge ${p.edge}` : p.i, p => 'edge' in p ? this.makeEdge(p.edge) : h('button', { class: 'tl-part', type: 'button', tabindex: 0 /* else Safari leaves it out */, 'data-i': p.i }, h('span', {}, h('small'), h('b'))), (el, p) => {
       if ('edge' in p) {
         el.style.left = share(p.beat * one); attr(el, 'aria-valuemin', list[p.edge].beat + 1); attr(el, 'aria-valuemax', p.beat + list[p.edge + 1].beats - 1); attr(el, 'aria-valuenow', p.beat); attr(el, 'aria-valuetext', this.whereIs(d, p.beat));
         attr(el, 'tabindex', part === p.edge || part === p.edge + 1 ? 0 : -1); return attr(el, 'data-on', pull?.key === 'sections' && pull.i === p.edge);
@@ -2686,7 +2686,7 @@ function drawCut(el, view, a, from) {
 }
 
 // Pressed a few times in a row, every press counts. They reach the program one after the other.
-const quick = (id, work) => { $(id).onclick = () => { const { d } = editor; clearError($(id)); Promise.resolve(work(d)).catch(e => editor.tell(d, id, e)); }; };
+const quick = (id, work) => { $(id).onclick = e => { const { d } = editor; clearError($(id)); Promise.resolve(work(d, e)).catch(e => editor.tell(d, id, e)); }; };
 quick('ed-undo', async d => { if (Object.keys(d.soon).length || editor.unsent(d).length) await editor.rush(d); return editor.change(d, { undo: true }); }); // what was moved a moment ago is a step of its own
 quick('ed-new', d => { if (d.sel?.i != null) d.sel = null; return editor.change(d, { flow: 'other', clips: 'other' }); });
 on('ed-again', () => remix(editor.d.id));
@@ -2719,8 +2719,8 @@ radios($('ed-style'), 'ed-style', Object.entries(LOOKS).map(([k, name]) => [k, h
 radios($('ed-ink'), 'ed-ink', [['', h('b', { class: 'auto', title: 'The colour of the style' }, 'Auto')], ...Object.entries(INKS).map(([k, name]) => [k, h('b', { class: 'sr' }, name)])], ink => editor.restyle({ color: ink || null }));
 for (const r of all('#ed-ink input')) { attr(r.parentElement, 'title', INKS[r.value] || 'The colour of the style'); if (r.value) r.nextElementSibling.style.background = r.value; }
 editor.restyle = set => { const { d } = editor, id = d.words; editor.touch(d, 'words'); if (d.sel?.id !== id) editor.select(editor.selOf(id)); editor.bring(d, id); editor.put(d, id, set); editor.now(d, id, 'ed-style'); };
-quick('ed-add', async d => {
-  if (d.adding) return; d.adding = true; // a double press is one text, not two on top of each other
+quick('ed-add', async (d, e) => {
+  if (d.adding || e.detail > 1) return; d.adding = true; // a double press is one text, also when the first one is there already
   try { await addText(d); } finally { d.adding = false; }
 });
 async function addText(d) {
