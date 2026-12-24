@@ -9,8 +9,13 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py}
+          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py, again: 2}
+          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py, again: 3}
           - {os: ubuntu-latest, browser: chromium, tests: --ignore=tests/test_ui.py}
           - {os: macos-15, browser: webkit, tests: tests/test_ui.py}  # the engine behind the window of the Mac app
+          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, again: 2}
+          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, again: 3}
+          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, again: 4}
           - {os: macos-15, browser: webkit, tests: --ignore=tests/test_ui.py}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
