@@ -8,11 +8,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, browser: webkit, again: 1}
-          - {os: macos-15, browser: webkit, again: 2}
-          - {os: macos-15, browser: webkit, again: 3}
-          - {os: macos-15, browser: webkit, again: 4}
-          - {os: macos-15, browser: webkit, again: 5}
+          - {os: macos-15, browser: webkit, again: 1, old: 'yes'}
+          - {os: macos-15, browser: webkit, again: 2, old: 'yes'}
+          - {os: macos-15, browser: webkit, again: 3, old: ''}
+          - {os: macos-15, browser: webkit, again: 4, old: ''}
+          - {os: macos-15, browser: webkit, again: 5, old: ''}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -31,6 +31,8 @@ jobs:
           sudo apt-get install -y -qq fonts-inter > /dev/null
           sudo cp tests/like-a-mac.conf /etc/fonts/conf.d/56-like-a-mac.conf
           fc-match system-ui | grep Inter
-      - run: |
-          for i in 1 2 3 4 5 6; do uv run --frozen pytest -q -rs tests/test_ui.py -k "in_a_browser or beat_1" || bad=1; done
+      - env: {OLD: "${{ matrix.old }}"}
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do uv run --frozen pytest -q -rs tests/test_ui.py -k "in_a_browser" || bad=1; done
+          if [ -z "$OLD" ]; then uv run --frozen pytest -q -rs tests/test_ui.py || bad=1; fi
           exit ${bad:-0}
