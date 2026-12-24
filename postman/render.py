@@ -90,7 +90,7 @@ def _cut_song(path, start: float, seconds: float) -> np.ndarray:
     song = ff.decode_audio(path, sr=RATE, channels=2)
     first, count = round(start * RATE), round(seconds * RATE)
     if first < 0 or first >= len(song):
-        raise FFError(f"This video starts after the end of “{Path(path).name}”. Press New clips to make it again.")
+        raise FFError(f"This video starts after the end of “{Path(path).name}”. Press New version to make it again.")
     piece = song[first:first + count]
     if len(piece) < count:
         piece = np.concatenate([piece, np.zeros((count - len(piece), 2), np.float32)])
@@ -205,7 +205,8 @@ def _shots(plan: dict, soft_from: int | None) -> list[_Shot]:
                                    float(seg.get("zoom") or 1.0), drop, soft, at + first, kind, move, still=still))
         at += length
     if at != plan["frames"]:
-        raise FFError("This video's plan does not add up. Press New clips to make it again.", f"{at} frames, expected {plan['frames']}")
+        raise FFError("Something went wrong with the cuts of this video. Press New version to make it again.",
+                      f"{at} frames, expected {plan['frames']}")
     for before, shot in zip(shots, shots[1:]):
         if shot.into in ("whip", "fade") and not shot.first:
             # Never more than half of a shot on either side: in a very short one, the next change must not meet this one.
@@ -653,6 +654,8 @@ class _Overlay:
         self.cover = _cover(plan.get("cover_path"), layout, w, h)
         self.card = textart.CARDS[layout] if self.cover else None
         self.start = _cover_from(plan) if self.cover else None
+        # Words that go at the drop. When the drop is the first frame they would never be there at all, so then they stay.
+        self.gone = plan.get("drop_frame") if hook.get("until") == "drop" else None
         self.big = self.card is not None and layout != "corner"
         self.sprites = {}
         beat = 60 / float(plan["bpm"]) * 30
@@ -682,7 +685,8 @@ class _Overlay:
             if pose not in self.sprites:
                 self.sprites[pose] = _Sprite(_resized(self.cover, pose[0]), pose[1])
             self.sprites[pose].draw(planes)
-        (self.hook_with_cover if showing else self.hook).draw(planes)
+        if not self.gone or n < self.gone:
+            (self.hook_with_cover if showing else self.hook).draw(planes)
 
 
 def _planes(frame: np.ndarray, w: int, h: int):
@@ -742,15 +746,18 @@ def picture(plan: dict, frame: int, out_jpg, w: int = 1080, h: int = 1920) -> st
 
 
 def warm(plan: dict, on_progress=None) -> None:
-    """Reads the clips of this plan for its previews, so that the first change in the editor is quick too.
+    """Reads the clips and the sound of this plan for its previews, so that the first change in the editor is quick too.
     Nothing is made. Stops when `on_progress` raises, like render()."""
-    frames = _Footage(_shots(plan, _soft_from(plan)), 540, 960, plan.get("grade") or "none", False, True)
-    try:
-        for n, _ in enumerate(frames):
-            if on_progress and n % 10 == 0:
-                on_progress(n / plan["frames"])
-    finally:
-        frames.close()
+    with tempfile.TemporaryDirectory(prefix="mrpostman-") as tmp, ThreadPoolExecutor(1) as helper:
+        sound = helper.submit(_audio, plan, int(plan["frames"]) / 30, Path(tmp))
+        frames = _Footage(_shots(plan, _soft_from(plan)), 540, 960, plan.get("grade") or "none", False, True)
+        try:
+            for n, _ in enumerate(frames):
+                if on_progress and n % 10 == 0:
+                    on_progress(n / plan["frames"])
+        finally:
+            frames.close()
+        sound.result()
 
 
 def _old_flash(plan: dict) -> dict:

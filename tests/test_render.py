@@ -274,7 +274,7 @@ W, H = 180, 320                    # small, but upright like the real ones
 def ramp(tmp_path_factory):
     """Frame n is 3n steps brighter than black, 60 frames, so every frame says which one it is."""
     out = tmp_path_factory.mktemp("ramp") / "ramp.mp4"
-    ff.run([*QUIET, "-f", "lavfi", "-i", "color=black:s=180x320:r=30:d=2,format=yuv420p,geq=lum=20+3*N:cb=128:cr=128",
+    ff.run([*QUIET, "-f", "lavfi", "-i", "color=black:s=180x320:r=30:d=2,format=yuv420p,geq=lum=21+3*N:cb=128:cr=128",
             "-c:v", "libx264", "-qp", "2", out])
     return out
 
@@ -304,6 +304,7 @@ def shown(plan, w=W, h=H, preview=False, grade="none", baked=False):
 
 
 def level(frames):
+    """Which picture of the ramp each frame is. On a Mac the video tool makes every scaled picture about 2 of 255 darker."""
     return (frames[:, :W * H].mean(1) - 20) / 3
 
 
@@ -473,9 +474,9 @@ def test_a_change_only_reads_what_is_new(media, busy, tmp_path, monkeypatch):
 
     monkeypatch.setattr(render, "_probe", lambda *a: ff.Probe(3, 360, 640, 30, True, False, False))
     render.warm(plan)
-    assert read.count("clip") == 5
+    assert read.count("clip") == 5 and read.count("song") == 1
     clips, songs, first = again()
-    assert (clips, songs) == (0, 1)
+    assert (clips, songs) == (0, 0)                                            # so the first change is as quick as the next
     plan["hook"] = {"text": "Nova", "style": "white_box", "pos": "bottom"}
     plan["grade"], plan["segments"][2]["zoom"] = "warm", 1.1
     plan["segments"][1]["into"] = {"type": "glitch", "frames": 4}
@@ -512,6 +513,24 @@ def test_one_picture_is_the_one_in_the_video(media, busy, tmp_path):
     assert {f.name for f in tmp_path.rglob("*.jpg")} >= {"one.jpg", "big.jpg"} and not list(tmp_path.rglob(".*part*"))
     with pytest.raises(FFError, match="gone.mp4"):
         render.picture(new_plan([(tmp_path / "gone.mp4", 0)], [(9, "cut", 0)]), 0, tmp_path / "no.jpg")
+
+
+def test_words_that_go_at_the_drop(media, busy, tmp_path):
+    """Gone on the very frame of the drop, with the artwork too. Nothing to go at: they stay to the end."""
+    def words(until, drop, **more):
+        plan = new_plan([(media["blue"], 0), (media["blue"], 0)], [(10, "cut", 0), (12, "cut", 0)], drop_frame=drop,
+                        song_path=str(media["song.wav"]), hook={"text": "night bus", "style": "white_box", "pos": "top", **until}, **more)
+        out = render.render(plan, tmp_path / "w.mp4", preview=True)["path"]
+        there = [int(f[12:40].min(axis=2).max()) > 150 for f in frames_of(out)]           # white in a blue picture
+        for n in (9, 10, 21):                                                             # the cover picture is the same
+            one = np.asarray(Image.open(render.picture(plan, n, tmp_path / "w.jpg", 540, 960)).resize((54, 96), Image.BOX))
+            assert (int(one[12:40].min(axis=2).max()) > 150) == there[n]
+        return there
+    stay, go = [True] * 22, [True] * 10 + [False] * 12
+    assert words({"until": "drop"}, 10) == go
+    assert words({"until": "drop"}, 10, cover_path=str(media["cover"]), cover={"layout": "corner", "from_frame": 0}) == go
+    assert words({"until": "end"}, 10) == words({}, 10) == stay                           # {}: a plan from before 1.1
+    assert words({"until": "drop"}, None) == words({"until": "drop"}, 0) == stay
 
 
 # ---------------------------------------------------------------- reading files
@@ -591,7 +610,7 @@ def test_pictures_out_of_a_video_have_its_colours(tmp_path, colour):
     ff.thumbnail(clip, tmp_path / "a.jpg", at=0.5)
     render.picture(new_plan([(clip, 0)], [(20, "cut", 0)]), 9, tmp_path / "b.jpg", 180, 320)
     for name in ("a.jpg", "b.jpg"):
-        assert np.abs(np.subtract(Image.open(tmp_path / name).getpixel((90, 160)), colour)).max() <= 5, name
+        assert np.abs(np.subtract(Image.open(tmp_path / name).getpixel((90, 160)), colour)).max() <= 8, name  # 1 or 2 here, up to 7 on a Mac
 
 
 def test_thumbnail_and_sound_errors(media, tmp_path):
@@ -629,6 +648,18 @@ def test_a_hook_can_sit_at_the_bottom():
     for style in textart.STYLES:
         for text in ("", "  \n ", None):
             assert textart.hook_png({"text": text, "style": style, "pos": "bottom"}, 54, 96).getbbox() is None
+
+
+def test_big_words_that_are_not_in_the_middle_leave_room_for_a_face():
+    """In the middle they fill the picture. Low or high they take a quarter of it at most, and are still the biggest."""
+    def height(pos, style="big_center", text="night bus out now"):
+        box = textart.hook_png({"text": text, "style": style, "pos": pos}, 540, 960).getchannel("A").point([255 * (v > 200) for v in range(256)]).getbbox()
+        return (box[3] - box[1]) / 960
+    assert height("center") > .35
+    for pos in ("top", "bottom"):
+        for text in ("wait for it", "night bus out now", "this one goes out to everybody on the last bus home"):
+            assert height(pos, text=text) < .29
+        assert height(pos) > height(pos, "outline")
 
 
 def test_words_at_the_bottom_make_room_for_the_artwork(media):

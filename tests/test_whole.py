@@ -237,7 +237,7 @@ def connect_everything(w):
     assert known["tiktok"]["privacy_options"] == ["PUBLIC_TO_EVERYONE", "SELF_ONLY"]
 
 
-def check_on_the_beat(file, song, one, drop):
+def check_on_the_beat(file, song, one, drop, segments):
     """Plays the finished file: every change of picture has to sit on a beat of the song as it is heard there, or half way
     between two: that is where the second kick of drum and bass is."""
     heard = ff.decode_audio(file, 22050)
@@ -254,9 +254,13 @@ def check_on_the_beat(file, song, one, drop):
     changes = np.flatnonzero(np.abs(np.diff(seen, axis=0)).max(1) > 4) + 1
     hit_at = round((drop - start) * 30)
     cuts = [c for c in changes if not 0 < c - hit_at <= 3]  # the white flash on the drop takes three frames to fade
+    # Not every cut can be seen: in jump cuts a clip follows itself, and these clips have one colour from start to end. In
+    # black and white two of them can look alike as well.
+    meant = [b["at"] for a, b in zip(segments, segments[1:]) if a["clip_id"] != b["clip_id"]]
     off = [abs((start + c / 30 - one + BEAT / 4) % (BEAT / 2) - BEAT / 4) for c in cuts]
-    assert len(cuts) >= 8 and max(off) < 1 / 60 + 0.003, "\n".join(  # which frames, how far off, and what was seen around them
-        [f"{file.name}: starts at {start:.3f}, drop at frame {hit_at}, changes {changes.tolist()}"]
+    good = set(cuts) <= set(meant) and len(cuts) > len(meant) / 2 and max(off) < 1 / 60 + 0.003
+    assert good, "\n".join(  # which frames, how far off, and what was seen around them
+        [f"{file.name}: starts at {start:.3f}, drop at frame {hit_at}, changes {changes.tolist()}, meant {meant}"]
         + [f"frame {c} is {x * 1000:.0f} ms off: {seen[c - 2:c + 3].round().tolist()}" for c, x in zip(cuts, off) if x > 1 / 60])
     assert hit_at in cuts or not 0 < hit_at < len(seen), "the drop has its own cut"  # unless the video begins with it
     assert abs(len(heard) / 22050 - len(seen) / 30) < 0.05  # sound and picture stop together
@@ -345,8 +349,9 @@ def test_from_a_song_to_posts(world, tmp_path):
     files = {v["id"]: program.http.get(f"/api/videos/{v['id']}/file").content for v in (first, second)}
     folder = program.home / "Videos"
     assert sorted(f.name for f in folder.iterdir()) == ["Nova - Night Bus 01.mp4", "Nova - Night Bus 02.mp4"]
-    for file in folder.iterdir():
-        check_on_the_beat(file, wav, one, drop)
+    pictures = lambda video: program.ask("GET", f"/api/videos/{video['id']}/edit")["segments"]
+    for video, file in zip((first, second), sorted(folder.iterdir()), strict=True):
+        check_on_the_beat(file, wav, one, drop, pictures(video))
 
     # One text for all places, until the person wants them apart: then Facebook gets the link too.
     assert {w["caption"] for w in first["captions"].values()} == {"Nova - Night Bus\n\n#NightBus"}
@@ -384,7 +389,7 @@ def test_from_a_song_to_posts(world, tmp_path):
     assert third["captions"]["youtube"]["tags"][:3] == ["liquid dnb", "Nova", "Night Bus"]
     third = program.ask("PUT", f"/api/videos/{third['id']}/cover", {"kind": "art"})
     (file,) = {*folder.iterdir()} - {folder / f"Nova - Night Bus {n:02d}.mp4" for n in (1, 2)}
-    check_on_the_beat(file, wav, one, drop)
+    check_on_the_beat(file, wav, one, drop, pictures(third))
     credit = json.loads((program.home / "Clips/Pixabay/credit.json").read_text())
     assert {c["maker"] for c in credit.values()} == {f"maker{n}" for n in range(4)}
     assert any("Pixabay only had 4" in a["text"] for a in program.state()["alerts"])

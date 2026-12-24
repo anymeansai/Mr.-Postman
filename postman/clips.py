@@ -348,7 +348,7 @@ def grab_downloads() -> list[dict]:
                 if getattr(e.__cause__ or e, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
                     raise ClipError(_disk_words(e.__cause__ or e, name)) from None
                 _bad_downloads.append({"name": name, "why": "This video in Downloads could not be opened. "
-                                       "If it is still downloading, wait and grab it again."})
+                                       "If it is still downloading, wait, then press Add what I downloaded again."})
         _save()
     if _bad_downloads and not added:
         raise ClipError("I found videos from Pexels in Downloads but could not open them. "

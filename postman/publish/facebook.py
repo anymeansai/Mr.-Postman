@@ -24,6 +24,8 @@ WHO = "Facebook"
 SOONEST, FURTHEST = timedelta(minutes=10, seconds=30), timedelta(days=29)
 SHOWS = timedelta(hours=1)  # by then the status of a video surely shows whether "finish" got through
 NEEDED = ("pages_show_list", "pages_read_engagement", "pages_manage_posts")
+NO_COVERS = ("Facebook does not let me set your cover pictures. Your videos go out fine without them, and you can change a "
+             "cover on your Page.")
 
 
 # --- connecting --------------------------------------------------------------------------------
@@ -87,7 +89,7 @@ def choose_page(page_id: str) -> dict:
 def _page() -> dict:
     saved = secrets.get_json(LOGIN)
     if not saved.get("token"):
-        raise base.no_key(PublishError("Facebook is not connected yet. Click Connect next to Facebook.", reconnect=True,
+        raise base.no_key(PublishError("Facebook is not connected yet. Press Connect next to Facebook.", reconnect=True,
                                        code="not_connected"))
     return saved
 
@@ -141,7 +143,7 @@ class Facebook(Publisher):
                                    "to see if it went out.", maybe_sent=True, code="other_page")
             p.restart()
         if (o.options.get("account") or page["page_id"]) != page["page_id"]:
-            raise PublishError("This was approved for another Facebook Page. Press Leave it, then approve the video "
+            raise PublishError("This was for another Facebook Page. Press Leave it, then post the video "
                                "again.", code="other_page")
         if p.get("accepted") and not o.cancelled:
             result = self._wait(p, page)
@@ -337,7 +339,8 @@ class Facebook(Publisher):
                          headers={"Authorization": f"OAuth {_page()['token']}"}, data={"is_preferred": "true"},
                          files={"source": ("cover.jpg", picture, "image/jpeg")})
             if not r.ok or r.data.get("success") is False:
-                raise _refusal(r)
+                no = _refusal(r)
+                raise PublishError(NO_COVERS, code="cover") if no.code == "permissions" else no
 
         return base.add_cover(self.platform, result, result.state == "posted" or bool(result.extra.get("processed")), send)
 
@@ -455,9 +458,9 @@ def _refusal(r: Reply) -> PublishError:
                464: "Facebook wants you to check your account first. Sign in on facebook.com, then",
                460: "Your Facebook password changed, so it signed this program out. To fix it,",
                }.get(sub, "Facebook has signed this program out. To fix it,")
-        return PublishError(f"{why} click Connect again next to Facebook.", reconnect=True, code="signed_out")
+        return PublishError(f"{why} press Connect again next to Facebook.", reconnect=True, code="signed_out")
     if code == 10 or code == 3 or (isinstance(code, int) and 200 <= code <= 299):
-        return PublishError("Facebook says this program may not post to your Page. Click Connect again next to "
+        return PublishError("Facebook says this program may not post to your Page. Press Connect again next to "
                             "Facebook and tick every permission.", reconnect=True, code="permissions")
     if code in (4, 17, 32, 341, 613, 80001) or r.status == 429:
         return PublishError("Facebook wants a break because of its limit. Try again later.", retryable=True,
@@ -466,7 +469,7 @@ def _refusal(r: Reply) -> PublishError:
         return PublishError("Facebook has blocked posting on your Page for now. Open the Page to see why.",
                             code="blocked")
     if code == 506:
-        return PublishError("Facebook says you just posted exactly this. Change the text and approve it again.",
+        return PublishError("Facebook says you just posted exactly this. Change the text, then post it again.",
                             code="duplicate")
     if code in (1, 2) or r.status >= 500 or r.ok:
         return base.busy(WHO, retry_after=r.wait())

@@ -339,7 +339,8 @@ def add_cover(platform: str, result: Result, ready: bool, send: Callable[[bytes]
 
     The post is fine without it, so whatever goes wrong in here stays in here. Doing it twice only puts the same picture
     there again. While it waits every status() is another chance, and the last one is when the video is out: nobody looks
-    at a finished post any more."""
+    at a finished post any more. send() raises the code "cover" when it is not about this picture: the account may not have
+    covers."""
     extra, out = result.extra, result.state == "posted"
     cover, said = dict(extra.get("cover") or {}), extra.get("cover_note")
     after = parse(cover.get("after"))
@@ -359,10 +360,13 @@ def add_cover(platform: str, result: Result, ready: bool, send: Callable[[bytes]
         passing, why = problem.retryable, "lost" if problem.retryable else "refused"
         cover["state"] = "no" if out or problem.code == "refused" else "waits"
         cover["after"] = stamp(now() + (COVER_LATER if problem.code in FULL or not passing else COVER_SOON))
-        note = "" if passing and not out else problem.message if problem.code == "cover" else cover_note(platform, why)
+        note = "" if passing and not out else cover_note(platform, why)
     else:
         cover["state"], note = ("sent", "") if picture else ("no", cover_note(platform, "broken"))
-    extra.update(cover=cover, cover_note=note)
+    if problem and problem.code == "cover":  # so said once for the whole account, and not under every post
+        extra.update(cover=cover, cover_note="", no_covers=problem.message)
+    else:
+        extra.update(cover=cover, cover_note=note, no_covers="")
     if result.detail == said:
         result.detail = ""
     return tell_cover(result)

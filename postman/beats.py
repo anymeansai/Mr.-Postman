@@ -533,44 +533,64 @@ def busy(analysis):
 
 # ---------------------------------------------------------------- the person knows better
 
-def nudge(analysis, beats):
-    """Slide the whole grid by some beats (0.25, -1, ...). The drops slide along."""
-    a = dict(analysis)
-    by = float(beats) * a["beat"]
-    a["first_downbeat"] += by
-    a["heard_drops"] = [t + by for t in a["drops"]]
-    return _finish(a)
+STEPS = 40                                           # that many corrections can be undone
 
 
-def set_downbeat(analysis, at_s):
-    """The person tapped "beat 1 is here".
+def _correct(analysis, **new):
+    """One correction by the person. What was there before goes to `past`, for `undo`.
 
-    Fingers and speakers are tens of milliseconds off while the measured beats are not, so the tap only
-    picks which beat is beat 1. Without a trustworthy beat the tap itself is all there is.
+    The drops stay where they sounded (`heard_drops`) and only take the nearest line of the new grid. So they never
+    wander through the song, however often the grid is moved.
     """
-    a = dict(analysis)
-    at = float(at_s)
-    if a["tempo_ok"]:
-        at = a["first_downbeat"] + round((at - a["first_downbeat"]) / a["beat"]) * a["beat"]
-    a["first_downbeat"] = at
-    a["bar_ok"] = True
-    return _finish(a)
+    a = {"heard_drops": analysis["drops"], **analysis}
+    was = {k: a[k] for k in ("bpm", "tempo_ok", "first_downbeat", "heard_drops", "bar_ok", "drop_ok")}
+    b = _finish({**a, **new})
+    lines = lambda x: [x["bpm"], x["first_downbeat"], *x["drops"]]
+    if len(b["drops"]) != len(a["drops"]) or max(map(abs, np.subtract(lines(b), lines(a)))) > .0005:   # else nobody sees a change
+        b["past"] = [*a.get("past", []), was][-STEPS:]
+    return b
+
+
+def undo(analysis):
+    """Exactly what was there before the last correction."""
+    if not analysis.get("past"):
+        raise BeatsError("There is nothing to undo.")
+    *past, was = analysis["past"]
+    return _finish({**analysis, **was, "past": past})
+
+
+def nudge(analysis, beats):
+    """Slide the whole grid by some beats (0.25, -1, ...)."""
+    return _correct(analysis, first_downbeat=analysis["first_downbeat"] + float(beats) * analysis["beat"])
+
+
+def set_downbeat(analysis, at_s, exact=False):
+    """The person showed where beat 1 is.
+
+    Tapped along with the music, fingers and speakers are tens of milliseconds off while the measured beats are not, so
+    the tap only picks which beat is beat 1. Without a trustworthy beat the tap itself is all there is. `exact` is for
+    a line that was dragged there: then every millisecond is meant.
+    """
+    at, first, beat = float(at_s), analysis["first_downbeat"], analysis["beat"]
+    if analysis["tempo_ok"] and not exact:
+        at = first + round((at - first) / beat) * beat
+    return _correct(analysis, first_downbeat=at, bar_ok=True)
 
 
 def set_drop(analysis, at_s):
-    """The person pointed at the drop. It snaps to the nearest bar line and becomes the first drop."""
-    a = dict(analysis)
-    bar = 4 * a["beat"]
-    n = min(max(round((float(at_s) - a["first_downbeat"]) / bar), 0), max(0, a["bars"] - 1))
-    at = a["first_downbeat"] + n * bar
+    """The person pointed at the drop. It goes on the nearest bar line and becomes the first drop."""
+    at = min(max(float(at_s), 0.), analysis["duration"])
     # Anything earlier, or right behind it, was a wrong guess for the same moment.
-    a["heard_drops"] = [at] + [t for t in a["drops"] if t > at + 4.5 * bar]
-    a["drop_ok"] = True
-    return _finish(a)
+    later = [t for t in analysis.get("heard_drops", analysis["drops"]) if t > at + 20 * analysis["beat"]]
+    return _correct(analysis, heard_drops=[at, *later], drop_ok=True)
 
 
 def set_bpm(analysis, path, bpm):
-    """The person typed the tempo: listen again with it fixed."""
+    """The person typed the tempo: listen again with it fixed. Lines they moved themselves stay where they are at the drop."""
     if bpm is None:
         raise BeatsError("Type the tempo as a number between 40 and 300, for example 174.")
-    return analyse(path, bpm=bpm)
+    new = analyse(path, bpm=bpm)
+    if analysis.get("past"):
+        new.update({k: analysis[k] for k in ("heard_drops", "bar_ok", "drop_ok")},
+                   first_downbeat=(analysis["drops"] or [analysis["first_downbeat"]])[0])
+    return _correct(analysis, **new)

@@ -39,8 +39,9 @@ MUSIC = "10"
 NO_CHANNEL = ("Google gave me an account without a YouTube channel. Press Connect again and pick your channel, not your "
               'email. If Google then says "Access blocked", you need a new key: press "Change the Google key". '
               "No channel at all? Make one on youtube.com first.")
-NO_COVERS = ("YouTube did not take the cover picture. It wants to know your phone number first: open youtube.com/verify. After "
-             "that you can set the cover in YouTube Studio.")
+# It only says "forbidden". A channel without a confirmed phone number is the reason that YouTube's own help names.
+NO_COVERS = ("YouTube did not take your cover pictures. Your videos go out fine without them. It usually wants your phone "
+             "number first: open youtube.com/verify. After that, waiting videos get their cover by themselves within a day.")
 API_OFF = ("YouTube Data API v3 is not switched on in your Google project. Open its page at Google, check that it shows your "
            "new project at the top, press Enable, wait 2 minutes and try again.")
 
@@ -98,18 +99,18 @@ def finish(query: dict) -> dict:
     with _lock:
         verifier, redirect_uri, started = _pending.pop(str(query.get("state") or ""), ("", "", 0.0))
     if not verifier or time.monotonic() - started > 900:
-        raise PublishError("That sign-in is too old. Click Connect next to YouTube again.", code="stale")
+        raise PublishError("That sign-in is too old. Press Connect next to YouTube again.", code="stale")
     if query.get("error"):
         text = ("You pressed Cancel at Google, so nothing changed." if query["error"] == "access_denied"
                 else "Google did not finish the sign-in.")
-        raise PublishError(f"{text} Click Connect next to YouTube to try again.", code="denied")
+        raise PublishError(f"{text} Press Connect next to YouTube to try again.", code="denied")
     r = _token({"grant_type": "authorization_code", "code": str(query.get("code") or ""),
                 "code_verifier": verifier, "redirect_uri": redirect_uri}, tries=1)
     if SCOPE not in (r.data.get("scope") or SCOPE).split():
-        raise PublishError("The YouTube box was not ticked on Google's page. Click Connect again and tick it.",
+        raise PublishError("The YouTube box was not ticked on Google's page. Press Connect again and tick it.",
                            reconnect=True, code="scope")
     if not r.data.get("refresh_token"):
-        raise PublishError("Google did not finish the sign-in. Click Connect next to YouTube again.", code="no_login")
+        raise PublishError("Google did not finish the sign-in. Press Connect next to YouTube again.", code="no_login")
     secrets.set_json(LOGIN, {"refresh_token": r.data["refresh_token"]})
     _remember(r.data["refresh_token"], r.data)
     return YouTube().check()
@@ -129,7 +130,7 @@ def _token(form: dict, tries: int = 3) -> Reply:
                            reconnect=True, code="bad_client")
     if r.status == 429:
         raise base.busy("Google", retry_after=r.wait())
-    raise PublishError("Google did not accept the sign-in. Click Connect next to YouTube again.",
+    raise PublishError("Google did not accept the sign-in. Press Connect next to YouTube again.",
                        reconnect=True, code="sign_in")
 
 
@@ -142,7 +143,7 @@ def _remember(refresh: str, data: dict) -> str:
 def _access_token(fresh: bool = False) -> str:
     refresh = secrets.get_json(LOGIN).get("refresh_token")
     if not refresh:
-        raise base.no_key(PublishError("YouTube is not connected yet. Click Connect next to YouTube.", reconnect=True,
+        raise base.no_key(PublishError("YouTube is not connected yet. Press Connect next to YouTube.", reconnect=True,
                                        code="not_connected"))
     with _lock:
         if not fresh and _access[0] == refresh and time.monotonic() < _access[2]:
@@ -246,7 +247,7 @@ class YouTube(Publisher):
             raise
         raise PublishError(
             "You changed the YouTube channel while this was being posted. Look at the old channel to see if it went out."
-            if ending else "This was approved for another YouTube channel. Press Leave it, then approve the video again.",
+            if ending else "This was for another YouTube channel. Press Leave it, then post the video again.",
             maybe_sent=ending, code="other_channel")
 
     def _open_session(self, video: dict, size: int) -> str:
@@ -471,7 +472,7 @@ def _settings(ai: bool) -> dict:
 def _video(o: Outgoing, when: datetime | None) -> dict:
     title = base.title_line(o.title) or base.title_line(o.caption)
     if not title:
-        raise PublishError("This video needs a title for YouTube. Type one, then approve it again.", code="no_title")
+        raise PublishError("This video needs a title for YouTube. Type one, then post it again.", code="no_title")
     ai, tags = bool(o.options.get("ai")), base.tag_list(o.options.get("tags"))
     return {
         "snippet": {"title": title, "description": re.sub(r"[<>]", "", o.caption or "")[:5000], "categoryId": MUSIC,
@@ -526,10 +527,10 @@ def _refusal(r: Reply) -> PublishError:
     if r.status >= 500:
         return base.busy(WHO, retry_after=r.wait())
     known = {
-        "invalidTitle": "YouTube did not take the title. Change it and approve it again.",
-        "invalidDescription": "YouTube did not take the caption. Change it and approve it again.",
-        "invalidTags": "YouTube did not take the tags. Change them and approve it again.",
-        "invalidPublishAt": "YouTube did not take the time. Pick another one and approve it again.",
+        "invalidTitle": "YouTube did not take the title. Change it, then post it again.",
+        "invalidDescription": "YouTube did not take the caption. Change it, then post it again.",
+        "invalidTags": "YouTube did not take the tags. Change them, then post it again.",
+        "invalidPublishAt": "YouTube did not take the time. Pick another one, then post it again.",
         "forbiddenPrivacySetting": "YouTube does not let this channel post publicly. Open YouTube Studio to see why.",
         "uploadTooLarge": "The video is too big for YouTube.",
     }

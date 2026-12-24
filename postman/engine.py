@@ -7,6 +7,7 @@ and when we cannot know whether something went out, we ask.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import importlib
@@ -72,7 +73,7 @@ WEEKLY = "YouTube signed you out. It does that every week. Posts already at YouT
 WHAT_FOR = "Press Connect again to schedule more, or to move or cancel."
 NOT_SAVED = ("has changes that are not saved yet. Open it in the editor, then press Next to keep them, or Undo to take them "
              "back.")
-PUT_BACK = "Put it back, then press Try again. Or press Leave it."  # New clips is not there while other places have the video
+PUT_BACK = "Put it back, then press Try again. Or press Leave it."  # New version is not there while other places have the video
 
 
 class Refused(Exception):
@@ -163,7 +164,9 @@ def bin_file(path: str | Path | None) -> None:
 
 # "Grand Final" and "Dungeon Master" stay: written like a name, with only a space in front, it may be part of the name.
 _LEFTOVER = re.compile(r"[\s_\-(\[]+(?!(?<=\w )(?-i:Final|Master)$)((final )?master(ed)?|final|mix ?down|premaster|v\d+|"
-                       r"\d{2} ?bit)[)\]]*$", re.I)
+                       r"\d{2} ?bit|(44[.,]1|48|88[.,]2|96) ?(k|khz)|44[.,]1|\d{2,3} ?bpm)[)\]]*$", re.I)
+# "01 - ", "07. " or "03_": where it is on a record. "99 Problems" and "24 - 7" are names.
+_TRACK = re.compile(r"^(?:0\d(?:\s*[.\-_)]\s*|\s+)|\d\d(?:\.\s+|_\s*))(?=[^\W\d_])")
 
 
 # "(ABC Master 2)": a whole bracket about how the file was made. One that names a version of the song stays.
@@ -174,6 +177,8 @@ _STUDIO = re.compile(r"\s*[(\[](?![^()\[\]]*\b(?:re?mix|edit|vip|mix|feat|ft|ver
 
 def song_name(stem: str) -> str:
     """A file name like "Night Drive (ABC Master 2)" without what only matters in the studio: this goes into the posts."""
+    stem = _TRACK.sub("", stem if " " in stem else stem.replace("_", " "))  # "Nova_-_Night_Bus"
+    stem = re.sub(r"\s+[–—]\s+", " - ", stem).strip()  # so that artist and song are found
     name, before, whole = stem, None, stem
     while name != before:
         name, before = _LEFTOVER.sub("", _STUDIO.sub("", name)), name
@@ -230,6 +235,8 @@ def plan_times(count: int, platforms, cadence: dict, start: date, at: clock_time
         for platform in platforms:
             if i % CADENCE[cadence.get(platform, "daily")]:
                 continue
+            if platform == "facebook" and i and wanted > now + FACEBOOK_FURTHEST:
+                continue  # the end of a long month skips it, and the screen says so. The first one has to fit
             out.append((i, platform, _pick_time(platform, wanted, day, vary, tz, now, rng)))
     return out
 
@@ -256,7 +263,7 @@ def check_time(platform: str, when: datetime, now: datetime) -> None:
     if when < now + NOTICE["facebook"]:
         raise Refused("Facebook needs at least 15 minutes' notice. Pick a later time.")
     if when > now + FACEBOOK_FURTHEST:
-        raise Refused("Facebook only takes posts up to 29 days ahead. Pick an earlier day, or leave Facebook out.")
+        raise Refused("Facebook only takes posts up to 29 days ahead. Pick an earlier day.")
 
 
 def busiest_day(times: list[datetime]) -> int:
@@ -302,7 +309,7 @@ class Engine:
         # this lock, so that nothing changes behind the back of the other. Taken before the database, never after it.
         self._drafts: dict[str, list[Try]] = {}
         self._draft_lock = threading.RLock()
-        self._numbers = itertools.count(1)
+        self._numbers = itertools.count(int(time.time() * 1000))  # so no page from before a restart knows the next one
         self._preview_first = threading.Event()  # somebody is waiting for a preview: the batch stands still
         self._opened: tuple[str, int] | None = None  # the video in the editor, and which version of it
         self._to_warm: dict | None = None  # its plan, until its clips were read for the first preview
@@ -374,6 +381,8 @@ class Engine:
 
     def _recover(self) -> None:
         """What was going on when the program last closed."""
+        if not self.store.setting("last_post"):
+            self._remember_from_before()
         for leftover in (*self.uploads.iterdir(), *self.trying.iterdir()):
             leftover.unlink(missing_ok=True)
         for video in self.store.rows("videos", "deleted = 0 AND draft IS NOT NULL"):
@@ -575,9 +584,12 @@ class Engine:
                 if not 40 <= bpm <= 300:
                     raise Refused("Type a tempo between 40 and 300.")
                 analysis = beats.set_bpm(analysis, song["audio"], bpm)
-            for key, act in (("nudge", beats.nudge), ("downbeat", beats.set_downbeat), ("drop", beats.set_drop)):
+            if change.get("undo") is True:
+                analysis = beats.undo(analysis)
+            exact = {"exact": True} if change.get("exact") is True else {}  # dragged there, not tapped along
+            for key, act, how in (("nudge", beats.nudge, {}), ("downbeat", beats.set_downbeat, exact), ("drop", beats.set_drop, {})):
                 if key in change:
-                    analysis = act(analysis, _number(change[key]))
+                    analysis = act(analysis, _number(change[key]), **how)
             if analysis is song["analysis"] and not confirmed:
                 raise Refused("Nothing to change there.")
             self.store.update("songs", song_id, analysis=analysis, confirmed=confirmed)
@@ -727,7 +739,7 @@ class Engine:
         for video in self.store.rows("videos", "deleted = 0 AND plan IS NOT NULL"):
             for plan in (video["plan"] if video["status"] in ("queued", "rendering") else None, video["draft"]):
                 if plan and any(s["clip_id"] == clip_id for s in plan["segments"]):
-                    raise Refused("This clip is in a video that is still being made. Try again when that is done.", 409)
+                    raise Refused("This clip is in a video that is still being made or changed. Finish that video first.", 409)
         bin_file(clip["path"])
         self._clips_changed([], gone=clip_id)
         return {"ok": True}
@@ -773,7 +785,7 @@ class Engine:
             if not here:
                 raise Refused("Your Clips folder is empty. Add some video clips first, or choose stock clips.")
             if mode == "pick" and not here & set(wanted["clip_ids"]):
-                raise Refused("Tick at least one clip to use.")
+                raise Refused("Pick at least one clip.")
 
     def _make(self) -> bool:
         waiting = self.store.rows("videos", "status = 'queued' AND deleted = 0", order="rev > 1 DESC, created, n")
@@ -795,10 +807,10 @@ class Engine:
             plans = self._write_plans(batch, videos)
         except Exception as problem:
             log.exception("could not plan videos")
-            why = plain(problem, "Something went wrong while choosing the cuts. Press New clips to try again.")
+            why = plain(problem, "Something went wrong while choosing the cuts. Press New version to try again.")
             plans = []
         else:
-            why = "There were not enough clips for this many videos. Add more clips, then press New clips."
+            why = "There were not enough clips for this many videos. Add more clips, then press New version."
         with self.store.tx():
             for i, video in enumerate(videos):
                 new = plans[i] if i < len(plans) else {"status": "failed", "error": why}
@@ -852,7 +864,7 @@ class Engine:
         self.clips()
         chosen = part("clips").choose(mode, request["clip_ids"], song["analysis"], options)
         if not chosen:
-            raise Refused("I found no clips to use. Add some video clips, then press New clips.")
+            raise Refused("I found no clips to use. Add some video clips, then press New version.")
         return chosen
 
     def _fetch_stock(self, term: str, count: int, mode: str, rng: random.Random) -> list[dict]:
@@ -874,7 +886,7 @@ class Engine:
             self._stock_note = pixabay.note()  # why there are fewer than asked for, if there are
             return found
         except Exception as problem:
-            why = plain(problem, "I could not get clips from Pixabay. Check your internet, then press New clips.")
+            why = plain(problem, "I could not get clips from Pixabay. Check your internet, then press New version.")
             if mode == "mix" and any(c["source"] != "pixabay" for c in self.clips()):
                 log.warning("stock clips failed, using the folder", exc_info=True)
                 self._stock_note = f"These videos only use your own clips. {why}"
@@ -934,7 +946,7 @@ class Engine:
             self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="queued")
         except Exception as problem:
             log.exception("could not make a video")
-            why = plain(problem, "Something went wrong while making this video. Press New clips to try again.")
+            why = plain(problem, "Something went wrong while making this video. Press New version to try again.")
             self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="failed", error=why)
         finally:
             self._abandoned.discard(mine)
@@ -1042,9 +1054,12 @@ class Engine:
         one: that is quick, exactly what people will see, and works without the clips."""
         file = top.file if top and width <= 540 else video["path"] if not top and video["status"] == "ready" else None
         if file and Path(file).exists():
-            part("ff").thumbnail(file, str(out), at=max(0.0, (frame - .25) / FPS), width=width)
-        else:
-            part("render").picture(top.plan if top else video["plan"], frame, str(out), w=width, h=width * 16 // 9)
+            try:
+                return part("ff").thumbnail(file, str(out), at=max(0.0, (frame - .25) / FPS), width=width)
+            except Exception:
+                if Path(file).exists():
+                    raise  # else that preview was thrown away a blink ago: an Undo, or a newer one
+        part("render").picture(top.plan if top else video["plan"], frame, str(out), w=width, h=width * 16 // 9)
 
     def frame_picture(self, video_id: str, frame, width: int = 360) -> Path:
         """One moment of what is on the screen in the editor, for choosing the cover."""
@@ -1068,9 +1083,10 @@ class Engine:
                                   409) from problem
                 finally:
                     draft.unlink(missing_ok=True)
-                for old in self.trying.glob(f"moment-{video_id}-*"):
-                    if not old.name.startswith(version + "-"):
-                        old.unlink(missing_ok=True)
+                for old in self.trying.glob(f"moment-{video_id}-*"):  # not those of a moment ago, they may be on their way
+                    with contextlib.suppress(FileNotFoundError):
+                        if not old.name.startswith(version + "-") and time.time() - old.stat().st_mtime > 60:
+                            old.unlink()
         return file
 
     def cover_picture(self, video_id: str) -> Path | None:
@@ -1136,7 +1152,7 @@ class Engine:
 
     def _plan_of(self, video: dict) -> dict:
         if video["plan"] is None:
-            raise Refused("This video is not planned yet. Try again in a moment.", 409)
+            raise Refused("I am still choosing the cuts for this video. Try again in a moment.", 409)
         return video["plan"]
 
     def _song_of(self, video: dict) -> dict:
@@ -1210,7 +1226,7 @@ class Engine:
                 continue
             name = NAMES[platform]
             if platform in live:
-                raise Refused(f"This one is already approved for {name}. Cancel that post first, then change the words.",
+                raise Refused(f"This video already has a post on {name}. Cancel that first, then change the words.",
                               409)
             if platform == "youtube" and not 0 < len(now["title"]) <= YOUTUBE_TITLE:
                 raise Refused(f"A YouTube title needs 1 to {YOUTUBE_TITLE} characters. This one has {len(now['title'])}.")
@@ -1261,7 +1277,7 @@ class Engine:
         with self._draft_lock:
             with self.store.tx():
                 video = self._video(video_id)
-                self._must_be_free(video, "remix")
+                self._must_be_free(video, "remake")
                 self._song(video["song_id"])
                 cover = video["cover"] if (video["cover"] or {}).get("kind") != "frame" else None  # that moment is gone
                 self._again(video, plan=None, seed=random_bits.randbits(31), cover=cover, past=_with_past(video))
@@ -1361,7 +1377,8 @@ class Engine:
         if not change:
             raise Refused("There is nothing to change there.")
         if "hook" in change:
-            hook = {k: v for k, v in _dict(change["hook"]).items() if k in ("text", "style", "pos") and isinstance(v, str)}
+            hook = {k: v for k, v in _dict(change["hook"]).items()
+                    if k in ("text", "style", "pos", "until") and isinstance(v, str)}
             change["hook"] = {**hook, **({"text": _text(hook["text"], 200)} if "text" in hook else {})}
         try:
             return part("planner").replan({**plan, "cover_path": song["cover"]}, self._song_facts(song), song["analysis"],
@@ -1525,8 +1542,8 @@ class Engine:
         """None when this video does not have to be made again."""
         song, model, change = self.store.get("songs", video["song_id"]), source["plan"], {}
         if "words" in what:
-            hook = {k: model["hook"].get(k) for k in ("text", "style", "pos")}
-            if hook != {k: plan["hook"].get(k) for k in hook}:
+            hook, now = ({"until": "end", **p["hook"]} for p in (model, plan))  # one from before 1.1 does not say how long
+            if hook != now:
                 change["hook"] = hook
         if "look" in what:
             if model.get("grade") != plan.get("grade"):
@@ -1582,26 +1599,26 @@ class Engine:
         if request.get("previewed") is not True:
             raise Refused("Watch the videos first, then tick the box that says you have watched them.")
         if request.get("consent") is not True:
-            raise Refused("Tick the box that says it is OK to post these for you, then press the button again.")
+            raise Refused("Tick the box that says you have watched them, then press the button again.")
         platforms = [p for p in PLATFORMS if p in _list(request.get("platforms"))]
         if not platforms or len(platforms) != len(set(_list(request["platforms"]))):
-            raise Refused("Tick at least one place to post to.")
+            raise Refused("Pick at least one place to post.")
         videos = [self._ready_video(v) for v in dict.fromkeys(_list(request.get("video_ids")))]
         if not videos:
-            raise Refused("Tick at least one video.")
+            raise Refused("Pick at least one video.")
         self._all_saved(videos)
         options = {"tiktok": self._tiktok_choices(request.get("tiktok"))} if "tiktok" in platforms else {}
         when = request.get("when")
         for platform in platforms:
             # YouTube's week may be over since the last look. A planned post can wait for a sign-in, this one would fail.
-            self._must_be_connected(platform, f"Open Connections to fix that, or untick {NAMES[platform]}.",
+            self._must_be_connected(platform, f"Open Connections to fix that, or switch {NAMES[platform]} off.",
                                     look=(platform, when) == ("youtube", "now"))
         if when == "schedule":
             slots = self._slots(request, len(videos), platforms)
         elif when == "now":
             slots = [(i, p, None) for i in range(len(videos)) for p in platforms]
         else:
-            raise Refused("Choose Post now or Schedule.")
+            raise Refused("Choose Right now, or pick a day and time.")
         for video in videos:
             self._picture_cover(video["id"])  # nearly always there already
         routes, now, made = self.settings()["routes"], self.now(), []
@@ -1631,6 +1648,20 @@ class Engine:
             self._remember_post(request, platforms, options)
         self._wake["send"].set()
         return {"posts": [self.post_view(self._post(p)) for p in made]}
+
+    def _remember_from_before(self) -> None:
+        """Somebody who posted before 1.1: what they chose for their last posts is still written on those."""
+        posts = self.store.rows("posts", order="created DESC, seq DESC")
+        if not posts:
+            return
+        together = [p for p in posts if p["created"] == posts[0]["created"]]  # approved with one press
+        last = {"platforms": [p for p in PLATFORMS if any(x["platform"] == p for x in together)],
+                "when": "schedule" if together[0]["at"] else "now"}
+        tiktok = next((p["options"] for p in posts if p["platform"] == "tiktok" and p["options"].get("privacy")), None)
+        if tiktok:
+            kept = ("privacy", "allow_comment", "allow_duet", "allow_stitch", "commercial")
+            last["tiktok"] = {"account": tiktok.get("account"), **{k: tiktok.get(k) for k in kept}}
+        self.store.set_setting("last_post", last)
 
     def _remember_post(self, request: dict, platforms: list[str], options: dict) -> None:
         """The next time starts with the same answers. What did not come up this time stays as it was before."""
@@ -1665,12 +1696,12 @@ class Engine:
         moment = {"ms": int((frame + .5) * 1000 / FPS)} if kind == "frame" else {}
         return {"cover": {"kind": kind, "path": str(file), **moment}}
 
-    def _ready_video(self, video_id, no_file: str = "Press New clips on it, or untick it.") -> dict:
+    def _ready_video(self, video_id, no_file: str = "Press New version on it, or delete it.") -> dict:
         video = self._video(str(video_id))
         if video["status"] == "failed":
-            raise Refused(f"{_named(video)} could not be made. Press New clips on it, or untick it.", 409)
+            raise Refused(f"{_named(video)} could not be made. Press New version on it, or delete it.", 409)
         if video["status"] != "ready":
-            raise Refused(f"{_named(video)} is still being made. Wait until it is ready, or untick it.", 409)
+            raise Refused(f"{_named(video)} is still being made. Wait until it is ready, then press the button again.", 409)
         if not Path(video["path"]).exists():
             raise Refused(f"The file for {_named(video)} is gone from your Videos folder. {no_file}", 409)
         return video
@@ -1695,25 +1726,17 @@ class Engine:
             raise Refused("Pick a start date and a time.") from None
         cadence = {p: _dict(request.get("cadence")).get(p) or "daily" for p in platforms}
         if set(cadence.values()) - set(CADENCE):
-            raise Refused("Choose every day, every 2nd day or every 3rd day.")
+            raise Refused("Choose every day, every 2 days or every 3 days.")
         if start.year > self.now().year + 2:
             raise Refused("That start date is too far away. Pick an earlier one.")
-        if "facebook" in platforms and count > 1:
-            furthest = self.now() + FACEBOOK_FURTHEST
-            late = [i for i in range(0, count, CADENCE[cadence["facebook"]])
-                    if datetime.combine(start + i * DAY, at, tzinfo=self.tz) > furthest]
-            if late and late[0]:
-                these, them = ("video is", "it") if late[0] == count - 1 else (f"{count - late[0]} videos are", "them")
-                raise Refused(f"Facebook only takes posts up to 29 days ahead, and the last {these} later than that. "
-                              f"Untick {them}, start on an earlier day, or leave Facebook out.")
         return plan_times(count, platforms, cadence, start, at, request.get("vary") is True, self.tz, self.now(), self.rng)
 
     def _not_twice(self, videos: list[dict], platforms: list[str]) -> None:
         for video in videos:
             again = [NAMES[p["platform"]] for p in self._live_posts(video["id"]) if p["platform"] in platforms]
             if again:
-                raise Refused(f"{_named(video)} is already approved for {join(again)}, so nothing was added. "
-                              "Untick it to post the rest.", 409)
+                raise Refused(f"{_named(video)} already has a post on {join(again)}, so nothing was added. "
+                              "Press the button again to post the rest.", 409)
 
     def _not_too_many(self, platform: str, slots: list[datetime | None], now: datetime) -> None:
         most = PER_DAY.get(platform)
@@ -1727,7 +1750,7 @@ class Engine:
         n = max(busiest_day(going_out), busiest_day(approved) if platform != "tiktok" else 0)
         if n > most:
             raise Refused(f"{NAMES[platform]} takes at most {most} videos a day from a program, and this would make "
-                          f"{n}. Choose fewer videos, or untick {NAMES[platform]}.")
+                          f"{n}. Wait a day, or switch {NAMES[platform]} off.")
 
     def _must_be_connected(self, platform: str, way_out: str, look: bool = False) -> None:
         if look or not self._connections.get(platform, {}).get("ok"):
@@ -1883,7 +1906,7 @@ class Engine:
             # A flat no may be about the uploaded copy itself, so "Try again" must upload a fresh one. But only when the
             # notes agree that nothing is out: they are what keeps a second try from posting twice.
             stale = not retryable and not signed_out and not _may_be_out(now["resume"])
-            why = (f"This was for another {name} account than the one connected now. Press Leave it, then approve the "
+            why = (f"This was for another {name} account than the one connected now. Press Leave it, then post the "
                    "video again.") if answered else plain(problem, f"Something broke while sending this to {name}. Press "
                                                                    "Try again.")
             self._set_post(post, "failed", detail=why, **({"resume": {}} if stale else {}))
@@ -1952,7 +1975,7 @@ class Engine:
             if post["status"] == "sending":
                 self.store.swap("posts", post_id, {"status": "sending"}, cancel=True, detail="Stopping the upload.")
             elif post["status"] == "posted":
-                raise Refused(f"This one is already out. Delete it in {name} if you do not want it.", 409)
+                raise Refused(f"This one is already out. Delete it on {name} if you do not want it.", 409)
             elif post["status"] in ("scheduled", "processing"):
                 try:
                     self._publisher(post["platform"], post["route"]).cancel(post["remote_id"], post["extra"] or {})
@@ -1980,8 +2003,8 @@ class Engine:
                 video = self._ready_video(post["video_id"], PUT_BACK)
                 self._all_saved([video])
                 if self._changed_since(post, video):
-                    raise Refused("The video or its words changed after you approved it. Press Leave it, then watch it "
-                                  "and approve it again.", 409)
+                    raise Refused("This post has an older version of the video or its words. Press Leave it, "
+                                  "then watch the video and post it again.", 409)
                 self._must_be_connected(post["platform"], "Open Connections to fix that first.")
                 self._send_again(post)
         self._wake["send"].set()
@@ -2029,7 +2052,7 @@ class Engine:
             self._set_post(post, "approved", at=at, options=options, resume=post["resume"], tries=0, next_try=None,
                            cancel=False, detail=None)
         except sqlite3.IntegrityError:
-            raise Refused(f"This video is already approved again for {NAMES[post['platform']]}.", 409) from None
+            raise Refused(f"This video already has a new post on {NAMES[post['platform']]}.", 409) from None
 
     def move_post(self, post_id: str, change: dict) -> dict:
         try:
@@ -2316,7 +2339,7 @@ class Engine:
         self._ask(part("publish.youtube").save_client, client, secret)
         self._read_key("youtube_client")
         self.check_connections(("youtube",))  # a new key ends the old login, and what was wrong with that one
-        return {"ok": True, "message": "Saved. Now press Connect YouTube."}
+        return {"ok": True, "message": "Saved. Now press Connect."}
 
     def connect_youtube(self, redirect_uri: str) -> dict:
         return {"url": self._ask(part("publish.youtube").begin, redirect_uri)}
@@ -2522,7 +2545,7 @@ class Engine:
         kept = ("id", "song_id", "batch_id", "status", "error", "hook", "captions", "duration", "bars", "kind", "rev",
                 "created")
         done = 1.0 if video["status"] == "ready" else 0.0
-        kind, frame, _ = self._cover_now(video)
+        kind, frame, _ = self._cover_now({**video, "plan": video["draft"] or video["plan"]})  # as the editor shows it
         return {**{k: video.get(k) for k in kept}, "progress": round(self._progress.get(video["id"], done), 3),
                 "cover": {"kind": kind, **({"frame": frame} if kind == "frame" else {})},
                 # Another text here = another picture at /thumb and /cover.
@@ -2630,6 +2653,12 @@ class Engine:
                       f"{NAMES[post['platform']]} yet. {post['detail']}", "Show", "calendar")
         if self._stock_note:
             alert("stock", "warn", self._stock_note)
+        # Those posts go out fine, so it is said once and calmly, and not under every one of them.
+        bare = {p["platform"]: p["extra"]["no_covers"] for p in posts if (p["extra"] or {}).get("no_covers") and (
+            p["status"] in ("scheduled", "processing")
+            or p["status"] == "posted" and parse_iso(p["at"] or p["created"]) > self.now() - DAY)}
+        for platform, why in bare.items():
+            alert(f"covers-{platform}", "info", why)
         waiting = self._fading()
         gone = [post for _, post in waiting if not _has_file(videos.get(post["video_id"]))]
         if gone:

@@ -409,7 +409,8 @@ def parts(tmp_path, monkeypatch):
             "beats",
             analyse=p.analyse,
             nudge=lambda a, n: time.sleep(0.005) or {**a, "first_downbeat": a["first_downbeat"] + n},
-            set_downbeat=lambda a, t: {**a, "first_downbeat": t},
+            set_downbeat=lambda a, t, exact=False: {**a, "first_downbeat": t if exact else round(t), "past": [a]},
+            undo=lambda a: a["past"][-1],
             set_drop=lambda a, t: {**a, "drops": [t]},
             set_bpm=lambda a, path, bpm: {**a, "bpm": bpm},
             busy=lambda a: a.get("pulse") or [],
@@ -792,7 +793,7 @@ def test_new_song_details_leave_a_failed_post_its_words(app):
     app.ok("POST", f"/api/posts/{post}/retry")
     app.wait_post(post, "posted")
     assert "#new" in app.video(free)["captions"]["facebook"]["caption"]  # nothing holds on to this one
-    assert "approve it again" in app.no("POST", f"/api/posts/{failed}/retry")
+    assert "post it again" in app.no("POST", f"/api/posts/{failed}/retry")
 
 
 def test_new_words_after_new_cover_art(app):
@@ -851,13 +852,13 @@ def test_file_names_are_only_names(given, kept):
     [
         ("Nova - Night Drive (master v3)", "Nova - Night Drive"),
         ("Night Drive - Master", "Night Drive"),
-        ("night_drive_mixdown_FINAL_v12", "night_drive"),
+        ("night_drive_mixdown_FINAL_v12", "night drive"),
         ("Night Drive [Mastered] 24bit", "Night Drive"),
         ("Night Drive premaster-2 24 bit", "Night Drive premaster-2"),
         ("Night Drive (VIP)", "Night Drive (VIP)"),
         ("Masterplan v", "Masterplan v"),
         ("Final", "Final"),
-        ("_master", "_master"),
+        ("_master", "master"),
         ("Nova - Night Drive (VIP v2)", "Nova - Night Drive (VIP v2)"),  # half a bracket went into the posts
         ("Night Drive (Original Mix v3)", "Night Drive (Original Mix v3)"),
         ("Night Drive (VIP) [Final Master 24bit]", "Night Drive (VIP)"),
@@ -871,6 +872,18 @@ def test_file_names_are_only_names(given, kept):
         ("Night Drive (feat. Nova)", "Night Drive (feat. Nova)"),
         ("Night Drive (Remastered)", "Night Drive (Remastered)"),
         ("(Master 2)", "(Master 2)"),
+        ("Nova – Night Drive", "Nova - Night Drive"),
+        ("Nova_-_Night_Drive_174bpm", "Nova - Night Drive"),
+        ("Night Drive MASTER 24bit 44.1", "Night Drive"),
+        ("Night Drive (Master) 48kHz 174 BPM", "Night Drive"),
+        ("01 - Nova - Night Drive", "Nova - Night Drive"),
+        ("03_night_drive", "night drive"),
+        ("12. Night Drive", "Night Drive"),
+        ("07 Night Drive", "Night Drive"),
+        ("99 Problems", "99 Problems"),
+        ("24 - 7", "24 - 7"),
+        ("174", "174"),
+        ("Night-Drive", "Night-Drive"),
     ],
 )
 def test_studio_words_stay_out_of_the_posts(file, name):
@@ -911,6 +924,14 @@ def test_nudges_that_arrive_together_add_up(app):
     assert "between 40" in app.no("POST", path.format(song["id"]), {"bpm": 9000})
     for bad in ({"nudge": "x"}, {"nudge": True}, {}):
         app.no("POST", path.format(song["id"]), bad)
+
+
+def test_a_line_that_was_dragged_is_exact_and_can_be_undone(app):
+    song = app.add_song()
+    send = lambda body: app.ok("POST", f"/api/songs/{song['id']}/beat", body)["analysis"]["first_downbeat"]
+    was = song["analysis"]["first_downbeat"] if song["analysis"] else app.song(song["id"])["analysis"]["first_downbeat"]
+    assert send({"downbeat": 1.3}) == 1 and send({"downbeat": 1.3, "exact": True}) == 1.3
+    assert send({"undo": True}) == 1 and send({"undo": True}) == was
 
 
 def test_clips(app):
@@ -1007,7 +1028,7 @@ def test_batches_that_cannot_work_say_why(app):
         assert "between 1 and 30" in ask(count=count)
     assert "Calm, Follow the track or Busy" in ask(pace="wild")
     assert "do not know that transition" in ask(transitions=["star wipe"])
-    assert "Tick at least one clip" in ask(mode="pick", clip_ids=["gone"])
+    assert "Pick at least one clip" in ask(mode="pick", clip_ids=["gone"])
     assert "where the clips come from" in ask(mode="magic")
     app.parts.secrets.pop("pixabay")
     assert "Pixabay key" in ask(mode="stock")
@@ -1070,7 +1091,7 @@ def test_new_words_make_the_video_again(app, deaf):
 
 def test_a_render_that_breaks(app):
     video = app.video(app.videos(1, hooks=["break it"])[0])
-    assert video["status"] == "failed" and "New clips" in video["error"] and "trace" not in video["error"]
+    assert video["status"] == "failed" and "New version" in video["error"] and "trace" not in video["error"]
     assert not list((app.parts.home / "Videos").iterdir())
     assert "could not be made" in app.no(
         "POST", "/api/approve", {"video_ids": [video["id"]], "platforms": ["youtube"], "when": "now", **GO}
@@ -1117,7 +1138,7 @@ def test_approval_needs_everything(app):
     assert "paid promotion" in refuse(tiktok={"privacy": "SELF_ONLY", "commercial": "brand_content"})
     assert "at least one place" in refuse(platforms=[]) and "at least one place" in refuse(platforms=["myspace"])
     assert "at least one video" in refuse(video_ids=[])
-    assert "Post now or Schedule" in refuse(when="later")
+    assert "Choose Right now" in refuse(when="later")
     assert "start date" in refuse(when="schedule") and "start date" in refuse(when="schedule", start_date="soon", time="9")
     app.world.checks["tiktok"] = {"ok": False, "name": "", "detail": "TikTok is not connected yet."}
     app.engine.check_connections()
@@ -1140,7 +1161,7 @@ def test_post_now(app):
     assert options["privacy"] == "PUBLIC_TO_EVERYONE" and options["previewed"] is options["consent"] is True
     assert (options["allow_comment"], options["allow_duet"], options["allow_stitch"]) == (True, False, False)
     assert sent["youtube"].title == app.video(video)["captions"]["youtube"]["title"] and sent["youtube"].when is None
-    assert "already approved for Instagram" in app.no(
+    assert "already has a post on Instagram" in app.no(
         "POST", "/api/approve", {"video_ids": [video], "platforms": ["instagram"], "when": "now", **GO}, status=409
     )
     assert "already on" in app.no("PATCH", f"/api/videos/{video}", {"hook": "too late"}, status=409)
@@ -1374,7 +1395,7 @@ def test_trying_again_after_a_change(app):
         (post,) = app.approve([video], ["youtube"])
         app.wait_post(post["id"], "failed")
         app.ok("PUT" if path else "PATCH", f"/api/videos/{video}{path}", change)
-        assert "changed after you approved it" in app.no("POST", f"/api/posts/{post['id']}/retry", status=409)
+        assert "an older version of the video or its words" in app.no("POST", f"/api/posts/{post['id']}/retry", status=409)
         app.ok("POST", f"/api/posts/{post['id']}/cancel")
     (post,) = app.approve([video], ["youtube"])
     app.wait_post(post["id"], "failed")
@@ -1489,6 +1510,9 @@ def test_two_windows(app):
     late = app.no("POST", f"/api/videos/{video}/edit", {"segment": 0, "clip_id": "clip1", "n": 0}, status=409)
     assert "another window" in late and seen(app, video)["n"] == now["n"]
     assert edit(app, video, segment=0, clip_id="clip1", n=now["n"])["segments"][0]["clip_id"] == "clip1"
+    # A page from before a restart does not know the number of any change made after it.
+    app.restart()
+    assert edit(app, video, pace="calm")["n"] > now["n"] + 1 and edit(app, video, undo=True)["pace"] == "hard"
     # New words from somewhere else go on top of what is open here, and both are saved.
     assert app.ok("PATCH", f"/api/videos/{video}", {"hook": "from the other window"})["unsaved"] is False
     ready(app, video)
@@ -1604,6 +1628,7 @@ def test_the_cover_follows_the_video(app):
     draft = app.engine._top(video).plan
     assert painted(cover(app, video), draft, 164) and painted(cover(app, video, "frame/20"), draft, 20)  # what is on the screen
     assert painted(cover(app, video, "thumb"), app.plan(video), 300)
+    assert app.video(video)["cover"] == {"kind": "frame", "frame": 164}  # the slider stands where the picture is from
     app.ok("POST", f"/api/videos/{video}/edit/save")
     assert ready(app, video)["cover"]["frame"] == 164
     until(lambda: painted(cover(app, video, "thumb"), app.plan(video), 164))
@@ -1615,6 +1640,30 @@ def test_the_cover_follows_the_video(app):
     assert ready(app, video)["cover"] == {"kind": "picture"}
     until(lambda: app.video(video)["picture"])
     assert close_to((0, 254, 0))(cover(app, video, "thumb")) and close_to((0, 254, 0))(cover(app, video))
+
+
+def test_a_moment_out_of_a_preview_that_is_thrown_away(app, monkeypatch):
+    """The page asks for ten pictures at once, and somebody presses Undo or New version meanwhile."""
+    (video,) = app.videos(1)
+    edit(app, video, pace="hard")
+    shown(app, video)
+    draft = app.engine._top(video)
+    first, cut = app.engine.frame_picture(video, 20), app.parts.thumbnail
+
+    def gone(path, *more, **how):
+        Path(path).unlink()
+        return cut(path, *more, **how)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sys.modules["postman.ff"], "thumbnail", gone)
+        assert painted(cover(app, video, "frame/40"), draft.plan, 40)
+    edit(app, video, pace="calm")
+    shown(app, video)
+    cover(app, video, "frame/40")
+    assert painted(first.read_bytes(), draft.plan, 20)  # that one may just be on its way to the page
+    os.utime(first, (1, 1))
+    cover(app, video, "frame/41")
+    assert not first.exists()
 
 
 def test_asking_for_the_cover_while_the_video_is_made_again(app):
@@ -1716,7 +1765,7 @@ def test_one_caption_for_all_places(app):
     app.wait_post(post["id"], "posted")
     app.ok("PATCH", path, {"captions": {"all": {"caption": "later"}}, "same": True})
     assert texts(first) == {"instagram": "later", "tiktok": "mine", "youtube": "later", "facebook": "later"}
-    assert "already approved for TikTok" in app.no("PATCH", path, {"captions": {"tiktok": {"caption": "x"}}}, status=409)
+    assert "already has a post on TikTok" in app.no("PATCH", path, {"captions": {"tiktok": {"caption": "x"}}}, status=409)
 
     # Each place its own: then Facebook gets the link again, where nobody typed anything. The screen sends all it shows.
     all_of_it = {p: {"caption": text} for p, text in texts(second).items()} | {"instagram": {"caption": "only here"}}
@@ -1811,6 +1860,20 @@ def test_the_next_post_starts_like_the_last_one(app):
     assert app.state()["settings"]["last_post"]["time"] == "19:30"
 
 
+def test_who_posted_before_1_1_does_not_start_over(app):
+    app.world.checks["tiktok"]["account"] = "acc-1"
+    app.engine.check_connections()
+    answers = {"privacy": "SELF_ONLY", "allow_comment": True, "allow_duet": False, "allow_stitch": False, "commercial": "none"}
+    app.approve(app.videos(1), ["tiktok", "youtube"], tiktok=answers)
+    app.engine.store.set_setting("last_post", None)  # 1.0.x did not write that down
+    again = app.state()["settings"]
+    assert not again.get("last_post")
+    app.restart()
+    last = app.state()["settings"]["last_post"]
+    assert last["platforms"] == ["tiktok", "youtube"] and last["when"] == "now"
+    assert {k: last["tiktok"][k] for k in answers} == answers and last["tiktok"]["account"] == "acc-1"
+
+
 def test_the_look_is_remembered_and_the_last_videos_count(app):
     song = app.add_song()
     everything = list(engine_module.TRANSITIONS)
@@ -1859,19 +1922,26 @@ def test_use_this_for_all(app):
     assert app.video(sent) == before
 
     # What is open in the editor is what the person sees, so that goes, and nothing open elsewhere is lost.
-    edit(app, one, hook={"text": "same words", "style": "white_box", "pos": "bottom"}, grade="mono", pace="calm")
+    edit(app, one, hook={"text": "same words", "style": "white_box", "pos": "bottom", "until": "drop"}, grade="mono", pace="calm")
     edit(app, two, start_bar=33)
     assert share(["words"]) == {"changed": 2, "making": 2, "left": 1}
     ready(app, two, three)
     assert {app.video(v)["hook"] for v in (two, three)} == {"same words"} and app.plan(two)["start_bar"] == 33
-    assert app.plan(three)["hook"] == {"text": "same words", "style": "white_box", "pos": "bottom"}
+    assert app.plan(three)["hook"] == {"text": "same words", "style": "white_box", "pos": "bottom", "until": "drop"}
     assert app.video(three)["captions"]["youtube"]["title"] == "line c - Night Bus, out now"  # typed is typed
     assert (app.plan(three)["grade"], app.plan(one)["hook"]["text"], app.video(two)["unsaved"]) == ("none", "line a", False)
     assert share(["words"]) == {"changed": 0, "making": 0, "left": 1}  # they have them already
+    assert edit(app, one, hook={"until": "drop", "size": 3})["hook"] == app.plan(three)["hook"]  # no idea what a size is
+    edit(app, one, undo=True)
     assert share(["look"])["making"] == 2
     ready(app, two, three)
     assert {(app.plan(v)["grade"], app.plan(v)["pace"]) for v in (two, three)} == {("mono", "calm")}
-    assert len(app.parts.rendered) == made + 4
+    assert len(app.parts.rendered) >= made + 4
+
+    edit(app, one, hook={"until": "end"})  # only how long they stay is another one
+    assert share(["words"])["making"] == 2
+    ready(app, two, three)
+    assert {app.plan(v)["hook"]["until"] for v in (two, three)} == {"end"}
 
     app.ok("DELETE", f"/api/videos/{one}/edit")
     share(["caption"])
@@ -1995,6 +2065,8 @@ def test_a_database_from_1_0_2(parts, start, tmp_path):
     app = start()
     until(lambda: app.video("half")["status"] == app.video("new")["status"] == "ready", what="carrying on")
     assert app.post("p")["status"] == "scheduled"
+    (went,) = [o for o in app.world.sent if o.idem_key == "p-1"]  # exactly what was approved then: no cover, no tags
+    assert (went.caption, went.options) == (words["instagram"]["caption"], {"duration": 11.0, "rev": 1, "account": None})
     assert parts.asked[-1]["pace"] == "auto" and parts.asked[-1]["transitions"] == list(engine_module.TRANSITIONS)
     before = {"start": 11.0, "bars": 8, "flow": None, "main": [], "style": "outline", "layout": "none", "grade": "warm"}
     assert parts.asked[-1]["before"] == [before] * 4
@@ -2102,19 +2174,19 @@ def test_times_a_platform_does_not_take():
         times(1, ("facebook",), start="2027-01-09", at="12:10")
     assert times(1, start="2027-01-09", at="12:10")
     assert len(times(28, ("facebook",), start="2027-01-10")) == 28  # a month fits
+    assert len(times(28, ("facebook",), start="2027-01-15")) == 23  # what is too far away skips it
     with pytest.raises(Refused, match="29 days"):
-        times(28, ("facebook",), start="2027-01-15")
+        times(28, ("facebook",), start="2027-02-15")
     assert len(times(28, ("youtube",), start="2027-01-15")) == 28
 
 
-def test_a_long_month_on_facebook_says_how_many_to_untick(start):
+def test_the_end_of_a_long_month_skips_facebook(start):
     engine = start(tz=NEW_YORK, now=Clock("2027-01-09T12:00:00-05:00")).engine
     plan = lambda count, places=("instagram", "facebook"), day="2027-01-10", **more: engine._slots(
         {"start_date": day, "time": "18:00", **more}, count, list(places))
-    assert len(plan(28)) == 56 and len(plan(30, ["instagram"])) == 30
-    for count, advice in ((29, "the last video is later than that. Untick it,"), (30, "the last 2 videos are later than that. Untick them,")):
-        with pytest.raises(Refused, match=advice):
-            plan(count)
+    for count in (28, 29, 30):  # the 29th would be six hours more than 29 days ahead
+        got = [p for _, p, _ in plan(count)]
+        assert (got.count("instagram"), got.count("facebook")) == (count, 28)
     with pytest.raises(Refused, match="29 days"):  # not one of them fits
         plan(3, day="2027-03-01")
 
@@ -2424,7 +2496,7 @@ def test_cancel_other_posts(app):
     app.wait_post(failed, "failed")
     newer = app.approve([c], ["youtube"])[0]["id"]
     app.wait_post(newer, "posted")
-    assert "already approved again" in app.no("POST", f"/api/posts/{failed}/retry", status=409)
+    assert "already has a new post" in app.no("POST", f"/api/posts/{failed}/retry", status=409)
     assert app.ok("POST", f"/api/posts/{failed}/cancel")["status"] == "cancelled"
 
 

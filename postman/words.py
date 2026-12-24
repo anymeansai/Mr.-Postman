@@ -45,7 +45,7 @@ def caption(platform: str, song: dict, line: str = "", *, same: bool = True) -> 
 
 def template(text: str, song: dict, line: str = "") -> str:
     """Their own words, ready for the next song: "Nova - Night Bus, out now" -> "{artist} - {song}, out now"."""
-    artist, title = _plain(song.get("artist")), _plain(song.get("title"))
+    artist, title = _names(song)
     places = {_tag_line(song): "{hashtags}"}
     if artist and title:
         places.setdefault(f"{artist} - {title}", "{artist} - {song}")
@@ -58,16 +58,22 @@ def template(text: str, song: dict, line: str = "") -> str:
 
 def fill(text: str | None, song: dict, line: str = "") -> str:
     """The other way round. What a song does not have goes, with the dash or bar next to it."""
-    words = {"artist": _plain(song.get("artist")), "song": _plain(song.get("title")), "line": _plain(line),
-             "hashtags": _tag_line(song)}
+    artist, title = _names(song)
+    words = {"artist": artist, "song": title, "line": _plain(line), "hashtags": _tag_line(song)}
     text = str(text or "")
     for name in (name for name, word in words.items() if not word):
         text = re.sub(rf"[ \t]*[-|:\u2013][ \t]*{{{name}}}|{{{name}}}[ \t]*[-|:\u2013]?[ \t]*", "", text)
     return re.sub(r"{(artist|song|line|hashtags)}", lambda found: words[found[1]], text).strip()
 
 
+def _names(song: dict) -> tuple[str, str]:
+    """The artist and the song. A song that is called "Nova - Night Bus" says its artist only once."""
+    artist, title = _plain(song.get("artist")), _plain(song.get("title"))
+    return artist, re.sub(rf"^{re.escape(artist)} [-|:\u2013\u2014] ", "", title, flags=re.I) if artist else title
+
+
 def _name(song: dict) -> str:
-    return " - ".join(filter(None, (_plain(song.get("artist")), _plain(song.get("title")))))
+    return " - ".join(filter(None, _names(song)))
 
 
 def _tag_line(song: dict) -> str:
@@ -92,9 +98,12 @@ def hashtags(song: dict) -> list[str]:
 
 def tags(song: dict, own: list[str] | tuple = ()) -> list[str]:
     """The tags of a YouTube video: the person's usual ones first, then what follows from the song. As many as fit."""
-    artist, title = _plain(song.get("artist")), _plain(song.get("title"))
+    artist, title = _names(song)
+    both = f"{artist} {title}" if artist.lower() != title.lower() else ""
+    # A comma ends a tag: right between two artists, wrong in "Night Bus, Pt. 2".
+    names = [artist, title.replace(",", ""), both.replace(",", "")]
     out: list[str] = []
-    for tag in clean_tags([*own, artist, title, f"{artist} {title}", "drum and bass", "dnb", "drum and bass music",
+    for tag in clean_tags([*own, *names, "drum and bass", "dnb", "drum and bass music",
                            *(t.replace("_", " ") for t in hashtags(song))]):
         if not too_long(tag) and tags_size([*out, tag]) <= TAGS:
             out.append(tag)

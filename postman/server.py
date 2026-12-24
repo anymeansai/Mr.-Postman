@@ -307,7 +307,7 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
 
     simple("POST", "/api/batches", engine.make_batch)
     simple("GET", "/api/videos/{id}/file", lambda id: send_file(
-        engine.video_file(id, "path"), "The video file is gone from your Videos folder. Press New clips to make it again."))
+        engine.video_file(id, "path"), "The video file is gone from your Videos folder. Press New version to make it again."))
     simple("GET", "/api/videos/{id}/thumb",
            lambda id: send_file(engine.video_file(id, "thumb"), "This video has no picture yet."))
     simple("PATCH", "/api/videos/{id}", engine.change_video)

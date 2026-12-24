@@ -134,6 +134,16 @@ def test_the_tempo_can_be_given(tmp_path):
         assert a["bpm"] == wrong and not a["tempo_ok"] and not a["bar_ok"] and not a["drop_ok"]
     fixed = beats.set_bpm(a, path, "174")
     assert fixed["bpm"] == 174. and fixed["tempo_ok"]
+    assert beats.undo(fixed)["bpm"] == 140 and not beats.undo(fixed)["tempo_ok"]
+    # Beat 1 was put somewhere by hand before: typing the tempo does not take that away.
+    mine = beats.set_downbeat(fixed, drops[0] + .172, exact=True)
+    for bpm in (174, 87, 172.5):
+        b = beats.set_bpm(mine, path, bpm)
+        check_shape(b)
+        assert b["bpm"] == bpm and off(b["first_downbeat"], drops[0] + .172, 240 / bpm) < 1e-6 and b["bar_ok"]
+        assert b["drops"][0] == pytest.approx(drops[0] + .172, abs=1e-6)
+        if bpm != 174:
+            assert {**beats.undo(b), "past": 0} == {**mine, "past": 0}
     for nonsense in ("fast", 0, -174, float("nan"), None):
         with pytest.raises(beats.BeatsError, match="number"):
             beats.set_bpm(a, path, nonsense)
@@ -267,7 +277,7 @@ def test_nudge(found):
         b = beats.nudge(a, by)
         check_shape(b)
         assert off(b["first_downbeat"], a["first_downbeat"] + by * beat, bar) < 1e-6
-        assert np.allclose(b["drops"], np.add(a["drops"], by * beat), atol=1e-6)
+        assert max(map(abs, np.subtract(b["drops"], a["drops"]))) < 2.1 * beat   # on the line next to where they sounded
     b = a
     for _ in range(8):
         b = beats.nudge(b, .25)
@@ -275,6 +285,9 @@ def test_nudge(found):
         b = beats.nudge(b, -.25)
     assert b["drops"] == pytest.approx(a["drops"]) and b["energy"] == pytest.approx(a["energy"], abs=.002)
     assert b["first_downbeat"] == pytest.approx(a["first_downbeat"])
+    for _ in range(12):                                  # three bars on, beat by beat: the lines are the same again
+        b = beats.nudge(b, 1)
+    assert b["drops"] == pytest.approx(a["drops"])       # and the drops did not go along
     assert a == found[0]                                 # the original is left alone
 
 
@@ -288,6 +301,12 @@ def test_set_downbeat(found):
     # Someone moves beat 1 away and back: the drops are where they were heard.
     b = beats.set_downbeat(beats.set_downbeat(a, one + 2 * beat), one)
     assert np.allclose(b["drops"], drops, atol=.015)
+    # Dragged there: every millisecond is meant, however good the beat is. The drops stay next to where they were heard.
+    for by in (.137, -.62, 1.9 * beat):
+        b = beats.set_downbeat(a, one + 7 * bar + by, exact=True)
+        check_shape(b)
+        assert off(b["first_downbeat"], one + by, bar) < 1e-9 and b["bar_ok"]
+        assert max(map(abs, np.subtract(b["drops"], drops))) < 2.1 * beat
     # Without a tempo to trust there is no beat to snap to.
     b = beats.set_downbeat({**a, "tempo_ok": False}, one + .1)
     assert off(b["first_downbeat"], one + .1, bar) < 1e-6
@@ -306,7 +325,43 @@ def test_set_drop(found):
     assert c["drops"][0] == pytest.approx(b["first_downbeat"] + 5 * bar + a["beat"], abs=1e-3)
 
 
+def test_the_drop_that_was_pointed_at_survives_new_bar_lines(found):
+    """The lines were two beats off when the person marked the drop. Once they are right, so is the drop."""
+    a, one, _, bar = found
+    beat = a["beat"]
+    for wrong in (2, -2, 1, .5):
+        off_grid = beats.set_downbeat(a, one + wrong * beat, exact=True)
+        b = beats.set_downbeat(beats.set_drop(off_grid, one + 9 * bar + .03), one, exact=True)
+        assert b["drops"][0] == pytest.approx(one + 9 * bar, abs=.015), wrong
+
+
+def test_undo_brings_back_exactly_what_was_there(found):
+    a, one, drops, bar = found
+    a = {**a, "bar_ok": False, "drop_ok": False}         # the note "I was not sure" comes back too
+    steps = [lambda x: beats.set_downbeat(x, one + .123, exact=True), lambda x: beats.set_drop(x, one + 20 * bar),
+             lambda x: beats.nudge(x, .25), lambda x: beats.set_downbeat(x, one + 2 * a["beat"]),
+             lambda x: beats.set_drop(x, 3.)]
+    seen = [a]
+    for step in steps:
+        seen.append(step(seen[-1]))
+        json.dumps(seen[-1])
+    for was in reversed(seen[:-1]):
+        now = beats.undo(seen.pop())
+        assert {**now, "past": 0} == {**was, "past": 0} and len(now["past"]) == len(was.get("past", []))
+    with pytest.raises(beats.BeatsError, match="undo"):
+        beats.undo(a)
+    # A song without any drop: one that was marked by mistake goes away again.
+    none = {**a, "drops": [], "heard_drops": []}
+    assert beats.undo(beats.set_drop(none, 9.))["drops"] == []
+    # What changes nothing is no step, and the list does not grow for ever.
+    b = beats.set_downbeat(a, one + 3 * bar)
+    assert not beats.set_downbeat(b, one, exact=True).get("past") and not beats.nudge(b, 4).get("past")
+    for _ in range(200):
+        b = beats.nudge(b, 1)
+    assert 20 <= len(b["past"]) <= 60
+
+
 def test_an_analysis_without_the_extra_keys_still_works(found):
     a = {k: v for k, v in found[0].items() if k not in ("level", "heard_drops")}
-    for b in (beats.nudge(a, 1), beats.set_downbeat(a, 9.), beats.set_drop(a, 9.)):
+    for b in (beats.nudge(a, 1), beats.set_downbeat(a, 9.), beats.set_drop(a, 9.), beats.undo(beats.nudge(a, 1))):
         check_shape(b)

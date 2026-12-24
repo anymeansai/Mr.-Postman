@@ -227,7 +227,8 @@ details > summary:hover { color: var(--bone); }
 .opts label:hover input:not(:checked) + span { color: var(--bone); border-color: var(--bone); }
 .opts input:focus-visible + span { outline: 3px solid var(--hot); outline-offset: 3px; }
 #make .go { grid-template-columns: minmax(0, 1fr); }
-#make .go .btn { min-height: 112px; }
+#make .go .btn { min-height: 92px; }
+#m-go { position: sticky; bottom: 0; z-index: 20; padding-block: 12px max(12px, env(safe-area-inset-bottom)); background: var(--ink); } /* everything above it has a good answer already */
 #tt-sum { flex-wrap: nowrap; } #tt-sum .btn { flex: none; }
 
 /* review */
@@ -343,7 +344,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 .ed textarea { min-height: 0; padding: 9px 12px; } .ed .btn.icon { min-height: 44px; width: 44px; } #ed-play svg { fill: currentColor; } .ed-body .btn { min-height: 44px; }
 .ed-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
 .ed-top { display: flex; align-items: center; gap: 4px 12px; min-height: 44px; } .ed-top h2 { margin-right: auto; }
-.ed-top .sw { gap: 10px; min-height: 44px; font-size: .95rem; font-weight: 600; } .ed-foot { justify-content: space-between; flex-wrap: wrap; min-height: 0; }
+.ed-top .sw, .ed-opts .sw { gap: 10px; min-height: 44px; font-size: .95rem; font-weight: 600; } .ed-foot { justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; min-height: 0; }
 .ed-all { font-size: .92rem; padding-inline: 10px; } .ed-all[data-new] { color: var(--bone); background: var(--raise); } .ed-all[data-done] { color: var(--good); }
 .ed-opts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .ed-looks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 14px 24px; } .ed [inert] { opacity: .55; }
@@ -413,7 +414,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 }
 @media (max-width: 680px) {
   .ed-who { order: -1; flex: 1 0 100%; justify-content: center; } .ed .card { padding-inline: 14px; } .ed .dock .grow { flex: 1 1 40%; } .ed .dock .btn { flex: 0 1 auto; } .ed .dock .btn.big { flex: 1 0 100%; }
-  .tl-song { grid-template-columns: minmax(0, 1fr); } .tl-part b { display: none; } .tl-part { grid-template-rows: 1fr; } .tl-speed { height: 52px; } .tl-head { bottom: 4px; }
+  .tl-song { grid-template-columns: minmax(0, 1fr); } .tl-song .seg span { flex-wrap: wrap; gap: 0 6px; padding-inline: 6px; } .tl-song .seg small { margin: 0; } .tl-part b { display: none; } .tl-part { grid-template-rows: 1fr; } .tl-speed { height: 52px; } .tl-head { bottom: 4px; }
 }
 
 @media (max-width: 1420px) {
@@ -564,8 +565,8 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
       </div>
       <p class="small dim">Drag the wave to move through the song. Pinch or Cmd + scroll to zoom in.<span id="b-glow" hidden> The glow shows where the song is busy.</span></p>
       <fieldset class="tight">
-        <legend class="label" style="margin-bottom:4px">Clicks off?</legend>
-        <p class="small" style="margin-bottom:6px">Drag the yellow 1 onto the first drum of a bar. It jumps to loud hits, hold Option to stop that. Or put the white line there and press Beat 1 is here.</p>
+        <legend class="label" style="margin-bottom:4px">Clicks not on the beat?</legend>
+        <p class="small" style="margin-bottom:6px">Drag the yellow 1 onto the first drum of a bar. Hold Option to stop it jumping to loud hits. Or put the white line there and press Beat 1 is here.</p>
         <div class="fix">
           <button class="btn two" id="b-tap">Beat 1 is here</button>
           <button class="btn" id="b-drop">Drop is here</button>
@@ -613,10 +614,9 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
       </details>
       <div class="card stack">
         <div class="many">
-          <fieldset class="tight"><legend class="label">How many videos?</legend>
+          <fieldset class="tight"><legend class="label">How many videos? <span class="small dim" id="m-many-t" style="font-weight:400"></span></legend>
             <div class="row"><div class="seg" id="m-many"><label><input type="radio" name="many" value="1"><span>1</span></label><label><input type="radio" name="many" value="7"><span>7</span></label><label><input type="radio" name="many" value="14"><span>14</span></label><label><input type="radio" name="many" value="30"><span>30</span></label></div>
             <span class="small dim">or</span><input type="number" id="m-num" min="1" max="30" step="1" inputmode="numeric" aria-label="Any number from 1 to 30"></div>
-            <p class="small dim" id="m-many-t"></p>
           </fieldset>
           <fieldset class="tight"><legend class="label">Speed</legend>
             <div class="seg" id="m-pace"><label><input type="radio" name="pace" value="calm"><span>Calm</span></label><label><input type="radio" name="pace" value="auto"><span>Follow the track</span></label><label><input type="radio" name="pace" value="hard"><span>Busy</span></label></div>
@@ -658,7 +658,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
           <video id="ed-video" playsinline preload="auto"></video>
           <canvas id="ed-still" aria-hidden="true" hidden></canvas>
           <button class="ed-big" id="ed-big" aria-label="Play"><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span></button>
-          <div class="ed-wait" id="ed-wait" hidden><p></p><div class="bar"><i></i></div><button class="btn" id="ed-again"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>New clips</button></div>
+          <div class="ed-wait" id="ed-wait" hidden><p></p><div class="bar"><i></i></div><button class="btn" id="ed-again"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>New version</button></div>
           <div class="ed-pill" id="ed-pill" hidden><p></p><div class="bar"><i></i></div></div>
         </div></div>
       </div>
@@ -669,7 +669,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
         <div class="ed-pair">
           <section class="card" id="ed-words" aria-labelledby="ed-words-h" data-err>
             <div class="ed-top"><h2 id="ed-words-h">Words on the video</h2><button class="btn quiet ed-all" data-share="words"></button></div>
-            <textarea id="ed-hook" maxlength="140" rows="2" aria-label="Words on the video" placeholder="Leave empty for no words"></textarea>
+            <textarea id="ed-hook" maxlength="140" rows="1" aria-label="Words on the video" placeholder="Leave empty for no words"></textarea>
             <div class="ed-opts">
               <div class="ed-chips" id="ed-style" role="radiogroup" aria-label="How the words look">
                 <label title="Outline"><input type="radio" name="ed-style" value="outline" aria-label="White with an outline"><span class="aa outline">Aa</span></label>
@@ -682,6 +682,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
                 <label title="In the middle"><input type="radio" name="ed-pos" value="center" aria-label="In the middle"><span class="at"><i style="top:20px"></i></span></label>
                 <label title="At the bottom"><input type="radio" name="ed-pos" value="bottom" aria-label="At the bottom"><span class="at"><i style="top:28px"></i></span></label>
               </div>
+              <label class="sw" id="ed-until-l" hidden><input type="checkbox" id="ed-until"><span>Gone at the drop</span></label>
             </div>
           </section>
 
@@ -765,7 +766,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
           <div class="ed-looks">
             <div class="tight"><p class="small dim" id="ed-grade-t">Colour</p><div class="ed-chips" id="ed-grade" role="radiogroup" aria-labelledby="ed-grade-t"></div></div>
             <div class="tight" id="ed-art-l"><p class="small dim" id="ed-art-t"></p><div class="ed-chips" id="ed-art" role="radiogroup" aria-labelledby="ed-art-t"></div></div>
-            <div class="tight"><p class="small dim" id="ed-trans-t">How pictures change, next to plain cuts</p><div class="ed-chips" id="ed-trans" role="group" aria-labelledby="ed-trans-t"></div></div>
+            <div class="tight"><p class="small dim" id="ed-trans-t">How pictures change, besides plain cuts</p><div class="ed-chips" id="ed-trans" role="group" aria-labelledby="ed-trans-t"></div></div>
           </div>
         </section>
 
@@ -780,7 +781,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
       <form class="post" id="p-form" novalidate>
         <div class="stack">
           <fieldset class="card" id="p-where"><legend class="sr">Where</legend><h2 style="margin-bottom:8px">Where</h2><div id="p-plats"></div>
-            <p class="small dim" id="p-kids" style="padding-top:12px" hidden>YouTube: marked as not made for kids. YouTube wants an answer on every video, and for kids turns the comments off.</p></fieldset>
+            <p class="small dim" id="p-kids" style="padding-top:12px" hidden>YouTube: marked as not made for kids. YouTube asks for every video, and "made for kids" would turn the comments off.</p></fieldset>
           <fieldset class="card stack" id="p-when"><legend class="sr">When</legend><h2>When</h2>
             <div class="seg" id="p-nowseg"><label><input type="radio" name="when" value="now"><span>Right now</span></label><label><input type="radio" name="when" value="schedule"><span>Pick a day and time</span></label></div>
             <div class="stack" id="p-sched">
@@ -848,8 +849,8 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
   <div class="headrow"><h2 id="info-h">Song details</h2><button type="button" class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <label class="field"><span>Song name</span><input type="text" id="s-title" maxlength="120" autocomplete="off"></label>
   <label class="field"><span>Artist</span><input type="text" id="s-artist" maxlength="120" autocomplete="off"></label>
-  <label class="field"><span>Hashtags</span><input type="text" id="s-tags" maxlength="300" placeholder="#dnb #newmusic" autocomplete="off"></label>
-  <label class="field"><span>Link to the song</span><input type="url" id="s-link" maxlength="500" placeholder="https://" autocomplete="off"><span class="small dim">Only used on Facebook.</span></label>
+  <label class="field"><span>Hashtags</span><input type="text" id="s-tags" maxlength="300" placeholder="Up to 5, like #dnb #newmusic" autocomplete="off"></label>
+  <label class="field"><span>Link to the song</span><input type="url" id="s-link" maxlength="500" placeholder="https://" autocomplete="off"><span class="small dim">Goes on Facebook when "Same everywhere" is off.</span></label>
   <div class="end"><button type="button" class="btn quiet" id="s-del" style="margin-right:auto"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Delete song</button><button type="button" class="btn" id="s-beat">Check the beat again</button><button class="btn hot">Save</button></div>
 </form></dialog>
 
@@ -859,7 +860,7 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
 </div></dialog>
 
 <dialog class="win" id="pick" aria-labelledby="pk-h"><div class="in" data-err>
-  <div class="headrow"><h2 id="pk-h">Tap the clips you want</h2><button class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="headrow"><h2 id="pk-h">Pick the clips you want</h2><button class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="row"><div class="seg" id="pk-src" role="group" aria-label="Which clips to show"></div><button class="btn quiet" id="pk-all">Select all</button><button class="btn quiet" id="pk-none">Clear</button><button class="btn quiet" id="pk-del"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button></div>
   <div class="picks" id="pk-grid"></div>
   <div class="dock"><p class="label grow" id="pk-n" role="status"></p><button class="btn hot big" id="pk-use">Use these</button></div>
@@ -1258,14 +1259,14 @@ on('s-del', async () => {
 // The song and the clicks are started on the same audio clock, so a click can never drift from the grid it is checking.
 const beat = {
   song: null, a: null, sound: null, ctx: null, src: null, clicks: [], next: 0, from: 0, startAt: 0, at: 0, heard: 0, peaks: null, load: 0,
-  // The big wave shows `span` seconds from `left`. aim: where the 1 is being dragged to. past: for Undo. again: goes on playing when it is let go. drop: where the drop was found.
-  left: 0, span: 0, aim: null, past: [], again: false, drop: null, ones: [], sure: 0,
+  // The big wave shows `span` seconds from `left`. aim: where the 1 is being dragged to. again: goes on playing when it is let go.
+  left: 0, span: 0, aim: null, again: false, ones: [], sure: 0,
   open(song) {
     if (this.song !== song.id || performance.now() > this.sure) this.a = song.analysis; // news that was asked for just before a change still has the old lines
     if (this.song !== song.id) {
       this.close(); this.song = song.id; this.heard = 0; $('b-bpm').dirty = false;
       $('b-title').value = song.title || ''; $('b-artist').value = song.artist || '';
-      this.past = []; this.drop = this.a.drops[0] ?? null; this.span = this.a.beat * ($('zoom').clientWidth < 520 ? 6 : 9);
+      this.span = this.a.beat * ($('zoom').clientWidth < 520 ? 6 : 9);
       this.goTo(this.bestStart()); this.fetchSound(song);
     }
     const a = this.a, unsure = !a.tempo_ok ? 'I was not sure about the tempo. Listen closely.' : !a.bar_ok ? 'I was not sure where beat 1 is. Listen closely.' : !a.drops.length || !a.drop_ok ? 'I was not sure where the drop is.' : '';
@@ -1370,33 +1371,16 @@ const beat = {
     all('i', $('b-lights')).forEach((li, i) => li.classList.toggle('on', this.playing && ((n % 4) + 4) % 4 === i));
     const sure = this.heard + (this.playing ? this.at - this.from : 0) > 4; // listened a little: now "Sounds right" is the next thing to press
     $('b-yes').classList.toggle('hot', sure); $('b-play').classList.toggle('hot', !sure);
-    $('b-undo').disabled = !this.past.length;
+    $('b-undo').disabled = !this.a.past?.length;
     drawZoom(this); drawWhole(this);
     for (const id of ['zoom', 'over']) { attr($(id), 'aria-valuenow', Math.round(this.at)); attr($(id), 'aria-valuetext', clock(this.at)); }
   },
-  change(btn, body, done) { return run(btn, () => this.step(() => this.send(body), done)); },
-  // Remembers where the 1 and the drop were, so Undo can put them back.
-  async step(work, done) {
-    const was = { first: this.a.first_downbeat, drop: this.drop, had: this.a.drops[0] };
-    try { await work(); }
-    finally { if (this.off(was.first) || was.drop !== null && this.a.drops[0] !== was.had) this.past.push(was); this.draw(); } // a first drop can only be moved, not taken away
-    done?.();
+  change(btn, body, done) { return run(btn, () => this.send(body, done)); },
+  // Puts beat 1 exactly there. It shows right away, and until the answer is here.
+  async place(t, done) {
+    this.aim = t;
+    try { await this.send({ downbeat: t, exact: true }, done); } finally { this.aim = null; this.draw(); }
   },
-  // Puts beat 1 exactly there. The drop stays where it was found in the song.
-  async place(t, drop = this.drop) {
-    this.aim = t; // shown right away, and until all of it has arrived
-    try {
-      await this.send({ downbeat: t });
-      // The program picks the nearest beat it has measured. That suits a finger tapping along, but here every millisecond is meant: slide the rest.
-      const rest = this.off(t);
-      if (rest) await this.send({ nudge: rest / this.a.beat });
-      await this.keepDrop(drop);
-    } finally { this.aim = null; this.draw(); }
-  },
-  // Sliding the lines takes the drop along, so after a few of those it can be a bar away from its place in the song.
-  async keepDrop(drop) { if (drop !== null && Math.abs((this.a.drops[0] ?? drop) - drop) > this.a.beat * 2.2) await this.send({ drop }); },
-  // Seconds from the nearest 1 to t. Half a millisecond is nothing.
-  off(t) { const bar = this.a.beat * 4, d = t - this.a.first_downbeat, off = d - Math.round(d / bar) * bar; return Math.abs(off) > 0.0005 ? off : 0; },
   async send(body, done) {
     const song = await call('POST', `/api/songs/${this.song}/beat`, body);
     if (song?.analysis) { S.songs = S.songs.map(s => s.id === song.id ? song : s); lastText = ''; }
@@ -1510,31 +1494,29 @@ on('b-yes', async () => {
   if (title !== song.title || artist !== (song.artist || '')) await call('PATCH', `/api/songs/${song.id}`, { title, artist });
   await beat.send({ confirm: true }, () => { recheck = false; toast('Beat locked in'); scrollTo(0, 0); });
 });
-for (const b of all('[data-nudge]')) b.onclick = () => run(b, () => beat.step(async () => { await beat.send({ nudge: Number(b.dataset.nudge) }); await beat.keepDrop(beat.drop); }));
+for (const b of all('[data-nudge]')) b.onclick = () => beat.change(b, { nudge: Number(b.dataset.nudge) });
 // Take the time of the finger going down, not of the click that follows it.
 let pressed = 0;
 $('b-tap').addEventListener('pointerdown', e => { pressed = e.timeStamp; });
 $('b-tap').onclick = e => tapOne(e.currentTarget, performance.now() - pressed < 700 ? pressed : e.timeStamp);
 function tapOne(btn, when) {
   const said = () => toast('Beat 1 moved');
-  if (beat.playing) { // tapped along: the nearest measured beat is meant, or without those the nearest hit
-    const t = beat.ear(when); return beat.change(btn, { downbeat: beat.a.tempo_ok ? t : hitNear(beat.peaks, t, 0.05) ?? t }, said);
+  if (beat.playing) {
+    // Tapped along, so a little early or late. The measured beat close by is meant. When there is none, the lines are wrong, and it is the hit close by.
+    const t = beat.ear(when), n = (t - beat.a.first_downbeat) / beat.a.beat, line = beat.a.tempo_ok && Math.abs(n - Math.round(n)) < 0.3;
+    return beat.change(btn, line ? { downbeat: t } : { downbeat: hitNear(beat.peaks, t, 0.07) ?? t, exact: true }, said);
   }
   const t = onHit(beat.at), step = t - beat.at;
-  return run(btn, () => beat.step(() => beat.place(t), () => { beat.at += step; beat.left += step; said(); }));
+  return run(btn, () => beat.place(t, () => { beat.at += step; beat.left += step; said(); }));
 }
-$('b-drop').onclick = e => beat.change(e.currentTarget, { drop: beat.ear() }, () => { beat.drop = beat.a.drops[0] ?? null; toast('Drop marked'); });
-on('b-undo', async () => {
-  const was = beat.past.at(-1);
-  await beat.place(was.first, was.drop);
-  beat.drop = was.drop; beat.past.pop(); beat.draw();
-});
+$('b-drop').onclick = e => beat.change(e.currentTarget, { drop: beat.ear() }, () => toast('Drop marked'));
+$('b-undo').onclick = e => beat.change(e.currentTarget, { undo: true });
 $('b-bpm').oninput = e => { e.target.dirty = true; };
 $('b-tempo').addEventListener('submit', e => {
   e.preventDefault();
   const bpm = Number($('b-bpm').value), btn = $('b-tempo').querySelector('button');
   if (!(bpm >= 40 && bpm <= 300)) return complain(btn, 'Type a tempo between 40 and 300.');
-  beat.change(btn, { bpm }, () => { beat.past = []; beat.drop = beat.a.drops[0] ?? null; $('b-bpm').dirty = false; $('b-bpm').blur(); toast(`Tempo set to ${bpm}`); }); // it listened again, so there is nothing to go back to
+  beat.change(btn, { bpm }, () => { $('b-bpm').dirty = false; $('b-bpm').blur(); toast(`Tempo set to ${bpm}`); });
 });
 const across = e => { const r = e.currentTarget.getBoundingClientRect(); return (e.clientX - r.left) / r.width; }; // 0 at the left edge, 1 at the right
 $('over').addEventListener('pointerdown', e => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); seek(across(e) * beat.a.duration); });
@@ -1574,7 +1556,7 @@ function dropBig(e) {
   held = null;
   if (was.apart) return beat.letGo();
   if (was.moved && beat.aim !== null && e.type === 'pointerup') return run($('zoom'), async () => {
-    try { await beat.step(() => beat.place(beat.aim), () => toast('Beat 1 moved')); } finally { beat.letGo(); }
+    try { await beat.place(beat.aim, () => toast('Beat 1 moved')); } finally { beat.letGo(); }
   });
   beat.aim = null;
   // Pressed without dragging: the white line goes there.
@@ -1656,7 +1638,7 @@ function paintLook() {
   const n = M.count, ways = waysOn();
   for (const r of all('[name=many]')) r.checked = Number(r.value) === n;
   if (document.activeElement !== $('m-num')) $('m-num').value = n;
-  txt($('m-many-t'), n === 1 ? 'Just one.' : `One a day, enough for ${n} days.`);
+  txt($('m-many-t'), n === 1 ? 'One a day, so 7 is a whole week.' : `One a day, enough for ${n} days.`);
   for (const r of all('[name=pace]')) r.checked = r.value === M.pace;
   txt($('m-pace-t'), PACES[M.pace]);
   for (const b of all('input', $('m-ways'))) b.checked = ways.includes(b.value);
@@ -1716,12 +1698,12 @@ on('pk-del', async () => {
   for (const id of ids) { await call('DELETE', `/api/clips/${id}`); clips.picked.delete(id); clips.list = clips.list.filter(c => c.id !== id); paintPicker(); }
   await refresh(); toast('Deleted');
 });
-$('pk-use').onclick = e => { if (!clips.picked.size) return complain(e.currentTarget, 'Tap at least one clip.'); $('pick').close(); };
+$('pk-use').onclick = e => { if (!clips.picked.size) return complain(e.currentTarget, 'Pick at least one clip.'); $('pick').close(); };
 $('pick').addEventListener('close', () => { $('pk-grid').querySelector('video')?.remove(); M.picked = [...clips.picked]; keepM(); paint(); });
 
 async function makeVideos(count) {
   const c = S.clips, mode = M.mode !== 'pick' && M.mix ? 'mix' : M.mode;
-  if (mode === 'pick' && !clips.picked.size) throw new Error('Choose at least one clip first.');
+  if (mode === 'pick' && !clips.picked.size) throw new Error('Press Choose clips and pick at least one.');
   if (mode === 'folder' && !c.count) throw new Error(c.reading ? 'I am still reading your clips. Try again in a moment.' : 'Your clips folder is empty. Add some clips first.');
   if ((mode === 'stock' || mode === 'mix') && !S.keys.pixabay) throw new Error('Stock clips need a free key first. Press "Set it up".');
   const hooks = (M.words[M.song] || '').split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [], pace: M.pace, transitions: ['cut', ...waysOn().flatMap(k => WAYS[k].slice(1))] };
@@ -1748,8 +1730,7 @@ const seenKey = v => `${v.id} ${version(v)}`;
 const wasSeen = v => R.seen.has(seenKey(v));
 const watching = (v, el) => { if (el.currentTime / el.duration > 0.6 && !wasSeen(v)) { R.seen.add(seenKey(v)); paint(); } };
 const percent = p => Math.max(4, Math.min(100, (p > 1 ? p : (p || 0) * 100)));
-const coverTicks = new Map(); // the thumb shows the cover, and that can change without a new version of the file
-const thumbUrl = v => `/api/videos/${v.id}/thumb?v=${version(v)}${coverTicks.has(v.id) ? '.' + coverTicks.get(v.id) : ''}`;
+const thumbUrl = v => `/api/videos/${v.id}/thumb?v=${version(v)}.${v.picture || ''}`; // the thumb shows the cover, and that can change without a new version of the file
 
 let playing = null; // the one video that is allowed to play
 function stopVideos() {
@@ -1768,7 +1749,7 @@ function playCard(card, id) {
   card.dataset.on = ''; card.querySelector('.play use').setAttribute('href', '#i-pause'); clearError(card.querySelector('.play'));
   el.ontimeupdate = () => { card.querySelector('.line').style.width = (el.currentTime / el.duration || 0) * 100 + '%'; watching(v, el); };
   el.onended = stopVideos;
-  el.onerror = () => { stopVideos(); complain(card.querySelector('.play'), "This video won't play. Press New clips to make it again."); };
+  el.onerror = () => { stopVideos(); complain(card.querySelector('.play'), "This video won't play. Press New version to make it again."); };
   card.querySelector('.media img').after(el); el.play().catch(() => {});
 }
 function makeCard(video) {
@@ -1780,7 +1761,7 @@ function makeCard(video) {
       h('div', { class: 'wait' }, h('span'), h('div', { class: 'bar' }, h('i'))))),
     h('div', { class: 'foot' }, h('span', { class: 'no' }),
       h('button', { class: 'btn quiet', onclick: () => editor.open(id) }, 'Edit'),
-      h('button', { class: 'btn icon quiet', title: 'New clips', 'aria-label': 'New clips', onclick: e => run(e.currentTarget, () => remix(id)) }, icon('shuffle')),
+      h('button', { class: 'btn icon quiet', title: 'New version', 'aria-label': 'New version', onclick: e => run(e.currentTarget, () => remix(id)) }, icon('shuffle')),
       h('button', { class: 'btn icon quiet', title: 'Delete', 'aria-label': 'Delete', onclick: e => run(e.currentTarget, () => removeVideo(id)) }, icon('trash'))));
   return card;
 }
@@ -1796,8 +1777,8 @@ function patchCard(card, v, no) {
   txt(wait.firstElementChild, { queued: 'Up next', rendering: 'Making it', failed: "This one didn't work" }[v.status]);
   wait.querySelector('i').style.width = percent(v.progress) + '%';
   show(card.querySelector('.seen'), wasSeen(v)); txt(card.querySelector('.no'), no);
-  attr(edit, 'aria-label', `Edit video ${no}`); txt(edit, onCalendar(v) ? 'Open' : 'Edit'); show(mix, !making(v) && !onCalendar(v));
-  if (v.status === 'failed') { if (card.dataset.why !== v.error) { card.dataset.why = v.error || ''; clearError(play).append(errorLine(v.error || 'Press New clips to try again.')); } }
+  attr(edit, 'aria-label', `Edit video ${no}`); txt(edit, onCalendar(v) ? 'Open' : 'Edit'); show(mix, !making(v) && !onCalendar(v)); attr(mix, 'aria-label', `New version of video ${no}`);
+  if (v.status === 'failed') { if (card.dataset.why !== v.error) { card.dataset.why = v.error || ''; clearError(play).append(errorLine(v.error || 'Press New version to try again.')); } }
   else if ('why' in card.dataset) { delete card.dataset.why; clearError(play); }
 }
 async function remix(id) { await call('POST', `/api/videos/${id}/remix`); await refresh(); }
@@ -1881,7 +1862,7 @@ const editor = {
 
   open(id) { this.back = route().view === 'calendar' ? 'calendar' : 'review'; go('review/edit/' + encodeURIComponent(id)); },
   desk(id) {
-    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, sel: null, zoom: innerWidth < 600 ? 2 : 1, at: 0, turn: 0, loaded: -1, sending: 0, played: 0, retry: 0, tick: 0, touched: new Set(), shared: new Set(), dirty: new Set(), text: {}, same: true, title: '', tags: [], hook: '', kept: false, saved: false });
+    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, sel: null, zoom: innerWidth < 600 ? 2 : 1, at: 0, turn: 0, loaded: -1, sending: 0, played: 0, retry: 0, touched: new Set(), shared: new Set(), dirty: new Set(), text: {}, same: true, title: '', tags: [], hook: '', kept: false, saved: false });
     return this.desks.get(id);
   },
   enter(v) {
@@ -1894,29 +1875,39 @@ const editor = {
   },
   leave() {
     const d = this.d; this.d = null; this.going = null; $('ed-video').pause(); clearTimeout(this.timer);
+    if (!videoOf(d.id)) return this.desks.delete(d.id); // deleted: there is nothing left to save
     this.keep(d).then(again => again && toast("Saved. I'm making the full version now."), e => toast(`Not saved yet: ${e.message}`));
   },
 
   /* ----- to the program ----- */
   write(work) { const next = this.line.then(work); this.line = next.catch(() => {}); return next; }, // one after the other, in the order they were pressed
   take(video) { if (video?.id) { S.videos = S.videos.map(v => v.id === video.id ? video : v); lastText = ''; } },
-  // What was pressed stays as pressed until the answer is here, so nothing jumps back in between.
+  // What was pressed stays as pressed until the last answer is here, so nothing jumps back in between.
   async change(d, body) {
     this.going = null; d.sending++; d.turn++; d.played = 0; d.saved = false; this.paint();
-    try { d.view = await this.write(() => call('POST', `/api/videos/${d.id}/edit`, body)); }
-    catch (e) { d.loaded = d.loaded === d.turn - 1 ? d.turn : d.loaded; throw e; } // nothing changed: the preview that is here still counts
-    finally { d.sending--; this.paint(); this.look(d); }
+    const send = () => {
+      const now = d.next || d.view; if (body.undo && !now?.can_undo) return now; // pressed once more than there was to take back
+      return call('POST', `/api/videos/${d.id}/edit`, body.undo || 'segment' in body || 'section' in body ? { ...body, n: now?.n } : body); // "picture 5" may be another one since it was changed in a second window
+    };
+    try { d.next = await this.write(send); }
+    catch (e) { d.loaded = d.loaded === d.turn - 1 ? d.turn : d.loaded; d.lost = true; throw e; } // nothing changed: the preview that is here still counts
+    finally {
+      if (!--d.sending) { d.view = d.next || d.view; d.next = null; if (d.lost) this.load(d); d.lost = false; }
+      this.paint(); this.look(d);
+    }
   },
   // For everything that is no button: the same, with the refusal shown in the same card.
-  async set(from, body, what) {
-    const d = this.d; clearError(from); if (what) this.touch(d, what);
-    try { await this.change(d, body); } catch (e) { complain(from, e.message, e.status); }
+  async set(from, body, what, d = this.d) {
+    if (d === this.d) clearError(from); if (what) this.touch(d, what);
+    try { await this.change(d, body); } catch (e) { this.tell(d, from, e); }
   },
-  touch(d, what) { d.touched.add(what); d.shared.delete(what); if (what === 'caption') d.kept = false; },
+  touch(d, what) { d.touched.add(what); for (const x of this.desks.values()) x.shared.delete(what); if (what === 'caption') d.kept = false; },
+  // Sent when the hand rests for a moment. Going on, or to another video, does not wait for that.
+  later(d, key, wait, work) { clearTimeout(d[key]?.timer); const send = () => { clearTimeout(d[key]?.timer); d[key] = null; return work(); }; d[key] = { send, timer: setTimeout(send, wait) }; },
   async load(d) {
     const { turn } = d;
-    try { const view = await call('GET', `/api/videos/${d.id}/edit`); if (turn !== d.turn || d.sending) return; d.view = view; d.why = ''; }
-    catch (e) { if (turn === d.turn) { d.view = null; d.why = e.message; } }
+    try { const view = await call('GET', `/api/videos/${d.id}/edit`); if (turn !== d.turn || d.sending) return; d.view = view; d.why = ''; if (view.changed && view.n !== d.film) d.loaded = -1; }
+    catch (e) { if (turn === d.turn && e.status) { d.view = null; d.why = e.message; } }
     if (d === this.d) { this.paint(); this.look(d); }
   },
   // While a preview is being made: ask how far it is, then fetch it whole, so that it plays on even when the program throws it away.
@@ -1931,7 +1922,7 @@ const editor = {
       try {
         const res = await fetch(`/api/videos/${d.id}/edit/file?n=${view.n}`); if (!res.ok) throw new Error();
         const file = await res.blob(); if (!still()) return;
-        const old = d.blob; d.blob = URL.createObjectURL(file); d.loaded = turn; this.paint(); if (old) URL.revokeObjectURL(old);
+        const old = d.blob; d.blob = URL.createObjectURL(file); d.loaded = turn; d.film = view.n; this.paint(); if (old) URL.revokeObjectURL(old);
       } catch { if (still()) this.timer = setTimeout(() => this.load(d), 1500); }
     })();
   },
@@ -1952,7 +1943,7 @@ const editor = {
   async sendHook(d) {
     clearTimeout(d.soonHook); d.soonHook = null; if (!d.dirty.has('hook') || !planned(videoOf(d.id))) return;
     d.dirty.delete('hook');
-    if (d.view && d.hook.trim() === d.view.hook.text) return;
+    if (d.view && !d.sending && d.hook.trim() === d.view.hook.text) return;
     try { await this.change(d, { hook: { text: d.hook.trim() } }); } catch (e) { d.dirty.add('hook'); d.retry = e.status ? Infinity : Date.now() + 3000; throw e; }
   },
   typed(what, d = this.d) {
@@ -1961,9 +1952,10 @@ const editor = {
     clearTimeout(d[timer]); d[timer] = setTimeout(() => this[send](d).catch(e => this.tell(d, from, e)), wait);
     this.paint();
   },
-  tell(d, from, e) { if (d === this.d) complain($(from), e.message, e.status); else toast(`Not saved yet: ${e.message}`); },
+  tell(d, from, e) { if (d === this.d) complain(typeof from === 'string' ? $(from) : from, e.message, e.status); else toast(`Not saved yet: ${e.message}`); },
   // Everything typed or changed becomes part of the video. Says whether it is made again.
   async keep(d) {
+    for (const k of ['soonMove', 'soonStart', 'soonCover']) d[k]?.send();
     await this.sendHook(d); await this.sendWords(d); await this.line;
     if (!d.view?.changed) return false;
     const watched = d.watched === d.turn; let v; d.saving = (d.saving || 0) + 1; this.say();
@@ -1981,7 +1973,14 @@ const editor = {
   },
 
   /* ----- going on ----- */
-  async next(only) { const d = this.d; await this.keep(d); if (d !== this.d) return; this.going = { only: only && [d.id] }; this.onward(); this.paint(); },
+  async next(only) {
+    const d = this.d; await this.keep(d);
+    for (const v of only ? [] : this.ahead(d)) if (v.unsaved && v.id !== d.id) await this.saveLeft(v).catch(e => { throw new Error(`Video ${setOf(d.id).findIndex(x => x.id === v.id) + 1}: ${e.message}`); });
+    if (d !== this.d) return; this.going = { only: only && [d.id] }; this.onward(); this.paint();
+  },
+  // The program was closed, or stopped, in the middle of a change. That is as good as going on: the next time the change is made for real.
+  async saveLeft(v) { this.take(await this.write(() => call('POST', `/api/videos/${v.id}/edit/save`))); },
+  pickUp() { if (this.picked) return; this.picked = true; for (const v of S.videos) if (v.unsaved && v.id !== editing() && !onCalendar(v)) this.saveLeft(v).catch(e => console.info(e.message)); },
   ahead(d, only) { return (only ? only.map(videoOf) : setOf(d.id)).filter(v => v && !onCalendar(v)); },
   onward() { // when everything is ready, now or in a minute
     if (!this.going || !this.d) return;
@@ -2000,7 +1999,7 @@ const editor = {
     const { changed } = await call('POST', `/api/videos/${d.id}/share`, { video_ids: others.map(v => v.id), what: [what] }) || {};
     d.touched.delete(what); d.shared.add(what); await refresh();
     const many = plural(changed ?? others.length, 'more video');
-    toast(changed === 0 ? 'They all had it already' : { caption: `Caption, title and tags are on ${many} now`, cover: `${many} got this kind of cover`, words: `${many} got these words. I'm making them again.`, look: `${many} got this look. I'm making them again.` }[what]);
+    toast(changed === 0 ? 'They all had it already' : { caption: `Caption, title and tags are on ${many} now`, cover: `${many} got this kind of cover`, words: `${many} got these words. I'm making that now.`, look: `${many} got this look. I'm making that now.` }[what]);
   },
 
   /* ----- the picture ----- */
@@ -2045,7 +2044,7 @@ const editor = {
     this.known = new Set(sets.map(b => b.id));
   },
   paint() {
-    this.notice();
+    this.notice(); this.pickUp();
     const id = editing(), v = id && videoOf(id);
     if (this.d && this.d.id !== id) this.leave();
     this.settle();
@@ -2102,7 +2101,7 @@ const editor = {
     show($('ed-again'), failed);
     const broken = draft && !d.sending && d.view.state === 'failed', busy = d.sending || draft && (d.view.state === 'making' || d.loaded !== d.turn), full = !busy && making(v);
     show(pill, !none && !failed && (broken || busy || full)); attr(pill, 'data-bad', broken);
-    txt(pill.firstElementChild, broken ? d.view.error || "That change didn't work. Press Undo." : busy ? 'Updating' : 'Making the full version');
+    txt(pill.firstElementChild, broken ? d.view.error || "That change didn't work. Press Undo." : busy || d.loaded !== d.turn ? 'Updating' : 'Making the full version'); // the full version of what is on the picture, or of something newer
     show(pill.lastElementChild, !broken); pill.querySelector('i').style.width = percent(busy ? (d.sending ? 0 : d.view.progress) : v.progress) + '%';
   },
   takeWords(d, v) { // news from the program, except for what is being typed
@@ -2122,17 +2121,18 @@ const editor = {
     put('ed-hook', d.hook); put('ed-cap', text); put('ed-title', d.title); put('ed-tag', $('ed-tag').value);
     if (!$('ed-tabs').firstChild) $('ed-tabs').append(...PLATFORMS.map(p => h('label', { title: NAMES[p] }, h('input', { type: 'radio', name: 'ed-tab', value: p, 'aria-label': NAMES[p], onchange: () => { this.tab = p; this.paint(); } }), h('span', {}, logo(p)))));
     grow($('ed-hook')); grow($('ed-cap'));
+    show($('ed-until-l'), d.view?.drop_frame > 0 && d.hook.trim());
     show($('ed-tabs'), !d.same); pick('ed-tab', this.tab); attr($('ed-cap'), 'aria-label', d.same ? 'Caption for every place' : `Caption on ${NAMES[place]}`);
     $('ed-same').checked = d.same; $('ed-cap').placeholder = planned(videoOf(d.id)) ? 'No caption' : 'Type it now, or wait for the usual one';
     show($('ed-count'), text.length > most * 0.9); txt($('ed-count'), `${text.length} of ${most} characters`); $('ed-cap').maxLength = most;
     show($('ed-keep'), !locked && planned(videoOf(d.id))); txt($('ed-keep'), d.kept ? 'Kept for next videos' : 'Keep for next videos'); $('ed-keep').disabled = d.kept;
     show($('ed-yt'), planned(videoOf(d.id))); attr($('ed-tags'), 'data-off', locked); show($('ed-tag'), !locked);
     sync($('ed-tags'), d.tags, t => t, t => h('span', { class: 'tag' }, h('span', { title: t }, t), h('button', { type: 'button', 'aria-label': `Take off ${t}`, onclick: () => { const at = this.d.tags.indexOf(t); this.d.tags.splice(at, 1); this.typed('tags'); (all('.tag button', $('ed-tags'))[at] || $('ed-tag')).focus(); } }, icon('x'))), el => show(el.lastChild, !locked));
-    const size = tagSize(d.tags); txt($('ed-tags-n'), locked ? d.tags.length ? '' : 'No tags' : !d.tags.length ? 'Type a tag and press Enter.' : size > TAGS_MOST * 0.8 ? `${size} of ${TAGS_MOST} characters` : 'The app fills these in from your song. Take off what you do not want.');
+    const size = tagSize(d.tags); txt($('ed-tags-n'), locked ? d.tags.length ? '' : 'No tags' : !d.tags.length ? 'Type a tag and press Enter.' : size > TAGS_MOST * 0.8 ? `${size} of ${TAGS_MOST} characters` : 'Filled in from your song. Take off what you do not want.');
   },
   paintLook(d, v, locked) {
     const { view } = d; show($('ed-look'), view); show(document.querySelector('.ed-opts'), view); if (!view) return;
-    pick('ed-style', view.hook.style); pick('ed-pos', view.hook.pos); pick('ed-pace', view.pace || 'auto'); pick('ed-grade', view.grade || 'none'); pick('ed-art', view.cover || 'none');
+    pick('ed-style', view.hook.style); pick('ed-pos', view.hook.pos); $('ed-until').checked = view.hook.until === 'drop'; pick('ed-pace', view.pace || 'auto'); pick('ed-grade', view.grade || 'none'); pick('ed-art', view.cover || 'none');
     show($('ed-art'), view.has_art); txt($('ed-art-t'), view.has_art ? 'Your artwork. Small stays on, the others come near the end' : 'This song has no artwork. You can add it on the Make page, next to the song.');
     for (const box of all('input', $('ed-trans'))) box.checked = CHANGES[box.value].some(t => (view.transitions || []).includes(t));
   },
@@ -2149,18 +2149,9 @@ const editor = {
       attr(el, 'aria-selected', s.i === chosen('pic') ? 'true' : 'false'); attr(el, 'tabindex', s.i === Math.max(0, chosen('pic')) ? 0 : -1);
       if (el.firstChild.getAttribute('src') !== src) { el.firstChild.style.visibility = ''; el.firstChild.src = src; }
     });
-    sync($('tl-speed'), view.sections.map((s, i) => ({ ...s, i })), s => s.i, s => this.makePart(s.i), (el, s) => {
-      el.style.left = share(s.at); el.style.width = `calc(${share(s.frames)} - 4px)`; attr(el, 'data-own', s.own); attr(el, 'data-sel', s.i === chosen('part'));
-      all('i', el).forEach((r, k) => r.classList.toggle('lit', 4 - k <= s.level)); txt(el.lastChild, LEVELS[s.level]);
-      attr(el, 'aria-label', `Speed of ${this.barsOf(view, s)}`); attr(el, 'aria-valuenow', s.level); attr(el, 'aria-valuetext', LEVELS[s.level] + (s.own ? ', set by you' : ', follows the track'));
-    });
-    show($('tl-whole'), !sel && !locked); show($('tl-part'), sel?.kind === 'part'); show($('tl-pic'), sel?.kind === 'pic');
+    this.paintSpeed(d);
     const flows = Object.entries(view.flows || {}); if (!(view.flow in (view.flows || {}))) flows.unshift(['', 'As it is']);
     show($('ed-flow-l'), flows.length > 1); sync($('ed-flow'), flows, f => f[0], f => h('option', { value: f[0] }), (o, f) => txt(o, f[1])); if ($('ed-flow').value !== view.flow) $('ed-flow').value = view.flow in (view.flows || {}) ? view.flow : '';
-    if (sel?.kind === 'part') {
-      const s = view.sections[sel.i]; txt($('tl-part-t'), `${this.barsOf(view, s).replace(/^b/, 'B')}: ${LEVELS[s.level]}`);
-      $('tl-slower').disabled = s.level <= 0; $('tl-busier').disabled = s.level >= 4; show($('tl-track'), s.own);
-    }
     if (sel?.kind === 'pic') this.paintPic(d, view.segments[sel.i], sel.i, n); else { $('tl-peek').replaceChildren(); $('tl-peek').key = ''; }
     const a = song?.analysis; show(document.querySelector('.tl-song'), a?.duration);
     const length = view.lengths || [], mark = `${length} ${view.beat}`; if ($('ed-len').key !== mark) {
@@ -2169,6 +2160,17 @@ const editor = {
     }
     show($('ed-len'), length.length > 1); pick('ed-len', String(view.bars));
     this.draw(); this.head();
+  },
+  paintSpeed(d) { // also while an answer is on its way, so that every press can be seen
+    const { view, sel } = d, share = x => x / view.frames * 100 + '%', part = sel?.kind === 'part' ? sel.i : -1;
+    sync($('tl-speed'), view.sections.map((s, i) => ({ ...s, i })), s => s.i, s => this.makePart(s.i), (el, s) => {
+      el.style.left = share(s.at); el.style.width = `calc(${share(s.frames)} - 4px)`; attr(el, 'data-own', s.own); attr(el, 'data-sel', s.i === part);
+      all('i', el).forEach((r, k) => r.classList.toggle('lit', 4 - k <= s.level)); txt(el.lastChild, LEVELS[s.level]);
+      attr(el, 'aria-label', `Speed of ${this.barsOf(view, s)}`); attr(el, 'aria-valuenow', s.level); attr(el, 'aria-valuetext', LEVELS[s.level] + (s.own ? ', set by you' : ', follows the track'));
+    });
+    show($('tl-whole'), !sel && !onCalendar(videoOf(d.id))); show($('tl-pic'), sel?.kind === 'pic'); show($('tl-part'), part >= 0); if (part < 0) return;
+    const s = view.sections[part]; txt($('tl-part-t'), `${this.barsOf(view, s).replace(/^b/, 'B')}: ${LEVELS[s.level]}`);
+    $('tl-slower').disabled = s.level <= 0; $('tl-busier').disabled = s.level >= 4; show($('tl-track'), s.own);
   },
   barsOf(view, s) { const bar = view.beat * 4 * FPS, first = Math.round(s.at / bar) + 1, last = Math.round((s.at + s.frames) / bar); return last > first ? `bars ${first} and ${last}` : `bar ${first}`; },
   paintPic(d, s, i, n) {
@@ -2183,11 +2185,11 @@ const editor = {
     show($('tl-into-l'), i > 0); if (!$('tl-into').firstChild) radios($('tl-into'), 'tl-into', Object.entries(COMES_IN), (into, el) => this.set(el, { segment: this.d.sel.i, into }));
     pick('tl-into', s.into || 'cut');
   },
-  makePart(i) { // a column like on a mixer: press or drag it to a height, or use the arrow keys
-    const at = (el, e) => { const r = el.firstChild.getBoundingClientRect(); return Math.max(0, Math.min(4, 4 - Math.floor((e.clientY - r.top) / r.height * 5))); };
-    let was = null;
+  makePart(i) { // a column like on a mixer: pull it up or down, or use the arrow keys. A press alone only picks it.
+    const at = (el, e) => { const by = from - e.clientY; return Math.abs(by) < 5 ? was.level : Math.max(0, Math.min(4, Math.round(was.level + by / el.firstChild.getBoundingClientRect().height * 5))); };
+    let was = null, from = 0;
     const el = h('div', { class: 'tl-part', role: 'slider', tabindex: 0, 'aria-orientation': 'vertical', 'aria-valuemin': 0, 'aria-valuemax': 4,
-      onpointerdown: e => { if (e.button) return; e.preventDefault(); el.focus({ preventScroll: true }); el.setPointerCapture(e.pointerId); was = { ...this.d.view.sections[i] }; this.lean(i, at(el, e)); },
+      onpointerdown: e => { if (e.button) return; e.preventDefault(); el.focus({ preventScroll: true }); el.setPointerCapture(e.pointerId); was = { ...this.d.view.sections[i] }; from = e.clientY; this.lean(i, was.level); },
       onpointermove: e => was && this.lean(i, at(el, e)),
       onpointercancel: () => { if (was) { Object.assign(this.d.view.sections[i], was); was = null; this.paint(); } },
       onpointerup: () => { if (!was) return; const { level, own } = this.d.view.sections[i], old = was; was = null; if (level !== old.level) this.level(i, level, old); else if (own !== old.own) { this.d.view.sections[i].own = old.own; this.paint(); } },
@@ -2195,8 +2197,8 @@ const editor = {
     h('div', { class: 'rungs' }, LEVELS.map(() => h('i'))), h('b'));
     return el;
   },
-  lean(i, level) { const s = this.d.view.sections[i]; this.d.sel = { kind: 'part', i }; if (s.level !== level) { s.level = level; s.own = true; } this.paint(); },
-  async level(i, level, old) { const d = this.d; clearError($('tl-speed')); try { await this.change(d, { section: i, level }); } catch (e) { Object.assign(d.view.sections[i], old); this.paint(); complain($('tl-speed'), e.message, e.status); } },
+  lean(i, level) { const s = this.d.view.sections[i]; this.d.sel = { kind: 'part', i }; if (s.level !== level) { s.level = level; s.own = true; } if (this.d.sending) this.paintSpeed(this.d); else this.paint(); },
+  async level(i, level, old) { const d = this.d; clearError($('tl-speed')); try { await this.change(d, { section: i, level }); } catch (e) { Object.assign(d.view.sections[i] || {}, old); this.paint(); this.tell(d, 'tl-speed', e); } },
   select(sel) { const d = this.d; d.sel = onCalendar(videoOf(d.id)) ? null : sel; this.paint(); },
   choose(i) { const s = this.d.view.segments[i]; if (!s) return; this.select({ kind: 'pic', i }); this.seek(s.at / FPS + 0.02); const el = $('tl-pics').children[i]; el.focus({ preventScroll: true }); if (this.d.zoom > 1) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); },
   zoom(by, x = 0.5) { // x: the place that stays where it is, as a share of the box
@@ -2220,9 +2222,12 @@ const editor = {
     txt($('ed-part-t'), `${part}, ${news}`); attr($('ed-song'), 'aria-valuemax', view.last_start_bar); attr($('ed-song'), 'aria-valuenow', bar); attr($('ed-song'), 'aria-valuetext', `${part}, ${news}`);
   },
   part(bar, now) { // move the start; the program hears about it when the hand lets go
-    const d = this.d; d.start = Math.max(0, Math.min(d.view.last_start_bar, bar)); this.drawSong(d.start); clearTimeout(d.soonStart);
-    const send = () => { const start_bar = d.start; d.start = null; if (start_bar === d.view.start_bar) return this.draw(); d.sel = null; d.view.start_bar = start_bar; this.set($('ed-song'), { start_bar }); };
-    if (now) send(); else if (now === false) d.soonStart = setTimeout(send, 500);
+    const d = this.d; d.start = Math.max(0, Math.min(d.view.last_start_bar, bar)); this.drawSong(d.start); clearTimeout(d.soonStart?.timer); if (now == null) return;
+    this.later(d, 'soonStart', 500, async () => {
+      const start_bar = d.start; if (start_bar !== d.view.start_bar) { d.sel = null; await this.set($('ed-song'), { start_bar }, null, d); }
+      if (d.start === start_bar) d.start = null; this.draw(); // it stays where the hand left it until the program has it
+    });
+    if (now) d.soonStart.send();
   },
 
   /* ----- the cover of the post ----- */
@@ -2231,24 +2236,25 @@ const editor = {
     show($('ed-cover'), planned(v)); if (!planned(v)) return;
     if (!d.saving) pick('cv-kind', cover.kind); attr(document.querySelector('.cv-own'), 'data-on', cover.kind === 'picture'); show($('cv-strip-l'), cover.kind === 'frame');
     show($('cv-art'), d.view?.has_art ?? songOf(v.song_id)?.has_cover);
-    txt($('cv-say'), cover.kind === 'frame' && !onCalendar(v) ? 'Slide to the moment people should see on your profile.' : 'This is what people see on your profile.');
+    txt($('cv-say'), cover.kind === 'frame' && !onCalendar(v) ? 'Slide to the moment people should see on your profile.' : 'This is what people see on your profile.' + (cover.kind === 'frame' ? '' : ' TikTok shows it for a moment at the start of the video.'));
     if (at.max !== String(frames - 1)) at.max = frames - 1;
     if (!d.soonCover && !d.saving) at.value = cover.frame ?? (d.view?.drop_frame ?? 0) + 6;
     attr(at, 'aria-valuetext', `${(at.value / FPS).toFixed(1)} seconds in`);
     if (img.of !== v.id) { img.of = v.id; show($('cv-now'), false); show(img, false); $('cv-strip').replaceChildren(); $('cv-strip').key = ''; }
     const strip = this.stripSeen && (d.view || d.why) && (ready || d.blob) ? `${v.id} ${version(v)} ${d.view?.n || 0} ${frames}` : '';
     if (strip && $('cv-strip').key !== strip && !(d.view?.state === 'making') && !d.sending) { $('cv-strip').key = strip; $('cv-strip').replaceChildren(...Array.from({ length: 10 }, (_, i) => h('img', { alt: '', loading: 'lazy', src: `/api/videos/${v.id}/frame/${Math.floor((i + 0.5) / 10 * frames)}?v=${version(v)}.${d.view?.n || 0}`, onerror: e => { e.target.style.visibility = 'hidden'; } }))); }
-    const src = ready ? `/api/videos/${v.id}/cover?v=${version(v)}.${cover.kind}${cover.frame ?? ''}.${d.tick}` : '';
+    // A moment of the video has the words of now on it, also before they are saved. The artwork and an own picture stay the same.
+    const draft = d.view?.changed && cover.kind === 'frame', src = (draft ? d.view.state === 'ready' && !d.sending : ready) ? `/api/videos/${v.id}/cover?v=${version(v)}.${v.picture || ''}.${draft ? `${d.view.n}.${cover.frame}` : ''}` : '';
     if (src && img.getAttribute('src') !== src) { img.onload = () => { show(img, true); if (this.d === d && !d.soonCover) show($('cv-now'), false); }; img.onerror = () => show(img, false); img.src = src; }
   },
   peekCover() { // the big picture and the small one show the moment under the finger
     const el = $('ed-video'), now = $('cv-now'); if (!el.videoWidth) return;
     now.width = 180; now.height = 320; now.getContext('2d').drawImage(el, 0, 0, 180, 320); show(now, true);
   },
-  async cover(from, ask) {
-    const d = this.d; clearError(from); this.touch(d, 'cover'); d.saving = (d.saving || 0) + 1; this.say();
-    try { this.take(await this.write(ask)); d.tick++; d.saved = true; coverTicks.set(d.id, (coverTicks.get(d.id) || 0) + 1); }
-    catch (e) { complain(from, e.message, e.status); }
+  async cover(from, ask, d = this.d) {
+    if (d === this.d) clearError(from); this.touch(d, 'cover'); d.saving = (d.saving || 0) + 1; this.say();
+    try { this.take(await this.write(ask)); d.saved = true; }
+    catch (e) { this.tell(d, from, e); }
     finally { d.saving--; this.paint(); }
   },
 };
@@ -2262,8 +2268,10 @@ function drawCut(el, view, a, from) {
   if (view.drop_frame != null) { g.fillStyle = HOT; g.fillRect(x(view.drop_frame) - 1, 0, 2, H); flag(g, x(view.drop_frame), w, 'DROP'); }
 }
 
-on('ed-undo', () => editor.change(editor.d, { undo: true }));
-on('ed-new', async () => { editor.d.sel = null; await editor.change(editor.d, { flow: 'other', clips: 'other' }); });
+// Pressed a few times in a row, every press counts. They reach the program one after the other.
+const quick = (id, work) => { $(id).onclick = () => { const { d } = editor; clearError($(id)); work().catch(e => editor.tell(d, id, e)); }; };
+quick('ed-undo', () => editor.change(editor.d, { undo: true }));
+quick('ed-new', () => { editor.d.sel = null; return editor.change(editor.d, { flow: 'other', clips: 'other' }); });
 on('ed-again', () => remix(editor.d.id));
 on('ed-del', async () => {
   const { id } = editor.d, list = setOf(id), i = list.findIndex(v => v.id === id), then = list[i + 1] || list[i - 1];
@@ -2295,10 +2303,13 @@ $('ed-tag').onkeydown = e => {
   else if (e.key === 'Backspace' && !e.target.value && editor.d.tags.length) { editor.d.tags.pop(); editor.typed('tags'); }
 };
 $('ed-tag').onblur = () => addTags();
-$('ed-tag').onpaste = () => setTimeout(() => /[,\n]/.test($('ed-tag').value) && addTags());
+$('ed-tag').onpaste = e => { // a list comes in lines too, and a box of one line would glue those together
+  const text = e.clipboardData.getData('text'), box = e.target; if (!/[,;\r\n]|\s#/.test(text.trim())) return;
+  e.preventDefault(); box.setRangeText(text.replace(/[\r\n]+/g, ','), box.selectionStart, box.selectionEnd, 'end'); addTags();
+};
 $('ed-tags').onclick = e => { if (e.target === e.currentTarget) $('ed-tag').focus(); };
 function addTags() {
-  const { d } = editor, box = $('ed-tag'), fresh = box.value.split(/[,\n]/).map(t => t.replace(/[<>]/g, '').replace(/^[\s#]+/, '').replace(/\s+/g, ' ').trim()).filter(Boolean); if (!d || !fresh.length) return;
+  const { d } = editor, box = $('ed-tag'), fresh = box.value.split(/[,;]|\s(?=#)/).map(t => t.replace(/[<>]/g, '').replace(/^[\s#]+/, '').replace(/\s+/g, ' ').trim()).filter(Boolean); if (!d || !fresh.length) return;
   clearError(box);
   const long = fresh.find(t => t.length > 100); if (long) return complain(box, 'That tag is too long. YouTube takes up to 100 characters.');
   const next = [...d.tags]; for (const t of fresh) if (!next.some(x => x.toLowerCase() === t.toLowerCase())) next.push(t);
@@ -2306,6 +2317,7 @@ function addTags() {
   box.value = ''; if (next.length > d.tags.length) { d.tags = next; editor.typed('tags'); }
 }
 
+$('ed-until').onchange = e => editor.set(e.target, { hook: { until: e.target.checked ? 'drop' : 'end' } }, 'words');
 for (const [name, key] of [['ed-style', 'style'], ['ed-pos', 'pos']]) for (const r of all(`input[name=${name}]`)) r.onchange = () => editor.set(r, { hook: { [key]: r.value } }, 'words');
 for (const r of all('input[name=ed-pace]')) r.onchange = () => editor.set(r, { pace: r.value }, 'look');
 $('ed-flow').onchange = e => { if (e.target.value) { editor.d.sel = null; editor.set(e.target, { flow: e.target.value }); } };
@@ -2315,14 +2327,14 @@ $('ed-trans').append(...Object.keys(CHANGES).map(name => h('label', {}, h('input
 
 /* pictures and speed */
 const segment = () => editor.d.sel.i;
-on('tl-other', () => editor.change(editor.d, { segment: segment(), clip: 'other' }));
+quick('tl-other', () => editor.change(editor.d, { segment: segment(), clip: 'other' }));
 $('tl-before').onclick = () => editor.choose(segment() - 1); $('tl-after').onclick = () => editor.choose(segment() + 1);
 for (const b of all('.tl-close')) b.onclick = () => editor.select(null);
 const nudge = by => { const i = segment(), s = editor.d.view.sections[i], old = { ...s }; editor.lean(i, s.level + by); return editor.level(i, s.level, old); };
-on('tl-slower', () => nudge(-1)); on('tl-busier', () => nudge(1)); on('tl-track', () => editor.change(editor.d, { section: segment(), level: null }));
+quick('tl-slower', () => nudge(-1)); quick('tl-busier', () => nudge(1)); quick('tl-track', () => editor.change(editor.d, { section: segment(), level: null }));
 $('tl-move').oninput = e => {
   const { d } = editor, i = segment(), src_start = Number(e.target.value), film = $('tl-peek').querySelector('video'); if (film?.readyState) film.currentTime = src_start;
-  clearTimeout(d.soonMove); d.soonMove = setTimeout(() => { d.soonMove = null; editor.set($('tl-move'), { segment: i, src_start }); }, 450);
+  editor.later(d, 'soonMove', 450, () => editor.set($('tl-move'), { segment: i, src_start }, null, d));
 };
 on('tl-choose', async () => {
   const list = await call('GET', '/api/clips'), i = segment(), now = editor.d.view.segments[i].clip_id;
@@ -2383,7 +2395,7 @@ new IntersectionObserver(([it]) => { if (it.isIntersecting) { editor.stripSeen =
 for (const r of all('input[name=cv-kind]')) r.onchange = () => { const { d } = editor; editor.cover(r, () => call('PUT', `/api/videos/${d.id}/cover`, r.value === 'art' ? { kind: 'art' } : { kind: 'frame', frame: Number($('cv-at').value) })); };
 $('cv-at').oninput = e => {
   const { d } = editor, frame = Number(e.target.value); film.pause(); d.sliding = true; editor.seek(frame / FPS); attr(e.target, 'aria-valuetext', `${(frame / FPS).toFixed(1)} seconds in`);
-  clearTimeout(d.soonCover); d.soonCover = setTimeout(() => { d.soonCover = null; d.sliding = false; editor.cover($('cv-at'), () => call('PUT', `/api/videos/${d.id}/cover`, { kind: 'frame', frame })); }, 500);
+  editor.later(d, 'soonCover', 500, () => { d.sliding = false; return editor.cover($('cv-at'), () => call('PUT', `/api/videos/${d.id}/cover`, { kind: 'frame', frame }), d); });
 };
 $('cv-file').onchange = e => {
   const file = e.target.files[0], { d } = editor; e.target.value = ''; if (!file) return;
@@ -2407,8 +2419,8 @@ addEventListener('pagehide', () => {
     if (!planned(videoOf(d.id)) || onCalendar(videoOf(d.id))) continue;
     const at = `/api/videos/${d.id}`, hook = d.dirty.has('hook');
     if (['caption', 'title', 'tags'].some(k => d.dirty.has(k))) send('PATCH', at, { ...editor.words(d), keep: false });
-    if (hook) send('POST', `${at}/edit`, { hook: { text: d.hook.trim() } });
-    if (hook || d.view?.changed) send('POST', `${at}/edit/save`);
+    if (hook && d.hook.trim() !== d.view?.hook.text) send('PATCH', at, { hook: d.hook.trim() }); // this saves the other changes with it, and two requests might arrive the wrong way round
+    else if (d.view?.changed) send('POST', `${at}/edit/save`);
   }
 });
 
@@ -2441,18 +2453,19 @@ const EVERY = { daily: 'Every day', every2: 'Every 2 days', every3: 'Every 3 day
 const every = p => Object.keys(EVERY).indexOf(P.cadence[p] || 'daily') + 1; // a place takes every 1st, 2nd or 3rd video
 const chosen = () => PLATFORMS.filter(p => connected(p) && (!P.on || P.on.includes(p) || P.known && !P.known.includes(p))); // a place that was connected since then is on, as at the start
 const isNow = () => P.when === 'now' && todo().length === 1;
+// Does this place get video number i? Facebook takes nothing more than 29 days ahead, so the end of a long month skips it.
+const gets = (p, i) => i % every(p) === 0 && (p !== 'facebook' || isNow() || !P.date || !P.time || new Date(`${daysOn(P.date, i)}T${P.time}`) - Date.now() <= 29 * 864e5);
 const waitingDays = places => S.posts.filter(p => p.when && places.includes(p.platform) && post.active(p) && p.status !== 'posted').map(p => dayKey(whenOf(p)));
 const daysOn = (key, n) => { const d = fromKey(key); d.setDate(d.getDate() + n); return dayKey(d); };
 const sharedDays = (from, count, taken) => taken.length ? Array.from({ length: count }, (_, i) => daysOn(from, i)).filter(day => taken.includes(day)).length : 0;
 function firstDay(count, places, taken) {
   const now = new Date(), today = dayKey(now), shared = day => sharedDays(day, count, taken);
-  if (count === 1) return new Date(`${today}T${P.time}`) > now ? today : daysOn(today, 1);
-  let day = daysOn(today, 1); while (shared(day)) day = daysOn(day, 1); // enough free days in a row, so no day gets two
+  let day = count === 1 && new Date(`${today}T${P.time}`) > now ? today : daysOn(today, 1); while (shared(day)) day = daysOn(day, 1); // enough free days in a row, so no day gets two
   // Facebook takes nothing more than 29 days ahead. Sharing a few days is better than a refusal, a month on top of another month is not.
   const early = Array.from({ length: Math.max(1, 29 - count) }, (_, i) => daysOn(today, i + 1));
   if (!places.includes('facebook') || day <= early.at(-1)) return day;
   const best = early.reduce((a, b) => shared(b) < shared(a) ? b : a);
-  return shared(best) <= count / 2 ? best : day;
+  return count === 1 || shared(best) <= count / 2 ? best : day;
 }
 function cleanAnswers() { // they belong to these videos on this account only
   const t = lastAnswers(), was = { 'tt-comment': t?.allow_comment, 'tt-duet': t?.allow_duet, 'tt-stitch': t?.allow_stitch, 'tt-own': t?.commercial === 'brand_organic', 'tt-paid': t?.commercial === 'brand_content' };
@@ -2472,7 +2485,7 @@ function paintPost() {
   const now = isNow(), nameOf = p => S.connections[p]?.name || '';
   const videos = list.map(seenKey) + nameOf('tiktok'), plan = JSON.stringify([picked.map(p => [p, nameOf(p), one || P.cadence[p] || 'daily']), now || [P.date, P.time, P.vary]]);
   // When no chosen place takes every video, some of them go nowhere this time.
-  const going = one || !picked.length ? list : list.filter((v, i) => picked.some(p => i % every(p) === 0)), n = going.length, rest = list.length - n;
+  const going = one || !picked.length ? list : list.filter((v, i) => picked.some(p => gets(p, i))), n = going.length, rest = list.length - n;
   const watched = going.every(wasSeen), these = String(going.map(seenKey));
   if (videos !== P.videos) cleanAnswers();
   else if (plan !== P.plan && $('p-seen').checked && !(P.byHand && watched)) { $('p-seen').checked = false; P.changed = true; }
@@ -2497,8 +2510,8 @@ function paintPost() {
   show($('p-sched'), !now); txt($('p-dl'), one ? 'Day' : 'Start day');
   attr($('p-date'), 'min', today); // written only when it differs: writing it makes the box forget the digits being typed
   if ((!P.mine || document.activeElement !== $('p-date')) && $('p-date').value !== P.date) $('p-date').value = P.date;
-  show($('p-last'), !one && last > today);
-  if (last) txt($('p-last'), `Posts are already waiting until ${asShort(fromKey(last))}.${!P.date ? '' : P.date === daysOn(last, 1) ? ' This starts the day after.' : sharedDays(P.date, list.length, taken) ? ' Some of these days already have one.' : ' These days are still free.'}`);
+  show($('p-last'), last > today || one && last === today);
+  if (last) txt($('p-last'), `Posts are already waiting until ${asShort(fromKey(last))}.${!P.date ? '' : P.date === daysOn(last, 1) ? ' This starts the day after.' : sharedDays(P.date, list.length, taken) ? ` ${one ? 'This day already has' : 'Some of these days already have'} one.` : ` ${one ? 'This day is' : 'These days are'} still free.`}`);
   if (document.activeElement !== $('p-time')) $('p-time').value = P.time;
   $('p-vary').checked = P.vary;
   const tt = picked.includes('tiktok'); show($('p-tt'), tt); show($('p-consent'), tt); show($('p-branded'), $('tt-paid').checked);
@@ -2510,19 +2523,15 @@ function paintPost() {
   show($('tt-sum'), P.asLast); show($('tt-form'), !P.asLast); if (P.asLast) txt($('tt-said'), `${inWords(P.asLast)}. Same as last time.`);
   sync($('p-fan'), going.slice(0, 6), v => v.id, () => h('img', { alt: '' }), (img, v) => attr(img, 'src', thumbUrl(v)));
   txt($('p-title'), plural(n, 'video'));
-  const start = P.date && P.time && new Date(`${P.date}T${P.time}`);
-  const facts = [['send', picked.length ? picked.map(p => SHORT[p] + (one ? '' : ` (${Math.ceil(list.length / every(p))})`)).join(', ') : 'No place picked yet'],
-    ['clock', now ? 'As soon as you press the button' : start ? `${one ? '' : 'From '}${asShort(start)}, ${P.vary ? 'around ' : ''}${asTime(start)}` : 'No day or time yet'],
+  const start = P.date && P.time && new Date(`${P.date}T${P.time}`), many = p => list.filter((v, i) => gets(p, i)).length, skip = picked.includes('facebook') ? Math.ceil(list.length / every('facebook')) - many('facebook') : 0;
+  const end = P.date && daysOn(P.date, list.indexOf(going.at(-1)));
+  const facts = [['send', picked.length ? picked.map(p => SHORT[p] + (one ? '' : ` (${many(p)})`)).join(', ') : 'No place picked yet'],
+    ['clock', now ? 'As soon as you press the button' : start ? `${asShort(start)}${end > P.date ? ` to ${asShort(fromKey(end))}` : ''}, ${P.vary ? 'around ' : ''}${asTime(start)}` : 'No day or time yet'],
+    ...skip && !one ? [['help', `Facebook only takes posts up to 29 days ahead, so the last ${skip === 1 ? 'one skips' : `${skip} skip`} it`]] : [],
     ...rest ? [['film', `The other ${rest === 1 ? 'one stays' : `${rest} stay`} in Review`]] : []];
   sync($('p-facts'), facts, f => f[0], f => h('li', {}, icon(f[0]), h('span')), (li, f) => txt(li.lastChild, f[1]));
   txt($('p-seen-t'), n === 1 ? 'I watched this video' : `I watched these ${n} videos`);
   txt($('p-go'), now ? 'Post it now' : one ? 'Schedule it' : `Schedule ${plural(n, 'video')}`);
-}
-// 30 videos are more days than Facebook takes. Better said here than as a refusal.
-function tooFar() {
-  const list = todo(), last = Math.floor((list.length - 1) / every('facebook')) * every('facebook');
-  if (!chosen().includes('facebook') || isNow() || !P.date || !P.time) return false;
-  return new Date(`${daysOn(P.date, list.length === 1 ? 0 : last)}T${P.time}`) - Date.now() > 29 * 864e5;
 }
 // The first thing still missing, in words, and where to fix it.
 function missing() {
@@ -2532,9 +2541,9 @@ function missing() {
   if (!isNow()) {
     if (!P.date) return ['Pick a day.', $('p-date')];
     if (!P.time) return ['Pick a time.', $('p-time')];
-    if (new Date(`${P.date}T${P.time}`) < Date.now()) return ['That time has already passed. Pick a later one.', $('p-time')];
+    if (new Date(`${P.date}T${P.time}`) < Date.now()) return ['That time has already passed. Pick a later time, or a later day.', $('p-time')];
+    if (chosen().includes('facebook') && !gets('facebook', 0)) return ['Facebook only takes posts up to 29 days ahead. Pick an earlier day, or switch it off.', $('p-date')];
   }
-  if (tooFar()) return ['Facebook only takes posts up to 29 days ahead. Choose a slower rhythm for it, an earlier day, or switch it off.', $('p-date')];
   if (tt && !$('tt-privacy').value) return ['Choose who can see it on TikTok.', $('tt-privacy')];
   if (P.changed) return ['Something here changed. Look it over, then tick the box again.', $('p-seen')];
   if (!$('p-seen').checked) return [todo().length === 1 ? 'Watch the video first, then tick the box.' : 'Watch the videos first, then tick the box.', $('p-seen')];
@@ -2755,7 +2764,7 @@ function makeConn(p) {
   }
   if (p === 'youtube') el.append(turnOn());
   el.append(h('div', { class: 'row', 'data-acts': true },
-    h('button', { class: 'btn', onclick: e => connect(p, e.currentTarget) }), h('button', { class: 'btn', 'data-again': true, onclick: e => run(e.currentTarget, async () => { const done = await checkAgain(); if (connected(p)) return; if (!done) return toast(STILL); throw new Error(`${SHORT[p]} is not connected yet. Finish in the other tab first.`); }) }, icon('refresh'), 'Check again'),
+    h('button', { class: 'btn', onclick: e => connect(p, e.currentTarget) }), h('button', { class: 'btn', 'data-again': true, onclick: e => run(e.currentTarget, async () => { const done = await checkAgain(); if (connected(p)) return; if (!done) return toast(STILL); throw new Error(`${SHORT[p]} is not connected yet. Finish in your browser first.`); }) }, icon('refresh'), 'Check again'),
     h('button', { class: 'btn quiet', 'data-off': true, onclick: e => run(e.currentTarget, async () => {
       const stay = connected(p) || routeOf(p) === 'zernio' ? 0 : S.posts.filter(x => x.platform === p && x.route === 'direct' && x.status === 'scheduled').length, it = stay === 1 ? 'it' : 'them'; // without a login nobody can take these back
       const text = stay ? `${plural(stay, 'post')} ${stay === 1 ? 'is already at' : 'are already at'} ${SHORT[p]} and still ${stay === 1 ? 'goes' : 'go'} out. To stop ${it}, press Connect again first, then cancel ${it} in the Calendar.` : 'Mr. Postman stops posting there until you connect it again.';
@@ -2763,7 +2772,7 @@ function makeConn(p) {
       await call('DELETE', `/api/connections/${p}`); await refresh(); toast(`${SHORT[p]} disconnected`);
     }) }, 'Disconnect')));
   if (p === 'youtube') el.append(blocked());
-  if (p === 'youtube' || p === 'facebook') el.append(h('label', { class: 'sw' }, h('span', {}, 'Send through Zernio instead', h('small', {}, 'Easier to set up. Paid after 2 accounts.')), h('input', { type: 'checkbox', onchange: e => { const box = e.target; run(box, async () => { try { await call('PUT', '/api/settings', { routes: { ...S.settings?.routes, [p]: box.checked ? 'zernio' : 'direct' } }); } finally { lastText = ''; await refresh(); } }); } })));
+  if (p === 'youtube' || p === 'facebook') el.append(h('label', { class: 'sw' }, h('span', {}, 'Send through Zernio instead', h('small', {}, 'Easier to set up. Paid after 2 accounts.')), h('input', { type: 'checkbox', 'aria-label': `Send ${SHORT[p]} through Zernio instead`, onchange: e => { const box = e.target; run(box, async () => { try { await call('PUT', '/api/settings', { routes: { ...S.settings?.routes, [p]: box.checked ? 'zernio' : 'direct' } }); } finally { lastText = ''; await refresh(); } }); } })));
   if (p === 'youtube') el.append(h('button', { class: 'link', style: 'justify-self:start', 'data-key': true, onclick: () => { const at = guide.at.youtube || 0; guide.at.youtube = at && at <= PASTE ? at : NEEDS_NEW.test(S.connections[p].detail) ? 0 : PASTE; guide.open('youtube', p); } }, 'Change the Google key'));
   if (p === 'tiktok' || p === 'instagram') el.append(h('p', { class: 'dim small' }, 'Goes through Zernio, free for TikTok and Instagram.', ' ', h('button', { class: 'link', 'data-key': true, onclick: () => { guide.at.zernio = 2; guide.open('zernio', p); } }, 'Change the Zernio key')));
   return el;
@@ -2775,7 +2784,7 @@ function patchConn(el, p) {
   set(c.ok ? 'yes' : fix ? 'fix' : 'no', c.ok ? `Connected${c.name ? ` as ${c.name}` : ''}` : fix ? 'Needs connecting again' : 'Not connected');
   const why = el.querySelector('[data-why]'); const began = fix || S.keys[{ youtube: 'youtube_client', facebook: 'facebook' }[routeOf(p) === 'direct' ? p : ''] || 'zernio']; txt(why, c.detail); show(why, !c.ok && began && c.detail);
   const [main, again, off] = all('[data-acts] > button', el);
-  show(main, !c.ok); txt(main, fix ? 'Connect again' : 'Connect');
+  show(main, !c.ok); txt(main, fix ? 'Connect again' : 'Connect'); attr(main, 'aria-label', `${main.textContent}: ${SHORT[p]}`);
   main.classList.toggle('hot', p === (PLATFORMS.find(x => !connected(x) && S.connections[x]?.name) || PLATFORMS.find(x => !connected(x)))); // one next step at a time
   show(off, c.ok || fix); show(again, !c.ok && waitingFor === p);
   if (c.ok && waitingFor === p) { waitingFor = null; toast(`${SHORT[p]} is connected`); if ($('guide').open) $('guide').close(); }

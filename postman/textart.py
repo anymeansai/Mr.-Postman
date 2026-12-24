@@ -241,7 +241,7 @@ def hook_png(hook: dict, w: int = 1080, h: int = 1920, box: tuple | None = None)
     box = box or SAFE
     box = (box[0] + 1, box[1] + 1, box[2] - 1, box[3] - 1)  # smoothing the edges can add a pixel
     lines, size = _fit(text, face, style, (*box[:3], min(box[3], box[1] + COMPACT)))
-    if style_name == "big_center" or size < READABLE:
+    if (style_name, pos) == ("big_center", "center") or size < READABLE:
         lines, size = _fit(text, face, style, box)
 
     side = _side(text)

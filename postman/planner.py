@@ -27,6 +27,7 @@ STYLES = {"outline": 1, "white_box": 1, "black_box": 1, "big_center": 1}
 GRADES = {"none": 2, "punch": 1.5, "warm": 1, "cold": 1, "mono": .6}
 COVERS = {"corner": 1.5, "endcard": 1.5, "center": 1, "poster": 1}      # "none" only without cover art
 PLACES = ("top", "center", "bottom")
+UNTIL = ("end", "drop")              # how long the words stay. Without a drop to go at, "drop" means the end too
 
 PACES = {"calm": -1, "auto": 0, "hard": 1}
 TRANSITIONS = ("cut", "zoom", "flash", "glitch", "shake", "whip", "fade")
@@ -109,7 +110,7 @@ def _score(bars, drop, levels, drops):
         after = bars - drop
         full = _mean([n >= 3 for n in levels[drop // 2:]])
         # Nobody waits 12 bars for a drop, that is 16 seconds.
-        wait = .35 if drop % 2 or drop > 8 else .1 if drop == 6 or drop > after else 0
+        wait = .6 if drop % 2 or drop > 8 else .1 if drop == 6 or drop > after else 0
         return (1.0 if after >= 4 else .15 * after) * (.8 + .2 * full) - wait
     # Parts that change speed on the way are worth more than parts that never do. The intro is the least of a song.
     value = .6 + .05 * _mean(levels) + .04 * min(3, sum(a != b for a, b in zip(levels, levels[1:])))
@@ -180,7 +181,7 @@ RAMP = {1: [[4, 4]], 2: [[2, 2, 2, 2]], 3: [[2, 2, 1, 1, 1, 1]], 4: [[1] * 4 + _
 LANDINGS = {"burst": {2: [1, 1, 2, 2, 2], 3: [1] * 8, 4: _FAST + [1] * 6},
             "impact": {2: [4, 2, 2], 3: [3, 1, 1, 1, 1, 1], 4: [2] + _FAST + [1] * 4}}
 ENDINGS = {"long": {1: [2, 6], 2: [2, 2, 4], 3: [1, 1, 1, 1, 1, 3], 4: [.5] * 6 + [1, 1, 3]},
-           "burst": {1: [6, 2], 2: [4, 2, 1, 1], 3: [2, 1, 1, 1, 1, 1, .5, .5], 4: [1] * 4 + _FAST * 2}}
+           "burst": {1: [6, 2], 2: [4, 2, 1, 1], 3: [2, 1, 1, 1, 1, .5, .5, 1], 4: [1] * 4 + _FAST * 2}}
 
 # rhythm: the one a phrase starts with ("" = any); before: what may happen just before the drop; drop: how it lands;
 # end: how the video may stop ("loop" = on the clip it opened with, so it runs round); like: transitions that suit.
@@ -285,6 +286,8 @@ def _cuts(flow, levels, own, drop, bars, busy, rng):
                 rows = ENDINGS[ending][level]
         part = _before_drop(rows, level, trick) if drop == 2 * i + 2 else [(b, "new") for b in rows]
         out.append([{"beats": b, "who": who} for b, who in shots + part])
+    if not own[-1]:
+        _end_well(out[-1])
     _give_clips(out, flow, first, fast)
     if ending == "loop" and len(out[-1]) > 1 and out[-1][-1]["who"] not in ("again", "same", "still"):
         out[-1][-1]["who"] = "open"
@@ -307,9 +310,17 @@ def _before_drop(pattern, level, trick):
     return [(b, "new") for b in pattern] + last
 
 
+def _end_well(shots):
+    """The last picture stays for a beat: another one for the blink of an eye looks like a mistake. After four quick ones
+    in a row the end is a burst, that is meant."""
+    row = len(list(itertools.takewhile(lambda s: s["beats"] <= .5, reversed(shots))))
+    if 1 < row < 4 and shots[-1]["who"] == shots[-2]["who"] == "new":
+        shots[-2:] = [{**shots[-1], "beats": shots[-2]["beats"] + shots[-1]["beats"]}]
+
+
 def _give_clips(sections, flow, first, fast):
-    """Who is in each shot. Half beats in a row mostly stay in one clip: flicking between clips that fast is
-    hard on the eyes, and jumps inside one clip look like they are meant."""
+    """Who is in each shot. Half beats mostly stay in one clip: flicking between clips that fast is hard on the eyes,
+    and jumps inside one clip look like they are meant."""
     phrase, turn = None, 0
     for i, shots in enumerate(sections):
         was, phrase = phrase, (i - first) // 2 if i >= first else -1
@@ -322,11 +333,13 @@ def _give_clips(sections, flow, first, fast):
             row = len(list(itertools.takewhile(lambda x: x["beats"] <= .5, shots[k:]))) + run - 1
             if run and k and fast == "again" and flow == "stutter":
                 s["who"] = "again"
+            elif 0 < run == row < 3 and k and flow != "jump":       # one or two of them alone: a jump, not another clip
+                s["who"] = "same"
             elif row > 3 and (run - 1) % 4:
                 s["who"] = "same" if fast == "each" else fast
-            elif flow == "answer":
+            elif flow == "answer":                       # a few quick ones in a row are one answer
+                turn += not 1 < run <= row <= 3
                 s["who"] = f"{'ab'[turn % 2]}{phrase}"
-                turn += 1
             elif flow == "jump":
                 s["who"] = f"j{i}"
 
@@ -371,6 +384,7 @@ def _change_pictures(shots, allowed, hit, mid, rng):
     """Fills in "into" where it is missing: fades where it is calm, slides and punches in the middle, hits on the hits.
     Most cuts in the fast parts stay plain, or nothing would stand out."""
     flashes = [s["beat"] for s in shots if s.get("into", {}).get("type") == "flash"]
+    drop = next((s["beat"] for s in shots if s["drop"]), 0)
     for k, s in enumerate(shots):
         if "into" in s:
             continue
@@ -389,9 +403,10 @@ def _change_pictures(shots, allowed, hit, mid, rng):
             kind = mid if rng.random() < .5 and s["beats"] >= 1 else "cut"
         else:                                            # the start of a phrase nearly always, a bar line now and then
             odds = (.4 if s["section"] % 2 else .9) if starts else .2 if s["beat"] % 4 == 0 or before["beats"] >= 2 else 0
-            kind = hit if rng.random() < odds else "cut"
-        if kind == "flash" and not _flash_fits(s["beat"], flashes, 8):
-            kind = mid if s["beats"] >= 1 else "cut"
+            # The first hit is the drop. What hits before it takes something away from that.
+            kind = (hit if s["beat"] >= drop else mid) if rng.random() < odds else "cut"
+        if kind == "flash" and not _flash_fits(s["beat"], flashes, 16):     # one per phrase, or it is just blinking
+            kind = mid if s["beats"] >= 1 and (starts or s["drop"]) else "cut"
         if kind == "flash":
             flashes.append(s["beat"])
         s["into"] = _into(kind, before["frames"] if k else 0, s["frames"])
@@ -524,8 +539,8 @@ def _find_pictures(shots, footage, seen):
             picture = _keep(keep, n, footage, seen)
         elif c:                                          # "open" runs straight into the start: the video goes round
             picture = footage.more_of(c, n, seen, **{"until" if who == "open" else "after": end_of[who]})
-            if not picture and who == "same":            # better a stutter than another clip for the blink of an eye
-                return _once_more(last, n)
+            if not picture and s["beats"] <= .5 and c is last["clip"]:
+                return _once_more(last, n)               # better a stutter than another clip for the blink of an eye
         return picture or footage.take(n, near + [s.get("avoid")], seen, never, opens=not k)
 
     for k, s in enumerate(shots):
@@ -574,10 +589,18 @@ def _segment(s, rng):
 
 def _segments(shots, rng):
     out = [s.get("segment") or _segment(s, rng) for s in shots]
-    for a, b in zip(out, out[1:]):
+    for a, b, s in zip(out, out[1:], shots[1:]):
         if b.get("still"):
             a["zoom"] = 1.0                              # or the picture would jump back when it stops
+        if "segment" not in s:
+            _no_ghost(a, b)
     return out
+
+
+def _no_ghost(a, b):
+    """A clip does not fade into itself: a face would have two heads for a moment."""
+    if b["into"]["type"] == "fade" and a["clip_id"] == b["clip_id"]:
+        b["into"] = _into("cut", 0, 0)
 
 
 # ---------------------------------------------------------------- the batch
@@ -597,20 +620,20 @@ def _looks(count, has_cover, rng, before=()):
             same = sum(a == b for a, b, pool in zip(look, last, pools) if len(pool) > 1)
             wear = sum(used.get(x, 0) / pool[x[1]] for x, pool in zip(enumerate(look), pools))
             return same, look in out, wear + rng.random()
-        # A picture in the middle and words in the middle would sit on top of each other.
-        look = min((k for k in itertools.product(STYLES, covers, GRADES)
-                    if not (k[0] == "big_center" and k[1] in ("center", "poster"))), key=cost)
+        look = min(itertools.product(STYLES, covers, GRADES), key=cost)
         for x in enumerate(look):
             used[x] = used.get(x, 0) + 1
         out.append(look)
     return out[len(before):]
 
 
-def _cover_from(layout, bars, beat, cuts):
-    """The frame the cover art shows up on. The small one stays all video; the big ones close it."""
+def _cover_from(layout, bars, beat, cuts, drop=None):
+    """The frame the cover art shows up on. The small one stays all video; the big ones close it, but the drop comes
+    first: they leave at least half of what follows it (from bar `drop` on) to the pictures."""
     if layout in ("none", "corner"):
         return 0
     last = {"endcard": 2, "center": bars // 4, "poster": bars // 4 + 1}[layout]
+    last = min(last, (bars - (drop or 0)) / 2)
     want = round((bars - last) * 4 * beat * FPS)
     return min(cuts, key=lambda f: abs(f - want))        # always on a cut
 
@@ -738,8 +761,9 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
             "flow": d["flow"], "pace": pace, "transitions": allowed,
             "sections": [{"level": n, "auto": n, "own": False} for n in d["levels"]],
             "segments": _segments(d["shots"], rng),
-            "hook": {"text": text, "style": style, "pos": "center" if style == "big_center" else "top"},
-            "cover": {"layout": layout, "from_frame": _cover_from(layout, w["bars"], beat, [s["at"] for s in d["shots"]])},
+            "hook": {"text": text, "style": style, "pos": "top", "until": "end"},      # lower down is where faces are
+            "cover": {"layout": layout,
+                      "from_frame": _cover_from(layout, w["bars"], beat, [s["at"] for s in d["shots"]], w["drop_bar"])},
             "grade": grade, "flash": False,
         })
     return plans
@@ -790,7 +814,8 @@ def replan(plan, song, analysis, clips, change, seed):
             raise PlanError("This song has no cover art yet. Add it to the song first, then choose where it goes.")
         new["cover"]["layout"] = layout
     if "cover" in change or [s["frames"] for s in new["segments"]] != cuts:
-        new["cover"]["from_frame"] = _cover_from(new["cover"]["layout"], new["bars"], 60 / new["bpm"], _places(new["segments"]))
+        new["cover"]["from_frame"] = _cover_from(new["cover"]["layout"], new["bars"], 60 / new["bpm"], _places(new["segments"]),
+                                                 _drop_bar(new))
     return new
 
 
@@ -834,6 +859,7 @@ def _complete(plan, analysis, clips=()):
     new.setdefault("flow", OLD)
     new.setdefault("pace", "auto")
     new.setdefault("transitions", list(TRANSITIONS))
+    new["hook"].setdefault("until", "end")
     if old:
         auto = _auto(new, analysis)
         new["sections"] = []
@@ -1033,8 +1059,9 @@ def _other_transitions(new, before, rng):
     mid = rng.choice([t for t in added if t in ("whip", "zoom")] or [mid])
     shots = [{k: v for k, v in s.items() if k != "into"} for s in _as_shots(new)]
     _change_pictures(shots, new["transitions"], hit, mid, rng)
-    for shot, segment in zip(shots, new["segments"]):
+    for before, shot, segment in zip([None, *new["segments"]], shots, new["segments"]):
         segment["into"] = shot["into"]
+        _no_ghost(before, segment)
 
 
 def _other_pictures(new, clips, rng):
@@ -1133,7 +1160,7 @@ def _other_clip(footage, now, near):
 def _change_into(new, i, kind):
     segments = new["segments"]
     if not i and kind != "cut":
-        raise PlanError("The first picture has nothing before it, so it can only start.")
+        raise PlanError("The first picture has nothing before it. Pick another picture for that.")
     if kind == "flash":
         shots = _as_shots(new)
         flashes = [s["beat"] for k, s in enumerate(shots) if k != i and s["into"]["type"] == "flash"]
@@ -1144,7 +1171,7 @@ def _change_into(new, i, kind):
 
 
 def _change_hook(hook, change):
-    if not isinstance(change, dict) or not change or set(change) - {"text", "style", "pos"}:
+    if not isinstance(change, dict) or not change or set(change) - {"text", "style", "pos", "until"}:
         raise PlanError(NOTHING)
     if "text" in change:
         hook["text"] = " ".join(str(change["text"] or "").split())
@@ -1155,6 +1182,8 @@ def _change_hook(hook, change):
             hook["pos"] = "center" if hook["style"] == "big_center" else "top"
     if "pos" in change:
         hook["pos"] = _only(change["pos"], PLACES)
+    if "until" in change:
+        hook["until"] = _only(change["until"], UNTIL)
 
 
 # ---------------------------------------------------------------- for the screen

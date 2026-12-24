@@ -8,7 +8,6 @@ The cover goes along with the post: a moment in the video, or a picture that is 
 picture is platformOptions.thumbnailUrl (v1 had other names, and v2 refuses a post with a name it does not know).
 """
 
-import json
 import re
 import uuid
 from datetime import datetime, timedelta
@@ -91,12 +90,12 @@ class Zernio(Publisher):
         if wanted:
             account = next((a for a in self._accounts(self.platform) if a["id"] == wanted), None)
             if not account:  # signing in again would not bring it back, so this does not ask for that
-                raise PublishError(f"This was approved for another {self.name} account. Press Leave it, then approve "
+                raise PublishError(f"This was for another {self.name} account. Press Leave it, then post "
                                    "the video again.", code="other_account")
         else:
             account = self._pick()
         if not account:
-            raise PublishError(f"{self.name} is not connected yet. Click Connect next to {self.name}.",
+            raise PublishError(f"{self.name} is not connected yet. Press Connect next to {self.name}.",
                                reconnect=True, code="not_connected")
         problem = _account_problem(account)
         if problem:
@@ -386,7 +385,9 @@ class Zernio(Publisher):
                 maybe = False
                 continue
             p.put(posting=False, key=None)  # a clear no: nothing was made
-            if r.status in (400, 413, 415, 422) and _blames_cover(json.dumps(error), _cover_in(body)):  # then without it
+            # Not every no says that it is about the cover, so any of these is tried once more without it. A post that does
+            # not go out is worse.
+            if r.status in (400, 413, 415, 422) and _cover_in(body) is not None:
                 body = self._with_cover(body, None)
                 p.put(key=str(uuid.uuid4()), body=body, cover_note=base.cover_note(self.platform, "refused"))
                 maybe = False
@@ -394,7 +395,7 @@ class Zernio(Publisher):
             if code == "duplicate_content":
                 raise PublishError(
                     f"This same video and text already went to {self.name} in the last 24 hours, so it was not "
-                    f"sent again. Look at your {self.name} first. If it isn't there, change the text and approve it "
+                    f"sent again. Look at your {self.name} first. If it isn't there, change the text and post it "
                     "again.",
                     code="duplicate")
             raise _refusal(r, self.name)
@@ -474,9 +475,11 @@ class Zernio(Publisher):
             r = _call("POST", f"/posts/{post_id}/retries", json={})
         except Lost:
             r = None  # the status below tells whether it got there
-        if r and 400 <= r.status < 500:
-            raise _refusal(r, self.name)
-        # It says yes at once and does the work a little later. Until then "failed" is the old answer.
+        refused = _refusal(r, self.name) if r and 400 <= r.status < 500 else None
+        if refused and r.status not in (400, 409):
+            raise refused
+        # It says yes at once and does the work a little later. Until then "failed" is the old answer. And a no can mean
+        # that it is busy with this post already, so nobody is told that it did not go out before one look.
         for _ in range(6):
             base.sleep(5)
             try:
@@ -486,6 +489,8 @@ class Zernio(Publisher):
                 raise
             if result.state != "failed":
                 return result
+            if refused:
+                raise refused
         result.state, result.detail = "processing", ""  # the app keeps looking, and says so if it stays failed
         return result
 
@@ -595,7 +600,7 @@ class Zernio(Publisher):
             else:
                 out.extra["needs_reconnect"] = True
                 out.detail = (f"{self.name} is signed out, so this post is waiting. "
-                              f"Click Connect again next to {self.name}.")
+                              f"Press Connect again next to {self.name}.")
         elif leg.get("deferral"):
             due = base.parse(leg["deferral"].get("estimatedPublishAt"))
             out.state = "scheduled"
@@ -611,7 +616,7 @@ class Zernio(Publisher):
     def _why(self, error: dict, platform_error: dict) -> str:
         category = error.get("category")
         if category == "auth_expired":
-            return f"{self.name} signed Zernio out. Click Connect again next to {self.name}, then send it again."
+            return f"{self.name} signed Zernio out. Press Connect again next to {self.name}, then send it again."
         text = base.clean(platform_error.get("message") or error.get("message"))
         if category in ("platform_error", "system_error"):
             return f"{self.name} had a problem and it did not go out. Send it again. {text}".strip()
@@ -638,7 +643,7 @@ def _tiktok(o: Outgoing) -> dict:
 def _check_tiktok(want: dict) -> None:
     """TikTok's rules, before a single byte of the video leaves this computer."""
     if not want["previewed"] or not want["consent"]:
-        raise PublishError("TikTok needs you to watch the video and tick the agreement first.", code="consent")
+        raise PublishError("TikTok needs you to watch the video first, then tick the box.", code="consent")
     if not want["privacy"]:
         raise PublishError("Choose who can see it on TikTok.", code="tiktok_privacy")
     if want["commercial"] not in ("none", "brand_organic", "brand_content"):
@@ -658,9 +663,9 @@ def _account_problem(a: dict) -> str:
     if a.get("status") == "parked":
         return "Your {name} account is parked in Zernio. Turn it back on at zernio.com."
     if a.get("status") == "disconnected" or a.get("needsReconnection"):
-        return "{name} signed Zernio out. Click Connect again next to {name}."
+        return "{name} signed Zernio out. Press Connect again next to {name}."
     if a.get("isEnabled") is False:
-        return "{name} is not set up for posting in Zernio. Click Connect again next to {name}."
+        return "{name} is not set up for posting in Zernio. Press Connect again next to {name}."
     return ""
 
 
@@ -685,7 +690,7 @@ def _cover_in(body: dict | None) -> int | str | None:
 
 
 def _blames_cover(text: str, cover: int | str | None) -> bool:
-    """Is this "no" about the cover? Then the post is better off without it."""
+    """Did a post fail because of its cover? Then it is better off without it."""
     if cover is None:
         return False
     return (isinstance(cover, str) and cover in text) or bool(re.search(r"thumb|videocover|\bcover\b", text, re.IGNORECASE))
@@ -764,7 +769,7 @@ def _refusal(r: Reply, name: str = "") -> PublishError:
         return PublishError("Zernio did not accept your key. Paste a new one in Connections.",
                             reconnect=True, code="bad_key")
     if code in ("reconnect_required", "account_reconnect_required", "account_scope_missing", "missing_scope"):
-        return PublishError(f"{name} is signed out in Zernio. Click Connect again.",
+        return PublishError(f"{name} is signed out in Zernio. Press Connect again.",
                             reconnect=True, code="reconnect")
     if r.status == 402:
         return _billing(code, details)
@@ -777,10 +782,10 @@ def _refusal(r: Reply, name: str = "") -> PublishError:
     if r.status >= 500:
         return base.busy(WHO, retry_after=r.wait())
     known = {
-        "account_not_found": "That account is no longer in Zernio. Click Connect to add it again.",
+        "account_not_found": "That account is no longer in Zernio. Press Connect to add it again.",
         "account_parked": "This account is parked in Zernio. Turn it back on at zernio.com.",
         "account_restricted": f"{name} has restricted this account. Open its app to see why.",
-        "account_not_enabled_for_posting": "This account is not set up for posting in Zernio. Click Connect again.",
+        "account_not_enabled_for_posting": "This account is not set up for posting in Zernio. Press Connect again.",
         "insufficient_permissions": "This Zernio key is not allowed to post. Make a new key with full access.",
         "media_empty_or_corrupt": "Zernio could not read the video. Make the video again, then post it.",
         "payload_too_large": "The video is too big for Zernio. Make it again.",
@@ -788,7 +793,7 @@ def _refusal(r: Reply, name: str = "") -> PublishError:
         "workspace_deletion_scheduled": "Your Zernio account is being deleted. Sign in at zernio.com to stop that.",
     }
     if code in known:
-        return PublishError(known[code], reconnect="Click" in known[code], code=code,
+        return PublishError(known[code], reconnect="Press Connect" in known[code], code=code,
                             url=DASHBOARD if "zernio.com" in known[code] else None)
     if code == "platform_api_error":
         return PublishError(f"{name} did not take it: {message or 'no reason given'}", code=code)

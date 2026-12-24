@@ -86,6 +86,27 @@ def test_tags():
     assert words.too_long("y" * 101) and not words.too_long("y" * 100)
 
 
+def test_a_name_that_says_the_artist_already():
+    """A file like "Nova \u2013 Night Bus.wav" gives that as the song, and then the person types the artist."""
+    plain = {"artist": "Nova", "title": "Night Bus"}
+    for typed in ("Nova \u2013 Night Bus", "nova - Night Bus", "Nova  |  Night Bus"):
+        twice = {**plain, "title": typed}
+        assert words.caption("youtube", twice, "hey") == words.caption("youtube", plain, "hey")
+        assert words.tags(twice) == words.tags(plain)
+        assert words.template("Nova - Night Bus", twice) == "{artist} - {song}"
+    for other in ("Nova", "Novation - Night Bus", "Nova -", "Nova Night"):  # those are really called that
+        assert words.caption("tiktok", {**plain, "title": other})["caption"].startswith(f"Nova - {other}\n")
+
+
+def test_tags_of_odd_names():
+    def first(artist, title):
+        made = words.tags({"artist": artist, "title": title})
+        return made[:made.index("drum and bass")]
+    assert first("Nova", "Nova") == ["Nova"] and first("", "Night Bus") == ["Night Bus"] and first("", "") == []
+    # A comma ends a tag, and "Pt. 2" on its own is none.
+    assert first("Nova, Lyra", "Night Bus, Pt. 2") == ["Nova", "Lyra", "Night Bus Pt. 2", "Nova Lyra Night Bus Pt. 2"]
+
+
 def test_hashtags():
     assert words.hashtags({}) == words.hashtags({"hashtags": ["174", "#"]}) == ["drumandbass", "dnb"]
     assert words.hashtags({"hashtags": [f"tag{c}" for c in "abcdefgh"]}) == ["taga", "tagb", "tagc", "tagd", "tage"]

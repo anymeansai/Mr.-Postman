@@ -462,6 +462,99 @@ def test_a_few_clips_still_change_on_the_drop(lengths):
     assert drops > 60
 
 
+def many(a, **options):
+    """Videos of every kind: batches, and ones made for people who write "wait for it"."""
+    return [p for seed in range(4) for p in batch(a, seed=seed, **options)] + batch(a, count=12, hooks=["wait for it"] * 12)
+
+
+def test_the_artwork_never_hides_the_drop():
+    """At least half of what comes after the drop is pictures, also when somebody changes the video afterwards."""
+    a, big = lively(), 0
+    for p in many(a):
+        for q in (p, change(p, a, cover="poster"), change(p, a, bars=8 if p["bars"] > 8 else 16)):
+            if q["drop_frame"] is not None and q["cover"]["layout"] not in ("none", "corner"):
+                big, beat = big + 1, a["beat"] * FPS
+                assert q["cover"]["from_frame"] - q["drop_frame"] >= (q["frames"] - q["drop_frame"]) / 2 - 2.5 * beat
+                assert q["cover"]["from_frame"] >= q["drop_frame"] + 4 * beat - 1
+    assert big > 150
+
+
+def test_nobody_waits_long_for_a_drop():
+    a = lively()
+    waits = [p["drop_frame"] / FPS / a["beat"] / 4 for p in many(a) if p["drop_frame"]]
+    assert len(waits) > 40 and {round(w) for w in waits} == {2, 4, 6, 8}
+
+
+def test_the_first_hit_is_the_drop():
+    """Nothing flashes, breaks or shakes in the build. The drop does something, whatever came before it."""
+    a, landed = lively(), 0
+    for p in many(a, pace="hard"):
+        drop = p["drop_frame"] or 0
+        kinds = {at: s["into"]["type"] for at, s in zip(cut_frames(p), p["segments"])}
+        assert not {kind for at, kind in kinds.items() if at < drop} & {"flash", "glitch", "shake"}
+        assert not drop or kinds[drop] != "cut"
+        landed += bool(drop)
+    assert landed > 40
+
+
+def test_no_blinks():
+    """One or two pictures of half a beat between longer ones: that is a jump inside a clip, not another clip for five
+    frames. And the last clip of a video is there for a beat at least."""
+    a, seen = lively(), 0
+    for p in many(a):
+        beats, ids = [s["beats"] for s in p["segments"]], [s["clip_id"] for s in p["segments"]]
+        places = beat_places(p)
+        for k in range(1, len(beats)):
+            z = next((i for i in range(k, len(beats)) if beats[i] > .5 or places[i] % 8 == 0), len(beats))
+            if beats[k] <= .5 and (beats[k - 1] > .5 or places[k] % 8 == 0) and z - k < 3:
+                if z - k == 2 or places[k] % 8:
+                    seen += 1
+                    assert len(set(ids[k:z] + (ids[k - 1:k] if z - k == 1 else []))) == 1
+        assert beats[-1] >= 1 or beats[-2:] == [.5] * 2 and ids[-2] == ids[-1]
+    assert seen > 100
+
+
+def test_a_clip_never_fades_into_itself():
+    """A face that fades into the same face has two heads for a moment."""
+    a, fades = lively(), 0
+    for lengths in ([30], [30, 20], TWELVE):
+        for seed in range(3):
+            for p in batch(a, lengths, seed=seed):
+                for q in (p, change(p, a, lengths, transitions=["fade", "zoom"])):
+                    for before, s in zip(q["segments"], q["segments"][1:]):
+                        fades += s["into"]["type"] == "fade"
+                        assert s["into"]["type"] != "fade" or before["clip_id"] != s["clip_id"]
+    assert fades > 50
+
+
+def test_quick_ones_are_one_answer():
+    """Two clips that take turns: three quick pictures and a long one are a question and an answer, not four."""
+    turns = [p for seed in range(8) for p in batch(lively(), seed=seed, pace="hard") if p["flow"] == "answer"]
+    runs = 0
+    for p in turns:
+        s = p["segments"]
+        for w, x, y, z in zip(s, s[1:], s[2:], s[3:]):
+            if [w["beats"], x["beats"], y["beats"]] == [.5] * 3 and z["beats"] == 1.5:
+                runs += w["clip_id"] == x["clip_id"] == y["clip_id"] != z["clip_id"]
+    assert len(turns) > 8 and runs > 8
+
+
+def test_words_leave_the_faces_alone():
+    """Faces are in the middle, so nobody gets words there who did not ask for it. Not the very big ones either."""
+    hooks = [p["hook"] for p in many(song())]
+    assert {h["pos"] for h in hooks} == {"top"} and {h["style"] for h in hooks} == set(planner.STYLES)
+
+
+def test_flashes_stay_special():
+    """One in four bars at most, where a phrase starts."""
+    seen = 0
+    for p in many(lively(), pace="hard") + many(lively(), transitions=["flash"]):
+        at = [round(b) for b, s in zip(beat_places(p), p["segments"]) if s["into"]["type"] == "flash"]
+        seen += len(at)
+        assert all(b - a >= 16 for a, b in zip(at, at[1:]))
+    assert seen > 100
+
+
 def test_footage_is_not_reused_before_it_runs_out():
     lengths = [12, 8, 15, 30, 7, 22, 9, 14, 6, 11]
     for count, seed in ((6, 1), (28, 2)):
@@ -720,7 +813,8 @@ def test_words_artwork_and_colours():
     a = lively()
     p = batch(a, count=1)[0]
     q = change(p, a, hook={"text": " two  lines\nhere ", "pos": "bottom"}, grade="mono", cover="endcard")
-    assert q["hook"] == {"text": "two lines here", "style": p["hook"]["style"], "pos": "bottom"} and q["grade"] == "mono"
+    assert q["hook"] == {"text": "two lines here", "style": p["hook"]["style"], "pos": "bottom",
+                         "until": "end"} and q["grade"] == "mono"
     assert q["cover"]["layout"] == "endcard" and q["cover"]["from_frame"] in cut_frames(q)[-9:-1]
     assert q["segments"] == p["segments"]
     assert change(q, a, hook={"text": ""})["hook"] == {**q["hook"], "text": ""}
@@ -732,6 +826,22 @@ def test_words_artwork_and_colours():
     assert change(bare, a, cover="corner")["cover_path"] == SONG["cover_path"]        # artwork that was added since
     with pytest.raises(planner.PlanError, match="no cover art yet"):
         planner.replan(bare, {"path": "/s.wav"}, a, clips(TWELVE), {"cover": "corner"}, 1)
+
+
+def test_words_that_go_at_the_drop():
+    a = lively()
+    p = batch(a, count=1)[0]
+    assert p["hook"]["until"] == "end" and planner.describe(p, a)["hook"]["until"] == "end"
+    q = change(p, a, hook={"until": "drop"})
+    assert q == {**p, "hook": {**p["hook"], "until": "drop"}} and planner.describe(q, a)["hook"] == q["hook"]
+    assert change(q, a, hook={"text": "other words"}, bars=8)["hook"]["until"] == "drop"
+    assert change(q, a, hook={"until": "end"}) == p
+    for wrong in ("later", None, 5):
+        with pytest.raises(planner.PlanError):
+            change(p, a, hook={"until": wrong})
+    before_1_1 = {**p, "hook": without(p["hook"], "until")}
+    assert planner.describe(before_1_1, a)["hook"]["until"] == "end"
+    assert change(before_1_1, a, grade="cold")["hook"] == p["hook"]
 
 
 def test_what_cannot_be_changed_is_said_in_plain_words():
