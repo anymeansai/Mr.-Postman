@@ -6,9 +6,8 @@ the drop is are educated guesses: `bar_ok` / `drop_ok` mean "the clues agree", n
 so the screen should always let the person check them by ear.
 """
 import numpy as np
-import scipy.fft
-import scipy.ndimage
-import scipy.signal
+
+from . import dsp
 
 SR, HOP, NFFT = 44100, 256, 1024
 FPS = SR / HOP                       # analysis frames per second (5.8 ms each)
@@ -27,9 +26,9 @@ FREQS = np.arange(NFFT // 2 + 1) * SR / NFFT
 def _magnitudes(y, block=4096):
     """Centred Hann STFT magnitudes (same framing as librosa), yielded in blocks to keep memory small."""
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(y, NFFT // 2), NFFT)[::HOP]
-    win = scipy.signal.get_window("hann", NFFT).astype(np.float32)
+    win = dsp.hann(NFFT).astype(np.float32)
     for i in range(0, len(frames), block):
-        yield np.abs(scipy.fft.rfft(frames[i:i + block] * win, axis=1))
+        yield np.abs(dsp.rfft(frames[i:i + block] * win))
 
 
 def _listen(y):
@@ -57,7 +56,7 @@ def _listen(y):
 
 
 def _attacks(y):
-    y = scipy.signal.sosfiltfilt(scipy.signal.butter(4, 1000, "hp", fs=SR, output="sos"), y)   # ignore bass
+    y = dsp.highpass(y, 4, 1000, SR)   # ignore bass
     return np.log10(np.add.reduceat(y ** 2, np.arange(0, len(y) - ATTACK, ATTACK)) + 1e-6)
 
 
@@ -72,12 +71,12 @@ def _going_on(heard, seconds):
     hits = .2 * onset["kick"] + onset["snare"] + .6 * onset["hat"]
     # Chords, noise and hiss flicker all the time without being a hit. A hit lasts as long as an analysis window at
     # least, and sticks out of its surroundings.
-    hits = scipy.ndimage.uniform_filter1d(hits, NFFT // HOP + 1, mode="nearest")
-    hits = np.maximum(0, hits - scipy.ndimage.percentile_filter(hits, 25, int(.3 * FPS), mode="nearest"))
-    hits = scipy.ndimage.uniform_filter1d(hits, int(.35 * FPS), mode="nearest")     # a beat long, so it does not blink
+    hits = dsp.uniform_filter1d(hits, NFFT // HOP + 1)
+    hits = np.maximum(0, hits - dsp.percentile_filter(hits, 25, int(.3 * FPS)))
+    hits = dsp.uniform_filter1d(hits, int(.35 * FPS))     # a beat long, so it does not blink
     v = hits / (np.percentile(hits, 99) + 1e-9)
     for power, quiet in ((sub, 24), (total, 30)):        # dB under the loud parts where it stops helping
-        power = scipy.ndimage.uniform_filter1d(power.astype(np.float64), int(.35 * FPS), mode="nearest")
+        power = dsp.uniform_filter1d(power.astype(np.float64), int(.35 * FPS))
         v = v * (.7 + .3 * np.clip(1 + 10 * np.log10(power / (np.percentile(power, 95) + 1e-20) + 1e-12) / quiet, 0, 1))
     at = (np.arange(cells) + .5) * PULSE_STEP * FPS
     return [round(float(x), 3) for x in np.clip(np.interp(at, np.arange(len(v)), v), 0, 1)]
@@ -89,7 +88,7 @@ def _pulse(env, lo, hi, step):
     """How strongly the whole track pulses at 1x, 2x and 4x each tempo, phase kept from start to end. 1 = every hit."""
     n = int(round((hi - lo) / step)) + 1
     w = env - env.mean()
-    s = sum(np.abs(scipy.signal.zoom_fft(w, [lo / 60 * h, hi / 60 * h], n, fs=FPS, endpoint=True)) for h in (1, 2, 4))
+    s = sum(np.abs(dsp.zoom_fft(w, lo / 60 * h, hi / 60 * h, n, FPS)) for h in (1, 2, 4))
     return np.linspace(lo, hi, n), s / (np.abs(w).sum() + 1e-9)
 
 
