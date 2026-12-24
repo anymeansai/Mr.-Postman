@@ -696,6 +696,23 @@ def test_the_page_carries_the_token_and_a_strict_policy(app, tmp_path, monkeypat
         assert app.http.get(path).status_code == 404
 
 
+def test_an_error_in_the_page_is_written_down(app, caplog):
+    long, most = server.TROUBLE
+    said = lambda: [r.getMessage() for r in caplog.records if "The page broke" in r.getMessage()]  # noqa: E731
+    app.ok("POST", "/api/trouble", {"what": "TypeError: x is undefined\n  at paint\n  at refresh", "where": "#review/edit/1"})
+    assert said() == ["The page broke at #review/edit/1: TypeError: x is undefined at paint at refresh"]  # one line, so it cannot look like two
+    for nothing in ({}, {"what": ""}, {"what": None, "where": 3}, {"what": "  \n "}):
+        app.ok("POST", "/api/trouble", nothing)
+    assert len(said()) == 1
+    app.ok("POST", "/api/trouble", {"what": "x" * 50000, "where": "y" * 50000})
+    assert long <= len(said()[-1]) < long + 300
+    for n in range(most + 20):  # a page that falls over and over again
+        app.ok("POST", "/api/trouble", {"what": f"again {n}"})
+    assert len(said()) == most
+    raw = httpx.Client(base_url=f"http://127.0.0.1:{app.port}", trust_env=False)
+    assert raw.post("/api/trouble", json={"what": "from somebody else"}).status_code == 403
+
+
 def test_the_real_screen_is_served(app):
     if not (server.UI / "index.html").exists():
         pytest.skip("the screen is not here yet")

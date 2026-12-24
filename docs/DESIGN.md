@@ -276,6 +276,7 @@ Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET
     DELETE /api/connections/{platform}
     POST /api/refresh            re-reads statuses from the platforms -> {"done": false} when that takes too long to wait for; it goes on by itself
     POST /api/quit               {"force": bool}?   -> 409 {"error","uploading": n} while posts still have to be handed over or taken back, or waiting videos uploaded again, unless forced. Posts that wait for a sign-in do not count, here and in jobs.sending
+    POST /api/trouble            {"what": str, "where": str}   -> {}      the page broke: written to the log, in one line of at most 2000 characters, and no more than 30 of them until the program is opened again
     GET  /api/hello              {"app":"mr-postman","version"}     how a second copy, and the Mac app, find the running one
     GET  /connected              the page Zernio sends the person back to
     GET  /{file}                 other files in postman/ui and the fonts
