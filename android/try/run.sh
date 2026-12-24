@@ -4,19 +4,33 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 export PYTHONDONTWRITEBYTECODE=1 APP=io.github.anymeansai.mrpostman.dev
 seen=android/out/seen; mkdir -p $seen
-end() { code=$?; adb logcat -d > $seen/logcat.txt; adb pull -q /data/data/$APP/files/data/postman.log $seen/ 2>/dev/null; echo "--- what the phone wrote down"; grep -E "python|postman|AndroidRuntime|FATAL|DEBUG  " $seen/logcat.txt | grep -vE "avc:|nativeloader|libsigchain|WindowManager|ImsResolver|BackPreview|vulkan" | tail -${LINES_OF_LOG:-80} | cut -c1-300; exit $code; }
+end() {
+  code=$?
+  adb logcat -d > $seen/logcat.txt; adb pull -q /data/data/$APP/files/data/postman.log $seen/ 2>/dev/null
+  echo "--- what the phone wrote down"
+  grep -E "python|postman|AndroidRuntime|FATAL|DEBUG  " $seen/logcat.txt | grep -vE "avc:|nativeloader|libsigchain|WindowManager|ImsResolver|BackPreview|vulkan|AssetManager2|ImeTracker" | tail -60 | cut -c1-300
+  exit $code
+}
 trap end EXIT
-# A picture of the whole screen, into the log too, so that it can be looked at without downloading anything.
-picture() { adb exec-out screencap -p > "$seen/$1.png"; uv run --no-sync python android/try/picture.py "$seen/$1.png"; }
+# Installs one of the two files, opens it, and waits until its log says what it is made of.
+begin() {
+  adb uninstall $APP > /dev/null 2>&1; adb logcat -c
+  adb install "$1" || return 1
+  adb shell am start -W -n $APP/io.github.anymeansai.mrpostman.Screen | grep TotalTime
+  adb forward tcp:8174 tcp:8174 > /dev/null
+  for _ in $(seq 120); do adb logcat -d | grep -m1 "FreeType" && return; sleep 1; done
+  echo "it did not start"; return 1
+}
 
 adb root > /dev/null; sleep 2; adb wait-for-device
-echo "Android $(adb shell getprop ro.build.version.release), pages of $(adb shell getconf PAGE_SIZE), $(adb shell getprop ro.product.cpu.abilist), $(adb shell dumpsys package com.google.android.webview | grep -m1 versionName)"
 adb shell wm size 1080x2412; adb shell wm density 420  # a Nothing Phone (2)
-adb install android/out/try-x86_64.apk || exit 1
-adb shell am start -W -n $APP/io.github.anymeansai.mrpostman.Screen
-adb forward tcp:8174 tcp:8174
-for _ in $(seq 60); do curl -fsS http://127.0.0.1:8174/api/hello 2>/dev/null && break; sleep 1; done; echo
-sleep 2; picture "first start"
-sleep 8; adb logcat -d | grep -m1 "FreeType" || exit 1
+abis=$(adb shell getprop ro.product.cpu.abilist)
+echo "Android $(adb shell getprop ro.build.version.release), pages of $(adb shell getconf PAGE_SIZE), $abis, $(adb shell dumpsys package com.google.android.webview | grep -m1 versionName)"
+begin android/out/try-x86_64.apk || exit 1
+PYTHONPATH=.:tests:android/try uv run --no-sync --with websockets==17.4 python -m pytest -p no:cacheprovider -s --tb=short android/try/test_phone.py; code=$?
 
-PYTHONPATH=.:tests:android/try uv run --no-sync --with websockets==17.4 python -m pytest -p no:cacheprovider -s --tb=short android/try/test_phone.py
+# The very file for the phone. It is made for another processor, which the emulator can imitate: slowly, but nothing is left out.
+if [[ $abis == *arm64* ]]; then
+  begin android/out/Mr-Postman-dev.apk && uv run --no-sync python packaging/mac/try_it.py || code=1
+fi
+exit $code

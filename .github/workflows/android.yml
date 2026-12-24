@@ -88,17 +88,9 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: ${{ matrix.api }}
-          target: ${{ matrix.target }}
-          arch: x86_64
-          profile: pixel_7
-          cores: 4
-          ram-size: 6144M
-          disk-size: 8G
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone America/New_York
-          script: bash android/try/run.sh
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - run: bash android/try/emulator.sh "system-images;android-${{ matrix.api }};${{ matrix.target }};x86_64"
+      - run: bash android/try/run.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}

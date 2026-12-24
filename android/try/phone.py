@@ -46,7 +46,8 @@ def until(true, seconds, what, pause=.3):
         if found := true():
             return found
         if time.monotonic() > end:
-            picture(f"no {re.sub('[^a-z ]', '', what)[:40]}")
+            picture(f"no {re.sub('[^a-zA-Z ]', '', what)[:40]}")
+            print("on the screen:", on_top(), *(n[0] for n in nodes() if n[0].strip("|")), sep="\n  ")
             raise AssertionError(f"{what} did not happen within {seconds} s")
         time.sleep(pause)
 
@@ -143,12 +144,17 @@ class Process:
 
     def __init__(self, phone):
         self.phone, self.kills, self.seen, self.returncode = phone, 0, 0, None
+        self.killing = threading.Lock()  # half a kill looks like an end
+
+    def ended(self):
+        with self.killing:
+            return self.kills > self.seen or not pid()
 
     def poll(self):
         return None if pid() else 0
 
     def wait(self, timeout=60):
-        until(lambda: self.kills > self.seen or not pid(), timeout * 4, "ending")
+        until(self.ended, timeout * 4, "ending")
         if self.kills > self.seen:
             self.seen, self.returncode = self.seen + 1, -signal.SIGKILL
         else:
@@ -189,10 +195,11 @@ class Phone(test_whole.Program):
         self.http = httpx.Client(base_url=self.url, headers={"X-Postman": until(token, 90, "starting")[1]}, trust_env=False, timeout=180)
 
     def kill(self):
-        was = pid()
-        shell(f"kill -9 {was}")
-        until(lambda: pid() != was, 20, "being killed", .05)
-        self.process.kills += 1
+        with self.process.killing:
+            was = pid()
+            shell(f"kill -9 {was}")
+            until(lambda: pid() != was, 20, "being killed", .05)
+            self.process.kills += 1
 
     def fetch(self):
         """Its folders, so that the test finds the files where a computer has them."""

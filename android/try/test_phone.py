@@ -236,9 +236,8 @@ def test_by_hand(world, tmp_path):  # noqa: F811
 
 def sounds():
     """Whether the phone plays something of this app now."""
-    uid = re.search(r"userId=(\d+)|uid=(\d+)", shell(f"dumpsys package {APP} | grep -m1 -E 'userId=|uid='"))
-    uid = next(n for n in uid.groups() if n)
-    return until(lambda: re.search(rf"u/pid:{uid}/.*state:started", shell("dumpsys audio | grep AudioPlaybackConfiguration || true")), 10, "a sound") and True
+    uid = re.search(r"uid:(\d+)", shell(f"pm list packages -U {APP}"))[1]
+    return until(lambda: re.search(rf"u/pid:{uid}/.*state:started", shell("dumpsys audio | grep AudioPlaybackConfiguration || true")), 10, "a sound")
 
 
 def test_from_a_song_to_posts(world, tmp_path, monkeypatch):  # noqa: F811
