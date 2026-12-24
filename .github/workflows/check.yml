@@ -1,8 +1,5 @@
 name: check
-on:
-  workflow_dispatch:
-  push:
-    paths-ignore: ["android/**", .github/workflows/android.yml]  # the phone has a workflow of its own
+on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
