@@ -415,7 +415,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 .tl-names, .tl-in { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; } .tl-names { padding-right: 2px; }
 .of-song { height: var(--song); } .of-clips { height: var(--pics); } .of-cuts { height: var(--cuts); } .tl-names > .of-art, .tl-lane { height: var(--lane); } .tl-names > .of-text { display: flex; align-items: start; gap: 3px; height: calc(var(--texts, 1) * (var(--lane) + 4px) - 4px); }
 .tl-names button { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 4px 0 8px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: .88rem; font-weight: 600; line-height: 1.15; text-align: left; } .tl-names button:hover { background: var(--raise); color: var(--bone); } .tl-names button:disabled { opacity: .5; background: none; cursor: default; } .tl-names svg { width: 17px; height: 17px; } .tl-names button { position: relative; } .tl-names [data-on] { background: var(--raise); color: var(--bone); } .tl-names [data-on]::before { content: ""; position: absolute; left: 0; top: 50%; translate: 0 -50%; width: 3px; height: min(26px, 70%); border-radius: 0 3px 3px 0; background: var(--hot); }
-.tl-names small { display: block; margin-top: 2px; font-size: .74rem; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.02em; } .tl-names small:empty { display: none; } .tl-names .of-text > button { height: var(--lane); } .tl-names .of-text > button:first-child { flex: 1; } .tl-names .tl-add { flex: none; justify-content: center; width: 28px; padding: 0; background: var(--raise); color: var(--hot); } .tl-names .tl-add:hover { background: #3b404c; color: var(--hot); } .tl-add svg { width: 16px; height: 16px; stroke-width: 3.2; }
+.tl-names .of-song { line-height: 1; } .tl-names small { display: block; margin-top: 2px; font-size: .74rem; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.02em; } .tl-names small:empty { display: none; } .tl-names .of-text > button { height: var(--lane); } .tl-names .of-text > button:first-child { flex: 1; } .tl-names .tl-add { flex: none; justify-content: center; width: 28px; padding: 0; background: var(--raise); color: var(--hot); } .tl-names .tl-add:hover { background: #3b404c; color: var(--hot); } .tl-add svg { width: 16px; height: 16px; stroke-width: 3.2; }
 .tl-box { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; margin-right: -9px; padding: 0 9px; }
 .tl-in { position: relative; min-width: 100%; touch-action: pan-x; } .tl-song, .tl-pics, .tl-speed { position: relative; min-width: 0; }
 .tl-song { border-radius: 8px; background: #121419; } .tl-wave { display: block; width: 100%; height: 100%; cursor: pointer; border-radius: 8px; touch-action: none; } .ed[data-tool=song] .tl-song { box-shadow: 0 0 0 2px var(--hot); }
@@ -1222,7 +1222,7 @@ async function refresh() {
     if (before !== written) return refresh(); // from before something was changed: that would bring the old words back
     show($('offline'), false);
     const today = dayKey(new Date()); // left open overnight, the page must not take yesterday for today
-    if (text !== lastText || today !== lastDay) { S = JSON.parse(text); lastText = text; lastDay = today; paint(); }
+    if (text !== lastText || today !== lastDay) { S = JSON.parse(text); lastText = text; lastDay = today; paint(); } else editor.settle(); // it answers: what it did not get before goes there now
     zone ||= S.timezone; // when the Mac travels, what is already on the page still shows the old times
     if (zone !== S.timezone && !inTheMiddle()) return location.reload();
   } catch (e) {
@@ -2301,8 +2301,8 @@ const editor = {
     for (const d of this.desks.values()) {
       const left = this.unsent(d); if (!d.dirty.size && !left.length || Object.keys(d.soon).length || d.sending || d.saving || Date.now() < d.retry || !wordy(videoOf(d.id))) continue;
       if (d !== this.d) { this.keep(d).catch(() => {}); continue; }
-      for (const key of left) this.send(d, key).catch(e => this.tell(d, 'ed-hook', e));
-      this.sendWords(d).catch(e => this.tell(d, 'ed-cap', e));
+      const say = from => e => { this.tell(d, from, e); throw e; };
+      Promise.all([...left.map(key => this.send(d, key).catch(say('ed-hook'))), this.sendWords(d).catch(say('ed-cap'))]).then(() => all('.err', $('r-edit')).forEach(e => e.textContent.includes(CLOSED) && e.remove())).catch(() => {}); // it answers again: that is old news
     }
   },
 
@@ -2652,8 +2652,8 @@ const editor = {
     set('--tall', Math.max(130, Math.min(view.clientHeight - (small ? 12 : 16), (small ? view.clientWidth - 12 : el.clientWidth - 692) * 16 / 9)));
     const texts = Math.max(1, this.layers(d).filter(t => t.id !== 'art').length), n = texts + 1; set('--texts', String(texts));
     if (small) { for (const name of ['--song', '--pics', '--cuts']) set(name); set('--lane', n > 3 ? 22 : 26); return; }
-    const room = $('tl-rows').clientHeight, free = room - (n + 2) * 4, lane = between(20, Math.min(free * 0.155, free * 0.45 / n), 34), cuts = between(26, free * 0.16, 46), rest = free - Math.floor(lane) * n - Math.floor(cuts);
-    set('--lane', Math.floor(lane)); set('--cuts', Math.floor(cuts)); set('--song', Math.floor(between(32, rest * 0.42, 190))); set('--pics', Math.floor(between(36, rest * 0.58, 260)));
+    const room = $('tl-rows').clientHeight, free = room - (n + 2) * 4, lane = Math.floor(between(18, Math.min(free * 0.155, free * 0.45 / n), 34)), left = free - lane * n, cuts = Math.floor(between(22, Math.min(free * 0.16, left * 0.28), 46)), rest = left - cuts, song = Math.floor(between(28, rest * 0.42, 190)); // the lowest ones together still fit a low window with four texts
+    set('--lane', lane); set('--cuts', cuts); set('--song', song); set('--pics', Math.floor(between(26, Math.min(rest * 0.58, rest - song), 260)));
   },
   paintShare(d, v, locked) {
     const many = locked ? 0 : this.ahead(d).length;

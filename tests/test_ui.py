@@ -3019,6 +3019,34 @@ def test_the_editor_without_a_mouse_and_for_ears(pretend):
 """)
 
 
+def test_words_go_there_by_themselves_when_the_program_answers_again(pretend):
+    """It was closed for a moment and nothing else is going on in it: no press on Try again is needed, and the red line goes too."""
+    edit(pretend, r"""
+  await it(s => { s.posts = []; }); await open('v0'); await ready(); await page.click('#ed-bar [data-tool=text]');
+  await page.route('**/api/videos/v0/edit', r => r.request().method() === 'POST' ? r.abort() : r.continue()); await page.fill('#ed-hook', 'typed while it was closed'); await comesUp('#ed-saved >> text=Not saved yet'); await comesUp("text=Mr. Postman isn't answering.");
+  await page.unroute('**/api/videos/v0/edit'); await page.waitForFunction(() => $('ed-saved').textContent === 'Saved', null, { timeout: 15000 }); await gets({ text: 'hook', set: { text: 'typed while it was closed' } }); await page.waitForFunction(() => !document.querySelector('#r-edit .err')); assert.equal(await page.inputValue('#ed-hook'), 'typed while it was closed');
+""")
+
+
+def test_whoever_types_at_once_loses_no_letter(pretend):
+    """The new text is there after the program answered. Hands are faster than that."""
+    edit(pretend, r"""
+  await it(s => { s.posts = []; }); await open('v0'); await ready();
+  await page.route('**/api/videos/v0/edit', async r => { if (r.request().method() === 'POST') await new Promise(go => setTimeout(go, 500)); await r.continue(); });
+  await page.click('#tl-add'); await page.keyboard.type('low words', { delay: 90 }); await page.waitForFunction(() => $('ed-hook').value === 'low words' && editor.d.view.texts.length === 2 && editor.d.view.texts[1].text === 'low words');
+""")
+
+
+def test_every_row_can_be_seen_on_a_low_window(pretend):
+    edit(pretend, r"""
+  await art(); await open('v0'); await ready(); await page.click('#ed-bar [data-tool=text]');
+  for (let n = 1; n <= 4; n++) {
+    if (n > 1) { await page.click('#tl-add'); await page.waitForFunction(n => editor.d.view.texts.length === n, n); }
+    for (const [width, height] of [[1280, 860], [1280, 720], [1100, 692]]) { await page.setViewportSize({ width, height }); await page.waitForFunction(() => $('tl-rows').scrollHeight <= $('tl-rows').clientHeight, null, { timeout: 3000 }).catch(() => assert.fail(`${n} texts at ${width}x${height}: a row is cut off`)); }
+  }
+""")
+
+
 def test_the_cards_of_review(pretend):
     """A text with more lines is read out as one."""
     edit(pretend, r"""
