@@ -18,3 +18,5 @@ adb forward tcp:8174 tcp:8174
 for _ in $(seq 60); do curl -fsS http://127.0.0.1:8174/api/hello 2>/dev/null && break; sleep 1; done; echo
 sleep 2; picture "first start"
 sleep 8; adb logcat -d | grep -m1 "FreeType" || exit 1
+
+PYTHONPATH=.:tests:android/try uv run --no-sync --with websockets==17.4 python -m pytest -p no:cacheprovider -s --tb=short android/try/test_phone.py

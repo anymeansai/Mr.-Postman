@@ -9,9 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # In a process of its own, because it is started once and lives as long as its process. Not on the main thread, as in the app.
 USE = """
-import json, sys, threading, time
-sys.platform = "android"
+import json, sys, threading
 import httpx
+import postman
+postman.DEVICE = "phone"  # before the rest of it is read
 from postman import androidapp, ff
 from postman.publish import youtube
 
