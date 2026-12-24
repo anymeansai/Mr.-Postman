@@ -138,3 +138,16 @@ def test_terms_for():
     assert words.terms_for("  drifting   car ") == ["drifting car"]
     assert len(words.terms_for("")) >= 3
     assert all(0 < len(t) <= 91 for terms in words.STOCK_TERMS.values() for t in terms)
+
+
+def test_every_wish_is_a_search_of_its_own():
+    """"anger, hardcore, heavy, head banging" went out as one search, and came back with flowers."""
+    asked = words.wishes(" anger, hardcore,heavy ,, Head  Banging")
+    assert [w[0] for w in asked] == ["anger", "hardcore", "heavy", "Head Banging"]
+    assert "boxing" in asked[0] and "mosh pit" in asked[1] and "concert crowd" in asked[3]  # what a feeling looks like
+    assert words.terms_for("anger, heavy")[:2] == ["anger", "heavy"]
+    assert [w[0] for w in words.wishes("anger hardcore heavy head banging")] == ["anger", "hardcore", "heavy", "head banging"]
+    assert [w[0] for w in words.wishes("car driving in the rain")] == ["car driving in the rain"]
+    assert [w[0] for w in words.wishes("dark forest, angry dog")] == ["dark forest", "angry dog"]
+    assert words.wishes("neon city\nrave") == [["neon city"], words.STOCK_TERMS["rave"]] and words.wishes(" , ") == []
+    assert all(0 < len(t) <= 91 and "," not in t for terms in words.FEELINGS.values() for t in terms)

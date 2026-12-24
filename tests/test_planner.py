@@ -49,6 +49,11 @@ def batch(a, lengths=TWELVE, count=28, seed=1, **options):
     return planner.plan_batch(SONG, a, clips(lengths), count, seed, {"hooks": [f"hook {i}" for i in range(count)], **options})
 
 
+def anywhere(a, lengths=TWELVE, count=28, seed=1, **options):
+    """Videos from every part of the song, the way somebody can put them by hand. By itself it is always a drop."""
+    return batch(a, lengths, count, seed, only_drops=False, **options)
+
+
 PICTURES = {0: (1, 1), 1: (2, 2), 2: (3, 5), 3: (6, 8), 4: (9, 16)}      # in two bars, per level
 
 
@@ -201,7 +206,7 @@ def test_cut_speed_follows_the_song():
     a = lively()
     seen = {}
     for seed in range(4):
-        for p in batch(a, seed=seed):
+        for p in anywhere(a, seed=seed):
             for i, s in enumerate(p["sections"]):
                 kinds = a["kinds"][p["start_bar"] + 2 * i:][:2]
                 lifted = i == 0 or p["flow"] == "runup"  # the first picture never stands for two bars
@@ -301,7 +306,7 @@ LOOKS_LIKE = {
 def test_every_shape_looks_like_its_name():
     a, seen = lively(), {}
     for seed in range(8):
-        for p in batch(a, [30] * 40, seed=seed):
+        for p in anywhere(a, [30] * 40, seed=seed):
             seen.setdefault(p["flow"], []).append(p)
     assert set(seen) == set(planner.FLOWS) == set(LOOKS_LIKE)
     for flow, plans in seen.items():
@@ -311,7 +316,7 @@ def test_every_shape_looks_like_its_name():
     assert not any(LOOKS_LIKE["freeze"](p) for p in others if p["drop_frame"])
     assert not any(LOOKS_LIKE["answer"](p) for p in others if p["flow"] != "answer")
     # Twelve clips for a month run dry now and then. The shapes that live from staying in a clip survive that.
-    plans = [p for seed in range(8) for p in batch(a, [10] * 12, seed=seed) if p["flow"] in ("jump", "answer")]
+    plans = [p for seed in range(8) for p in anywhere(a, [10] * 12, seed=seed) if p["flow"] in ("jump", "answer")]
     assert np.mean([LOOKS_LIKE[p["flow"]](p) for p in plans]) > .92
 
 
@@ -322,7 +327,7 @@ def test_the_quick_pictures_are_where_the_track_is_busier():
         v = np.array(a["pulse"])
         bar = ((np.arange(len(v)) + .5) / 20 - a["first_downbeat"]) / (4 * a["beat"]) // 1 % 2
         b = {**a, "pulse": np.where((v > .7) & (bar != odd), .6, v).tolist()}
-        for p in batch(b) + batch(b, seed=2):
+        for p in anywhere(b) + anywhere(b, seed=2):
             check(p, b, TWELVE)
             for at, s in zip(beat_places(p), p["segments"]):
                 if p["sections"][int(at // 8)]["level"] >= 3 and 0 < at < 4 * p["bars"] - 8:
@@ -383,9 +388,9 @@ def test_videos_made_one_at_a_time_differ_from_each_other():
         p, = batch(a, count=1, seed=seed, before=[planner.facts(q) for q in made])
         check(p, a, TWELVE)
         made.insert(0, p)
-    assert made[-1]["drop_frame"] is not None            # the first video of a song is about the drop
-    assert len({p["flow"] for p in made}) >= 9 and len({p["start_bar"] for p in made}) >= 10
-    assert 4 <= sum(p["drop_frame"] is not None for p in made) <= 9
+    # Two drops, and 2, 4, 6 or 8 bars before them: every way to build up gets its turn.
+    assert len({p["flow"] for p in made}) >= 9 and len({p["start_bar"] for p in made}) == 8
+    assert all(p["drop_frame"] for p in made)            # somebody who makes one now and then never gets one without a build
     for p, q in zip(made, made[1:]):
         assert p["flow"] != q["flow"] and p["bars"] != q["bars"] and p["start"] != q["start"]
         assert p["hook"]["style"] != q["hook"]["style"] and p["cover"]["layout"] != q["cover"]["layout"] and p["grade"] != q["grade"]
@@ -431,7 +436,7 @@ def test_any_number_of_days(count):
 
 def test_neighbours_never_look_alike():
     for seed in range(5):
-        plans = batch(song(), seed=seed)
+        plans = anywhere(song(), seed=seed)
         for p, q in zip(plans, plans[1:]):
             assert p["bars"] != q["bars"] and p["start"] != q["start"]
             assert p["hook"]["style"] != q["hook"]["style"]
@@ -443,11 +448,29 @@ def test_neighbours_never_look_alike():
         assert len({(p["start"], p["bars"]) for p in plans}) >= 26
 
 
+def test_a_build_first_then_the_drop():
+    """Somebody made three videos, and the first one played the drop right away."""
+    for a in (song(), lively()):
+        for count in (1, 3, 7):
+            for seed in range(6):
+                plans = batch(a, seed=seed, count=count)
+                assert all(p["drop_frame"] and p["drop_frame"] / FPS >= 2 * 4 * a["beat"] - .1 for p in plans)
+        assert all(p["drop_frame"] for p in batch(a, [30] * 40, count=30))      # and in a month of them too
+
+
+def test_a_stutter_never_gets_a_whip():
+    for seed in range(14):
+        for p in batch(song(), seed=seed):
+            assert all(p["segments"][k]["into"]["type"] == "cut" for k in range(1, len(p["segments"])) if same_picture(p, k))
+
+
 def test_no_video_opens_white():
     """Instagram takes the first frame as the cover of the Reel, and that cannot be changed later."""
-    plans = [p for seed in range(5) for p in batch(song(), seed=seed, transitions=["flash"])]
-    straight_in = [p for p in plans if p["drop_frame"] == 0]
-    assert len(straight_in) >= 5 and all(p["segments"][0]["into"]["type"] == "cut" for p in plans)
+    a = song()
+    plans = [p for seed in range(5) for p in batch(a, seed=seed, transitions=["flash"])]
+    straight_in = [planner.replan(p, SONG, a, clips(TWELVE), {"start_bar": 32}, 1) for p in plans[:12]]  # by hand
+    assert all(p["drop_frame"] == 0 for p in straight_in)
+    assert all(p["segments"][0]["into"]["type"] == "cut" for p in plans + straight_in)
     later = [p["segments"][cut_frames(p).index(p["drop_frame"])] for p in plans if p["drop_frame"]]
     assert len(later) > 40 and all(s["into"]["type"] == "flash" for s in later)  # later drops still flash
 
@@ -655,7 +678,7 @@ def moments(plan):
 def one_of_each():
     """A plan of every shape."""
     a = lively()
-    return a, list({p["flow"]: p for seed in range(3) for p in batch(a, seed=seed)}.values())
+    return a, list({p["flow"]: p for seed in range(3) for p in anywhere(a, seed=seed)}.values())
 
 
 def test_changing_one_section_leaves_the_rest_alone():
@@ -815,7 +838,8 @@ def test_words_artwork_and_colours():
     q = change(p, a, hook={"text": " two  lines\nhere ", "pos": "bottom"}, grade="mono", cover="endcard")
     assert q["hook"] == {"text": "two lines here", "style": p["hook"]["style"], "pos": "bottom",
                          "until": "end"} and q["grade"] == "mono"
-    assert q["cover"]["layout"] == "endcard" and q["cover"]["from_frame"] in cut_frames(q)[-9:-1]
+    assert q["cover"]["layout"] == "endcard" and q["cover"]["from_frame"] in cut_frames(q)
+    assert abs((q["frames"] - q["cover"]["from_frame"]) / FPS / a["beat"] - 8) <= 2       # about the last two bars
     assert q["segments"] == p["segments"]
     assert change(q, a, hook={"text": ""})["hook"] == {**q["hook"], "text": ""}
     big = change(q, a, hook={"style": "big_center"})     # those belong in the middle, the others do not
@@ -895,8 +919,8 @@ def test_a_clip_was_deleted_since():
         k = next(k for k, s in enumerate(p["segments"]) if s["clip_id"] == gone)
         assert planner.describe(p, a, left)["segments"][k]["clip_seconds"] == p["segments"][k]["clip_seconds"]
         for kw in (dict(segment=k, clip="other"), dict(segment=k, clip_id=left[0]["id"]), dict(section=0, level=2), dict(section=1, level=4),
-                   dict(section=2, level=3), dict(pace="hard"), dict(pace="calm"), dict(start_bar=30), dict(bars=16),
-                   dict(flow="other"), dict(flow="stutter"), dict(clips="other"), dict(transitions=["fade"]), dict(grade="warm")):
+                   dict(section=2, level=3), dict(pace="hard"), dict(pace="calm"), dict(start_bar=p["start_bar"] + 2),
+                   dict(bars=16), dict(flow="other"), dict(flow="stutter"), dict(clips="other"), dict(transitions=["fade"]), dict(grade="warm")):
             q = planner.replan(p, ART, a, left, kw, 3)
             check_speed(q)
             check_transitions(q)

@@ -61,6 +61,7 @@ Ground rules
 
 Cut rules: frame = round(beat_time * 30) from ABSOLUTE beat times, so there is never drift and every cut is within half a frame of its beat, or of the half beat it was meant for (the second kick of drum and bass is on 3.5).
 The track says how fast: every 2 bars of a video are a section with a level: 0 = one picture for 2 bars, 1 = one per bar, 2 = one per half bar, 3 = one per beat, 4 = wild (Very slow, Slow, Medium, Fast, Wild). It follows beats.busy, compared with the rest of this song. "calm" and "hard" move it one down or up, and the person can set it by hand (`own`).
+A video always builds up and then drops: plan_batch only takes parts of the song with 2 to 8 bars before a drop, however many videos there are. Another part, or straight on the drop, is only made by hand. A song without a drop has to do with its best parts.
 The flow says how: the rhythm, whose clips, what happens before the drop and at the end. planner.FLOWS has more than ten, and the one that is chosen fits the window. A batch mixes flows, lengths (8, 12, 16 bars, always under 58 s), windows, hook styles, artwork layouts and grades, so no two neighbours look alike (YouTube and Meta punish near-identical videos). Never reuse the same clip moment twice in one batch until every moment is used once. Avoid the same clip twice in a row inside one video (unless the flow is about that), and never have it on both sides of the drop when there is another.
 Transitions: cut, zoom, flash, glitch, shake, whip, fade. A plain cut is always allowed. Fades only where it is calm, whips and zooms in the middle, flash, glitch and shake for real hits, most cuts in fast parts stay plain. Never more than one flash in a bar and never 3 within a second: some people get seizures from that.
 
@@ -96,6 +97,7 @@ A plan without "into" and "sections" is from before 1.1: hard cuts, and "flash" 
     clips.choose(mode, ids, analysis, options) -> list[dict]   # mode "folder" = the person's own clips (saved Pixabay ones only when there is nothing else), "pick" = only ids, "stock" = pixabay clips, "mix" = both, taking turns
       options: "stock" = what pixabay.fetch() just returned, or "stock_term" = the saved ones for that search
     pixabay.search(key, term, page=1) -> list[dict]            # https://pixabay.com/api/videos/ ; answers cached 24 h ; portrait first ; {"pid","page_url","user","duration","width","height","download_url","size","preview_url","tags"}
+      Pixabay sends anything rather than nothing, so what does not have the words in its tags comes last, and flowers only when they were asked for
     pixabay.fetch(key, terms, how_many, on_progress) -> list[dict]   # downloads only what is used, one at a time with a small pause, skips files over 60 MB, reuses saved ones, writes credit.json
     pixabay.note() -> str | None                               # why the last fetch gave fewer than asked for; the engine shows it
     pixabay.saved(terms=None) -> list[dict]                    # clips from earlier, no internet needed
@@ -107,7 +109,8 @@ A plan without "into" and "sections" is from before 1.1: hard cuts, and "flash" 
     words.template(text, song, line="") / fill(text, song, line="")            # a typed text made ready for other songs, and back. A name of up to 3 letters only counts next to the artist
       A song that is called "Nova - Night Bus" while the artist is Nova is "Night Bus" in captions, titles and tags: nobody wants to read the name twice
     words.tags(song, own) -> list[str]            # YouTube tags: their usual ones, artist, song, "artist song" (once when they are the same, and without a comma, because that ends a tag), drum and bass, dnb, drum and bass music, the hashtags. clean_tags(typed), too_long(tag), tags_size(tags): at most 100 each and 500 together, counted YouTube's way
-    words.STOCK_TERMS, words.terms_for(text) -> list[str]                       # moods -> search terms
+    words.STOCK_TERMS, words.FEELINGS, words.wishes(text) -> list[list[str]], words.terms_for(text) -> list[str]
+      "anger, head banging" is two wishes, with or without the comma, and each is searched on its own: first as typed, then for what it looks like
 
 ### secrets.py  (owner: publish)
     get(name) set(name, value) delete(name)       # macOS Keychain through keyring, service "Mr Postman", all keys in the one entry "keys" so macOS asks at most once; elsewhere or if the keychain fails, a 0600 file in data(). Values never logged, never sent to the browser.
@@ -139,6 +142,7 @@ A plan without "into" and "sections" is from before 1.1: hard cuts, and "flash" 
 
 ### store.py, engine.py, server.py, __main__.py  (owner: engine)
 SQLite, one writer lock, JSON columns. Tables: songs, batches (what was asked for, so a remix or a restart knows), videos, posts, settings, events.
+    A video has its words (hook, captions) from the moment it is asked for. Its plan comes later, after the clips: `planned` in the view. Words typed in between count, and make another rev so that a plan with the old ones is thrown away.
     video.status: queued rendering ready failed
     1.1 added columns: songs.caption, videos.cover (what was chosen, null = the usual moment), videos.pictured (which cover the JPG shows), videos.draft (the unsaved plan), videos.past (short facts of earlier versions, for "before"). An old database gets them by itself, and null always means "as before".
     videos.edited = what the person typed, so that nothing automatic goes over it: a platform's name for the caption there, "title" and "tags" for YouTube's.

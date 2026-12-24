@@ -1569,7 +1569,7 @@ class Studio:
             return False
         view = self.view(video)
         if place[2:] == ["edit"]:
-            if not video["captions"]:
+            if not video["captions"] or video.get("planned") is False:
                 web.answer({"error": "I am still choosing the cuts for this video. Try again in a moment."}, 409)
                 return True
             if not self.box["state"].get("hold"):
@@ -1631,6 +1631,8 @@ class Studio:
             for p in new:
                 new[p].update(everywhere or {}, **(body.get("captions") or {}).get(p, {}))
             video["captions"] = new
+            if "hook" in body and video.get("planned") is False:
+                video["hook"] = body["hook"]
             web.answer(video)
         else:
             return False
@@ -1674,6 +1676,23 @@ def test_a_video_that_was_just_made_opens_by_itself(pretend):
   await page.click('#ed-back'); await seen('#r-grid'); assert.equal(await where(), '#review'); await at('calendar'); await at('review'); assert.equal(await where(), '#review');
   await page.reload(); await page.waitForFunction(() => S); assert.equal(await where(), '#review'); assert(await page.isVisible('#r-grid'), 'opens a set that is not new');
   await it(s => { s.videos.push({ ...s.videos[0], id: 'm0', batch_id: 'newer', created: new Date().toISOString() }); }); await comes('#review/edit/m0'); // also when Review was open already
+""")
+
+
+def test_the_words_are_there_while_the_clips_come_in(pretend):
+    """Stock clips take minutes. The boxes were blank until then, and stayed blank for somebody who had pressed on one."""
+    edit(pretend, r"""
+  await at('make');
+  await it(s => { s.jobs.message = 'Getting stock clips from Pixabay: 1 of 14'; const c = JSON.parse(JSON.stringify(s.videos[0].captions)); c.youtube.title = 'line one | Nova';
+    for (const i of [0, 1]) s.videos.push({ ...s.videos[0], id: 'n' + i, batch_id: 'new', status: 'queued', progress: 0, hook: ['line one', 'line two'][i], captions: c, planned: false, created: new Date().toISOString() }); });
+  await at('review'); await comes('#review/edit/n0'); await seen('text=Getting stock clips from Pixabay: 1 of 14');
+  const box = id => page.inputValue(id), caption = await box('#ed-cap'); assert(caption.length > 5, 'a blank caption');
+  assert.equal(await box('#ed-hook'), 'line one'); assert.equal(await box('#ed-title'), 'line one | Nova'); assert(await page.isHidden('#ed-cuts'));
+  await page.fill('#ed-hook', 'another line'); await page.fill('#ed-cap', 'my own caption'); await page.waitForFunction(() => videoOf('n0').hook === 'another line' && videoOf('n0').captions.tiktok.caption === 'my own caption');
+  assert.deepEqual(await sent('n0'), [], 'there are no pictures to change yet'); assert.equal(await page.locator('#r-edit .err').count(), 0);
+  await page.click('#ed-next'); await page.waitForFunction(() => document.querySelector('#ed-hook').value === 'line two');
+  await it(s => { s.jobs.message = null; for (const v of s.videos) if (v.batch_id === 'new') { v.planned = true; v.status = 'rendering'; } }); await seen('#ed-cuts');
+  await page.click('#ed-prev'); await page.waitForFunction(() => $('ed-hook').value === 'another line' && $('ed-cap').value === 'my own caption'); await seen('#ed-cuts');
 """)
 
 

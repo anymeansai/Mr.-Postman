@@ -88,23 +88,45 @@ def site(box, monkeypatch):  # noqa: F811
 
 
 def test_search_puts_upright_clips_first_and_picks_the_right_size(box, site):
+    def neon(*what, **more):
+        return hit(*what, tags="neon, city", **more)
+
     site.hits["neon"] = [
-        hit(1, 1920, 1080),                      # wide, 4K: a crop of the large file stays sharp
-        hit(2, 1920, 1080, large=False),         # wide, only 1080p: last resort
-        hit(3, 720, 1280, large=False),          # upright but small
-        hit(4),                                  # upright, medium is already 1080 x 1920
-        hit(5, 1920, 1080, size=40_000_000),     # its 4K file is over 60 MB, so 1080p
-        hit(6, seconds=1), hit(7, isAiGenerated=True), {"id": 8}, "rubbish",
+        neon(1, 1920, 1080),                      # wide, 4K: a crop of the large file stays sharp
+        neon(2, 1920, 1080, large=False),         # wide, only 1080p: last resort
+        neon(3, 720, 1280, large=False),          # upright but small
+        neon(4),                                  # upright, medium is already 1080 x 1920
+        neon(5, 1920, 1080, size=40_000_000),     # its 4K file is over 60 MB, so 1080p
+        neon(6, seconds=1), neon(7, isAiGenerated=True), {"id": 8}, "rubbish",
     ]
-    site.hits["neon vertical"] = [hit(4), hit(9)]
+    site.hits["neon vertical"] = [neon(4), neon(9)]
     got = pixabay.search(KEY, "  neon ")
     assert [c["pid"] for c in got] == [4, 9, 3, 1, 2, 5]
     by = {c["pid"]: c for c in got}
     assert by[4]["download_url"].endswith("4_medium.mp4") and by[1]["download_url"].endswith("1_large.mp4")
     assert by[5]["download_url"].endswith("5_medium.mp4") and by[3]["width"] == 720
     assert set(by[4]) == {"pid", "page_url", "user", "duration", "width", "height", "download_url", "size",
-                          "preview_url", "tags"}
+                          "preview_url", "tags", "fit"}
     assert site.agents == {"MrPostman/1.0"}
+
+
+def test_search_leaves_out_what_does_not_show_it(box, site):
+    """Somebody asked for anger and head banging, and got flowers."""
+    site.hits["angry man"] = [hit(1, tags="flower, nature, bloom"), hit(2, tags="man, park, walking"),
+                              hit(3, 720, 1280, large=False, tags="angry, man, shouting"), hit(4, tags="fist, wall")]
+    site.hits["angry man vertical"] = [hit(5, tags="vertical, abstract"), hit(6, tags="man, vertical"),
+                                       hit(7, tags="anger, angry, men, man, vertical")]
+    assert [c["pid"] for c in pixabay.search(KEY, "angry man")] == [7, 3, 2, 4]
+    # Somebody who asks for flowers gets them.
+    site.hits["rose garden"] = [hit(8, tags="flower, nature, bloom")]
+    assert [c["pid"] for c in pixabay.search(KEY, "rose garden")] == [8]
+
+
+def test_fetch_gives_every_wish_its_turn(box, site):
+    for n, word in enumerate(("anger", "fire", "boxing", "smoke")):
+        site.hits[word] = [hit(100 * n + i, tags=word, user=f"{word}{i}") for i in range(1, 40)]
+    got = pixabay.fetch(KEY, ["anger", "fire", "boxing", "smoke"], 8, least=4)
+    assert sorted(int(c["name"].split("-")[1].split(".")[0]) // 100 for c in got) == [0, 0, 1, 1, 2, 2, 3, 3]
 
 
 def test_search_is_cached_for_a_day(box, site, monkeypatch):

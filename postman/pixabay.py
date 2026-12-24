@@ -136,14 +136,46 @@ def check(key: str) -> tuple[bool, str]:
 
 
 def search(key: str, term: str, page: int = 1) -> list[dict]:
-    """Clips for a search word, best for a vertical video first."""
+    """Clips for a search word: what shows it first, and of those the best for a vertical video.
+
+    Pixabay would rather send anything than nothing: a search it has little for comes back with flowers."""
     term = _trim(term, 100)
-    found = {c["pid"]: c for c in _cached(key, term, page)}
-    # There is no "vertical" filter for video, but many makers put the word in their tags.
+    found = {}
+    for clip in _cached(key, term, page):
+        clip["fit"] = _fit(clip, term)
+        if clip["fit"] < NOT or not _pretty(clip) or _pretty({"tags": term}):
+            found[clip["pid"]] = clip
+    # There is no "vertical" filter for video, but many makers put the word in their tags. It must not be all that fits.
     if "vertical" not in term.lower():
         for clip in _cached(key, f"{_trim(term, 91)} vertical".strip(), page):
-            found.setdefault(clip["pid"], clip)
-    return sorted(found.values(), key=_rank)  # stable, so Pixabay's own order is kept inside a rank
+            clip["fit"] = _fit(clip, term)
+            if clip["fit"] == ALL:
+                found.setdefault(clip["pid"], clip)
+    return sorted(found.values(), key=_order)  # stable, so Pixabay's own order is kept inside a rank
+
+
+ALL, SOME, NOT = 0, 1, 2  # how many of the words of a search are in the tags of a clip
+PRETTY = {"flower", "blossom", "bloom", "nature", "garden", "landscape", "meadow", "plant", "leaf", "butterfly", "bird", "rose",
+          "tulip", "grass", "spring", "petal", "botanical", "floral", "field", "sunset", "sunrise", "lake", "duck", "bee"}
+
+
+def _words(text: str) -> set[str]:
+    """Without endings, so that "boxing" finds "boxer" and "flames" finds "flame"."""
+    return {re.sub(r"(?<=\w{3})(ings?|ers?|es|ed|s|e)$", "", w) for w in re.findall(r"\w+", text.lower())}
+
+
+def _fit(clip: dict, term: str) -> int:
+    wanted = _words(term)
+    there = wanted & _words(clip["tags"])
+    return ALL if there == wanted else SOME if there else NOT
+
+
+def _pretty(clip: dict) -> bool:
+    return bool(_words(clip["tags"]) & _words(" ".join(PRETTY)))
+
+
+def _order(clip: dict) -> tuple[int, int]:
+    return clip["fit"], _rank(clip)
 
 
 def _trim(term: str, most: int) -> str:
@@ -228,10 +260,11 @@ def _best_size(videos: dict) -> dict | None:
 # --- downloading -----------------------------------------------------------------------
 
 
-def fetch(key: str, terms: list[str] | str | None, how_many: int = 8, on_progress=None) -> list[dict]:
+def fetch(key: str, terms: list[str] | str | None, how_many: int = 8, on_progress=None, least: int = 0) -> list[dict]:
     """Make sure `how_many` clips for these search words are on disk. Returns them as clips.
 
-    terms: search words, or a mood from words.STOCK_TERMS. on_progress(done, how_many).
+    terms: search words, or what somebody typed. on_progress(done, how_many). least: so many of the terms are searched
+    whatever happens, because they are different wishes.
     Gives back fewer when that is all there is; note() then says why in plain words.
     Raises PixabayError only when there is not a single clip to use.
     """
@@ -245,7 +278,7 @@ def fetch(key: str, terms: list[str] | str | None, how_many: int = 8, on_progres
     results, trouble = [], None
     for n, term in enumerate(terms):
         # Given a long list, search only as many words as it takes: enough clips, enough variety.
-        if n >= max(3, how_many // 4) and sum(map(len, results)) >= 3 * how_many:
+        if n >= max(3, least, how_many // 4) and sum(map(len, results)) >= 3 * how_many:
             break
         try:
             results.append([{**c, "term": term} for c in search(key, term)])
@@ -327,13 +360,13 @@ def saved(terms: list[str] | None = None) -> list[dict]:
 
 def _best_mix(results: list[list[dict]]) -> list[dict]:
     """Take turns between search words, best rank first, and not everything from one maker."""
-    ranks: dict[int, list[dict]] = {}
+    ranks: dict[tuple[int, int], list[dict]] = {}
     seen: set[int] = set()
     for i in range(max(map(len, results), default=0)):
         for found in results:
             if i < len(found) and found[i]["pid"] not in seen:
                 seen.add(found[i]["pid"])
-                ranks.setdefault(_rank(found[i]), []).append(found[i])
+                ranks.setdefault(_order(found[i]), []).append(found[i])
     first, later, per_maker = [], [], {}
     for rank in sorted(ranks):
         for clip in ranks[rank]:

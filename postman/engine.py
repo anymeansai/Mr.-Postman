@@ -777,11 +777,18 @@ class Engine:
             self.store.insert("batches", id=batch, song_id=song["id"], request=wanted, seed=seed, created=created)
             self.store.set_setting("look", {k: wanted[k] for k in ("pace", "transitions")})
             before = self.store.count("videos", "song_id = ?", (song["id"],))
-            for n, video in enumerate(videos, before + 1):
-                self.store.insert("videos", id=video, song_id=song["id"], batch_id=batch, n=n, status="queued",
-                                  captions={}, edited=[], seed=seed, rev=1, created=created)
+            # The words are there from the start: the editor opens now, and getting stock clips can take minutes.
+            for n, (video, hook) in enumerate(zip(videos, self._hooks(song, wanted, count), strict=True), before + 1):
+                captions = self._captions(song, {"hook": hook, "captions": {}, "edited": []})
+                self.store.insert("videos", id=video, song_id=song["id"], batch_id=batch, n=n, status="queued", hook=hook,
+                                  captions=captions, edited=[], seed=seed, rev=1, created=created)
         self._wake["make"].set()
         return {"video_ids": videos}
+
+    def _hooks(self, song: dict, request: dict, count: int) -> list[str]:
+        """What the person typed, starting with what this song has not used yet."""
+        used = {v["hook"] for v in self.store.rows("videos", "song_id = ? AND hook != ''", (song["id"],))}
+        return part("words").lines(count, sorted(dict.fromkeys(request["hooks"]), key=lambda h: h in used))
 
     def _check_clips(self, wanted: dict) -> None:
         """Say what is missing now, not after a minute of waiting."""
@@ -825,6 +832,9 @@ class Engine:
         with self.store.tx():
             for i, video in enumerate(videos):
                 new = plans[i] if i < len(plans) else {"status": "failed", "error": why}
+                if "plan" in new:  # the caption may have been typed while the clips were coming in
+                    now = self.store.get("videos", video["id"])
+                    new["captions"] = self._captions(self.store.get("songs", now["song_id"]), {**now, "hook": new["hook"]})
                 self.store.swap("videos", video["id"], {"status": "queued", "rev": video["rev"]}, **new)
         self._message = None
 
@@ -837,10 +847,8 @@ class Engine:
         rng = random.Random(seed)
         clips = self._choose_clips(request, song, count, rng)
         self._message = "Choosing the cuts"
-        # A remix keeps its words. New videos get what the person typed, starting with what this song has not used yet.
-        used = {v["hook"] for v in self.store.rows("videos", "song_id = ? AND hook != ''", (song["id"],))}
-        kept = [v["hook"] for v in videos if v["hook"] is not None]
-        hooks = kept or part("words").lines(count, sorted(dict.fromkeys(request["hooks"]), key=lambda h: h in used))
+        # A video has its words from the start, except one that was waiting when 1.1.0 was closed.
+        hooks = [v["hook"] for v in videos if v["hook"] is not None] or self._hooks(song, request, count)
         plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed, {
             "hooks": hooks, "pace": request.get("pace") or "auto",
             "transitions": request.get("transitions") or list(TRANSITIONS), "before": self._before(song["id"], videos)})
@@ -880,9 +888,12 @@ class Engine:
 
     def _fetch_stock(self, term: str, count: int, mode: str, rng: random.Random) -> list[dict]:
         words, pixabay = part("words"), part("pixabay")
-        # No wish: one search from every mood, in a new order each time.
-        terms = words.terms_for(term) if term else [rng.choice(mood) for mood in words.STOCK_TERMS.values()]
-        rng.shuffle(terms)
+        if term:  # every wish gets its turn, and starts with the word as it was typed
+            wishes = [[first, *rng.sample(more, len(more))] for first, *more in words.wishes(term)]
+        else:  # no wish: one search from every mood, in a new order each time
+            wishes = [[rng.choice(mood)] for mood in words.STOCK_TERMS.values()]
+            rng.shuffle(wishes)
+        terms = words.in_turns(wishes)
         # Enough that one video does not repeat itself; a month of videos does not need a clip for every cut.
         how_many = min(40, 8 + 2 * count) // (2 if mode == "mix" else 1)
         self._message, self._stock_note = "Getting stock clips from Pixabay", None
@@ -893,7 +904,7 @@ class Engine:
                 raise Stopped
 
         try:
-            found = pixabay.fetch(self._read_key("pixabay"), terms, how_many, progress)
+            found = pixabay.fetch(self._read_key("pixabay"), terms, how_many, progress, least=len(wishes) if term else 0)
             self._stock_note = pixabay.note()  # why there are fewer than asked for, if there are
             return found
         except Exception as problem:
@@ -1202,9 +1213,13 @@ class Engine:
                     # On top of what is open in the editor, or that would be lost.
                     top, hook = self._top(video_id), _text(changes["hook"], 200)  # empty = no words on the video
                     plan = top.plan if top else video["plan"]
-                    if hook != (plan["hook"]["text"] if plan else video["hook"]):
+                    if plan is None and hook != video["hook"]:
+                        # No pictures yet, so the words are all there is. Another rev: what is being planned right now
+                        # still has the old ones.
+                        words = {"hook": hook, "rev": video["rev"] + 1}
+                        self.store.update("videos", video_id, **words, captions=self._captions(song, {**video, **words}))
+                    elif plan and hook != plan["hook"]["text"]:
                         self._must_be_free(video, "change")
-                        self._plan_of(video)
                         song = self._song_of(video)
                         # The artwork from back then may have been replaced.
                         plan = {**plan, "hook": {**plan["hook"], "text": hook}, "cover_path": song["cover"]}
@@ -2560,7 +2575,8 @@ class Engine:
         return {**{k: video.get(k) for k in kept}, "progress": round(self._progress.get(video["id"], done), 3),
                 "cover": {"kind": kind, **({"frame": frame} if kind == "frame" else {})},
                 # Another text here = another picture at /thumb and /cover.
-                "picture": video.get("pictured"), "unsaved": bool(video.get("draft"))}
+                "picture": video.get("pictured"), "unsaved": bool(video.get("draft")),
+                "planned": video.get("plan") is not None}  # before that there are words, and no pictures to change
 
     def post_view(self, post: dict, video: dict | None = None) -> dict:
         """hook is there so the history still reads well after a video was deleted."""

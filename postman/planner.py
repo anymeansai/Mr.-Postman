@@ -109,8 +109,8 @@ def _score(bars, drop, levels, drops):
     if drop is not None:
         after = bars - drop
         full = _mean([n >= 3 for n in levels[drop // 2:]])
-        # Nobody waits 12 bars for a drop, that is 16 seconds.
-        wait = .6 if drop % 2 or drop > 8 else .1 if drop == 6 or drop > after else 0
+        # Nobody waits 12 bars for a drop, that is 16 seconds. And without a build it is no drop, only loud.
+        wait = .6 if drop % 2 or drop > 8 or not drop else .1 if drop in (2, 6) or drop > after else 0
         return (1.0 if after >= 4 else .15 * after) * (.8 + .2 * full) - wait
     # Parts that change speed on the way are worth more than parts that never do. The intro is the least of a song.
     value = .6 + .05 * _mean(levels) + .04 * min(3, sum(a != b for a, b in zip(levels, levels[1:])))
@@ -598,8 +598,9 @@ def _segments(shots, rng):
 
 
 def _no_ghost(a, b):
-    """A clip does not fade into itself: a face would have two heads for a moment."""
-    if b["into"]["type"] == "fade" and a["clip_id"] == b["clip_id"]:
+    """A clip does not fade into itself: a face would have two heads for a moment. And a picture that comes back as it was
+    is a stutter, which has nothing to whip or zoom to."""
+    if a and a["clip_id"] == b["clip_id"] and (b["into"]["type"] == "fade" or a["src_start"] == b["src_start"]):
         b["into"] = _into("cut", 0, 0)
 
 
@@ -710,7 +711,8 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
     """`count` VideoPlans. Same input and seed, same plans.
 
     song: "song_path" (or "path"), "cover_path" (or "cover").
-    options: "hooks" (texts, one per video), "lengths" (bars), "pace" ("calm", "auto", "hard"), "transitions" (the allowed
+    options: "hooks" (texts, one per video), "lengths" (bars), "only_drops" (False: any part of the song, not just the ones
+    that build up to a drop; for songs with drops), "pace" ("calm", "auto", "hard"), "transitions" (the allowed
     ones), "before" (facts of the last videos of this song, newest first: "start", "bars", "flow", "style", "layout", "grade").
     """
     options = options or {}
@@ -723,6 +725,10 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
     allowed = _allowed(options.get("transitions"))
 
     spots = [w for bars in _lengths(analysis, options.get("lengths") or LENGTHS) for w in windows(analysis, bars)]
+    # Always a build and then the drop, however many videos there are. Anything else is only made by hand.
+    if options.get("only_drops", True):
+        good = [w for w in spots if w["drop_bar"]]
+        spots = [w for w in good if w["score"] > .6] or good or spots
     if not spots:
         raise PlanError(f"This song is too short to make a video from. It has to be at least "
                         f"{math.ceil(8 * 4 * beat)} seconds long.")

@@ -5,6 +5,7 @@ One rule above all: nothing here makes anything up. Every word in a post is the 
 
 from __future__ import annotations
 
+import itertools
 import re
 
 MOST_TAGS = 5  # what TikTok and Instagram count
@@ -177,9 +178,51 @@ STOCK_TERMS: dict[str, list[str]] = {
 }
 
 
+# Nobody films "heavy". What a feeling looks like, so that a search for one does not come back with whatever is left.
+_LOUD, _FIGHT = ["mosh pit", "rock concert", "metal band", "concert crowd"], ["angry man", "screaming", "boxing", "fire flames"]
+FEELINGS: dict[tuple[str, ...], list[str]] = {
+    ("anger", "angry", "rage", "fury", "furious", "mad"): [*_FIGHT, "lightning storm"],
+    ("hardcore", "hard", "brutal", "aggressive", "aggression"): ["mosh pit", "boxing", "strobe light", "metal band"],
+    ("heavy", "power", "powerful", "intense"): ["metal band", "explosion", "dark smoke", "boxing"],
+    ("head banging", "headbanging", "headbang", "head bang", "headbanger", "headbangers"): _LOUD,
+    ("energy", "energetic", "hype", "hyped", "wild", "crazy"): ["concert crowd", "dancing club", "strobe light", "parkour"],
+    ("drum and bass", "drum & bass", "dnb", "drum n bass", "neurofunk", "jump up", "dubstep"): [
+        "dj party", "laser lights", "concert crowd", "strobe light"],
+    ("sad", "sadness", "lonely", "melancholy", "heartbreak"): ["rain window", "alone street night", "sad woman", "empty road"],
+    ("chill", "calm", "relaxed", "relaxing", "liquid"): ["night drive", "ocean waves", "city sunset", "slow smoke"],
+    ("scary", "horror", "creepy", "evil", "sinister"): ["horror", "abandoned building", "foggy forest", "dark tunnel"],
+    ("happy", "joy", "fun", "euphoric", "euphoria", "summer"): ["friends party", "festival crowd", "dancing", "confetti"],
+    ("trippy", "psychedelic", "acid"): ["kaleidoscope", "liquid metal", "abstract neon", "ink in water"],
+    ("epic", "cinematic"): ["mountain drone", "storm clouds", "lightning storm", "explosion"],
+}
+
+
+def wishes(text: str | None) -> list[list[str]]:
+    """"anger, neon city" is two wishes. For each one its search terms, the best one first."""
+    out: dict[str, list[str]] = {}
+    for part in re.split(r"[,;\n#/|]+", str(text or "")):
+        for wish in _apart(" ".join(part.split())):
+            seen = next((terms for names, terms in FEELINGS.items() if wish.lower() in names), [])
+            out.setdefault(wish.lower(), STOCK_TERMS.get(wish.lower()) or list(dict.fromkeys([wish, *seen])))
+    return list(out.values())
+
+
+def _apart(text: str) -> list[str]:
+    """Without commas: "anger heavy head banging" is three wishes, because each of them is one that is known. "car driving
+    in the rain" is one."""
+    known = sorted({*STOCK_TERMS, *(name for names in FEELINGS for name in names)}, key=len, reverse=True)
+    pieces = re.split(rf"(?<!\w)({'|'.join(map(re.escape, known))})(?!\w)", text, flags=re.I)
+    found, rest = pieces[1::2], [p for p in map(str.strip, pieces[::2]) if p]
+    if len(found) + len(rest) < 3 or not found:          # "dark forest" and "angry dog" say one thing
+        return [text] if text else []
+    return [p for p in map(str.strip, pieces) if p]
+
+
+def in_turns(lists: list[list[str]]) -> list[str]:
+    """The first of each, then the second of each, without doubles."""
+    return list(dict.fromkeys(t for row in itertools.zip_longest(*lists) for t in row if t))
+
+
 def terms_for(text: str | None) -> list[str]:
-    """Search terms for a mood, the person's own words as they are, or a mix when it is empty."""
-    text = " ".join(str(text or "").split())
-    if not text:
-        return [STOCK_TERMS[mood][0] for mood in ("city at night", "night drive", "rave", "dark")]
-    return list(STOCK_TERMS.get(text.lower(), [text]))
+    """Search terms for a mood, for the person's own words, or a mix when it is empty."""
+    return in_turns(wishes(text)) or [STOCK_TERMS[mood][0] for mood in ("city at night", "night drive", "rave", "dark")]

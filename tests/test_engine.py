@@ -200,7 +200,7 @@ class Parts:
         self.no_pictures = False
         self.broken_song = None
         self.fetches = []
-        self.fetch_error = self.fetch_note = None
+        self.fetch_error = self.fetch_note = self.fetch_gate = None
         self.secrets = {"pixabay": KEYS[0], "zernio": KEYS[1]}
         self.world = World()
 
@@ -260,8 +260,10 @@ class Parts:
             return [c for c in clips if c["id"] in ids]
         return [c for c in clips if c["source"] == "mine"] * (mode != "stock") + options.get("stock", [])
 
-    def fetch(self, key, terms, how_many, on_progress):
+    def fetch(self, key, terms, how_many, on_progress, least=0):
         self.fetches.append((terms, how_many))
+        if self.fetch_gate:
+            self.fetch_gate.wait(10)
         if self.fetch_error:
             raise self.fetch_error
         on_progress(1, how_many)
@@ -1069,6 +1071,38 @@ def test_a_new_video_has_its_words_while_others_are_still_waiting(app):
     until(lambda: app.video(ids[1])["status"] == "rendering")
     video = app.video(new)
     assert (video["status"], video["hook"]) == ("queued", "typed on the first page") and video["captions"]["tiktok"]["caption"]
+
+
+def test_the_words_are_there_while_the_clips_are_still_coming_in(app):
+    """Three videos with stock clips: the editor opened with empty boxes, and the words came minutes later or never."""
+    app.parts.fetch_gate = gate = threading.Event()
+    ids = app.videos(3, mode="stock", stock_term="anger, fire", hooks=["one", "two", "three"], wait=False)
+    seen = [app.video(i) for i in ids]
+    assert [v["hook"] for v in seen] == ["one", "two", "three"] and not any(v["planned"] for v in seen)
+    assert all(v["captions"][p]["caption"] for v in seen for p in ("tiktok", "instagram", "youtube", "facebook"))
+    assert seen[1]["captions"]["youtube"]["title"].startswith("two | ") and seen[1]["captions"]["youtube"]["tags"]
+    until(lambda: app.parts.fetches)
+    assert app.parts.fetches[0][0][:2] == ["anger", "fire"]  # two searches, not one for all of it
+    # What is typed now counts, also when the cuts were nearly chosen.
+    app.ok("PATCH", f"/api/videos/{ids[0]}", {"hook": "typed while waiting"})
+    app.ok("PATCH", f"/api/videos/{ids[1]}", {"captions": {"all": {"caption": "my own caption"}}, "same": True})
+    assert app.video(ids[0])["hook"] == "typed while waiting"
+    gate.set()
+    until(lambda: all(app.video(i)["status"] == "ready" for i in ids), 15)
+    assert [app.plan(i)["hook"]["text"] for i in ids] == ["typed while waiting", "two", "three"]
+    assert app.video(ids[0])["captions"]["youtube"]["title"].startswith("typed while waiting | ")
+    assert app.video(ids[1])["captions"]["tiktok"]["caption"] == "my own caption" and app.video(ids[1])["planned"]
+
+
+def test_a_video_that_did_not_work_keeps_its_words(app):
+    app.parts.fetch_error = PlainError("Pixabay is having problems right now.")
+    video = app.videos(1, mode="stock", hooks=["still here"])[0]
+    assert (app.video(video)["status"], app.video(video)["hook"]) == ("failed", "still here")
+    app.ok("PATCH", f"/api/videos/{video}", {"hook": "another line"})
+    app.parts.fetch_error = None
+    app.ok("POST", f"/api/videos/{video}/remix")
+    until(lambda: app.video(video)["status"] == "ready")
+    assert app.plan(video)["hook"]["text"] == "another line"
 
 
 def test_pixabay_trouble(app):

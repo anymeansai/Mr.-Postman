@@ -598,7 +598,8 @@ code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .
         <div class="row" id="c-pick"><button class="btn hot" id="c-choose">Choose clips</button></div>
         <label class="sw" id="c-mixrow"><span id="c-mixt">Mix in stock clips too</span><input type="checkbox" id="c-mix"></label></div>
         <div class="tight" id="c-stock">
-          <label class="field"><span>What should they show?</span><input type="text" id="c-term" maxlength="80" placeholder="Leave empty and I'll choose, or try: neon city night" autocomplete="off"></label>
+          <label class="field"><span>What should they show?</span><input type="text" id="c-term" maxlength="100" placeholder="Like: mosh pit, fire, boxing" autocomplete="off"></label>
+          <p class="small dim">Put a comma between them. Things you can see work best. Leave it empty and I'll choose.</p>
           <p class="small dim">Videos from <a href="https://pixabay.com/videos/" target="_blank" rel="noreferrer noopener">Pixabay</a></p>
         </div>
         <div class="note" id="c-nokey" data-level="warn"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>Stock clips need a free key first. It takes a minute.</span><a class="btn" href="#connections/pixabay">Set it up</a></div>
@@ -1844,7 +1845,8 @@ const ARTWORK = { none: 'None', corner: 'Small', center: 'Big', poster: 'Tilted'
 const CAPTION_MOST = { tiktok: 2200, instagram: 2200, youtube: 5000, facebook: 5000 }, TAGS_MOST = 500;
 const FPS = 30;
 const editing = () => { const [view, extra, id] = location.hash.slice(1).split('/'); return view === 'review' && extra === 'edit' ? decodeURIComponent(id || '') : null; };
-const planned = v => Object.keys(v?.captions || {}).length > 0; // before that there is nothing to change yet
+const wordy = v => Object.keys(v?.captions || {}).length > 0; // a video has its words from the start
+const planned = v => wordy(v) && v.planned !== false; // and its pictures a moment later
 const setOf = id => batches().find(b => b.videos.some(v => v.id === id))?.videos || [];
 const howLong = beats => ({ 8: '2 bars', 4: '1 bar', 2: 'half a bar', 1: '1 beat', 0.5: 'half a beat' })[beats] || plural(Math.round(beats * 100) / 100, 'beat');
 // YouTube counts a tag with a space in it as 2 more, and the comma between two tags as 1.
@@ -1935,7 +1937,7 @@ const editor = {
   },
   async sendWords(d, keep = false) {
     clearTimeout(d.soon); d.soon = null;
-    const mine = ['caption', 'title', 'tags'].filter(k => d.dirty.has(k)); if (!mine.length && !keep || !planned(videoOf(d.id))) return;
+    const mine = ['caption', 'title', 'tags'].filter(k => d.dirty.has(k)); if (!mine.length && !keep || !wordy(videoOf(d.id))) return;
     for (const k of mine) d.dirty.delete(k);
     d.saving = (d.saving || 0) + 1; this.say();
     let said; // the switch is saved with the words, and news from just before may still say the old way
@@ -1944,8 +1946,12 @@ const editor = {
     finally { d.saving--; this.paint(); }
   },
   async sendHook(d) {
-    clearTimeout(d.soonHook); d.soonHook = null; if (!d.dirty.has('hook') || !planned(videoOf(d.id))) return;
+    clearTimeout(d.soonHook); d.soonHook = null; if (!d.dirty.has('hook') || !wordy(videoOf(d.id))) return;
     d.dirty.delete('hook');
+    if (!planned(videoOf(d.id))) { // there are no pictures to put them on yet, only the words themselves
+      try { this.take(await this.write(() => call('PATCH', `/api/videos/${d.id}`, { hook: d.hook.trim() }))); d.saved = true; this.paint(); } catch (e) { d.dirty.add('hook'); d.retry = e.status ? Infinity : Date.now() + 3000; throw e; }
+      return;
+    }
     if (d.view && !d.sending && d.hook.trim() === d.view.hook.text) return;
     try { await this.change(d, { hook: { text: d.hook.trim() } }); } catch (e) { d.dirty.add('hook'); d.retry = e.status ? Infinity : Date.now() + 3000; throw e; }
   },
@@ -1970,7 +1976,7 @@ const editor = {
   // Words typed while the video was still being planned, or while the program was closed for a moment.
   settle() {
     for (const d of this.desks.values()) {
-      if (!d.dirty.size || d.soon || d.soonHook || d.sending || d.saving || Date.now() < d.retry || !planned(videoOf(d.id))) continue;
+      if (!d.dirty.size || d.soon || d.soonHook || d.sending || d.saving || Date.now() < d.retry || !wordy(videoOf(d.id))) continue;
       if (d === this.d) { this.sendHook(d).catch(e => this.tell(d, 'ed-hook', e)); this.sendWords(d).catch(e => this.tell(d, 'ed-cap', e)); } else this.keep(d).catch(() => {});
     }
   },
@@ -2110,7 +2116,7 @@ const editor = {
   takeWords(d, v) { // news from the program, except for what is being typed
     const c = v.captions || {}, here = el => document.activeElement === $(el), mine = k => d.dirty.has(k);
     if (!mine('hook') && !here('ed-hook') && !d.sending) d.hook = d.view ? d.view.hook.text || '' : v.hook || '';
-    if (!planned(v)) { if (!mine('caption')) d.same = S.settings?.same_caption !== false; return; }
+    if (!wordy(v)) return;
     if (!mine('caption') && !here('ed-cap') && !d.saving) {
       for (const p of PLATFORMS) d.text[p] = c[p]?.caption || '';
       d.same = S.settings?.same_caption !== false && new Set(Object.values(d.text)).size === 1; // never say "the same" when it is not
@@ -2126,10 +2132,10 @@ const editor = {
     grow($('ed-hook')); grow($('ed-cap'));
     show($('ed-until-l'), d.view?.drop_frame > 0 && d.hook.trim());
     show($('ed-tabs'), !d.same); pick('ed-tab', this.tab); attr($('ed-cap'), 'aria-label', d.same ? 'Caption for every place' : `Caption on ${NAMES[place]}`);
-    $('ed-same').checked = d.same; $('ed-cap').placeholder = planned(videoOf(d.id)) ? 'No caption' : 'Type it now, or wait for the usual one';
+    $('ed-same').checked = d.same; $('ed-cap').placeholder = 'No caption';
     show($('ed-count'), text.length > most * 0.9); txt($('ed-count'), `${text.length} of ${most} characters`); $('ed-cap').maxLength = most;
-    show($('ed-keep'), !locked && planned(videoOf(d.id))); txt($('ed-keep'), d.kept ? 'Kept for next time' : 'Keep for next time'); $('ed-keep').disabled = d.kept;
-    show($('ed-yt'), planned(videoOf(d.id))); attr($('ed-tags'), 'data-off', locked); show($('ed-tag'), !locked);
+    show($('ed-keep'), !locked); txt($('ed-keep'), d.kept ? 'Kept for next time' : 'Keep for next time'); $('ed-keep').disabled = d.kept;
+    attr($('ed-tags'), 'data-off', locked); show($('ed-tag'), !locked);
     sync($('ed-tags'), d.tags, t => t, t => h('span', { class: 'tag' }, h('span', { title: t }, t), h('button', { type: 'button', 'aria-label': `Take off ${t}`, onclick: () => { const at = this.d.tags.indexOf(t); this.d.tags.splice(at, 1); this.typed('tags'); (all('.tag button', $('ed-tags'))[at] || $('ed-tag')).focus(); } }, icon('x'))), el => show(el.lastChild, !locked));
     const size = tagSize(d.tags); txt($('ed-tags-n'), locked ? d.tags.length ? '' : 'No tags' : !d.tags.length ? 'Type a tag and press Enter.' : size > TAGS_MOST * 0.8 ? `${size} of ${TAGS_MOST} characters` : 'Filled in from your song. Take off what you do not want.');
   },
@@ -2421,7 +2427,7 @@ $('r-edit').addEventListener('click', e => { if (e.detail) e.target.closest('but
 addEventListener('pagehide', () => {
   const send = (method, path, body) => fetch(path, { method, keepalive: true, headers: { 'X-Postman': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).catch(() => {});
   for (const d of editor.desks.values()) {
-    if (!planned(videoOf(d.id)) || onCalendar(videoOf(d.id))) continue;
+    if (!wordy(videoOf(d.id)) || onCalendar(videoOf(d.id))) continue;
     const at = `/api/videos/${d.id}`, hook = d.dirty.has('hook');
     if (['caption', 'title', 'tags'].some(k => d.dirty.has(k))) send('PATCH', at, { ...editor.words(d), keep: false });
     if (hook && d.hook.trim() !== d.view?.hook.text) send('PATCH', at, { hook: d.hook.trim() }); // this saves the other changes with it, and two requests might arrive the wrong way round

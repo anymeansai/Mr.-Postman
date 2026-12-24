@@ -414,11 +414,13 @@ def test_old_plans_are_made_the_old_way(media, busy, tmp_path, monkeypatch):
 
     def watched(self, *a):
         args, folder = command(self, *a)
-        made.append((self.shot.lead, self.shot.tail, args[args.index("-vf") + 1]))
+        made.append((self.shot.at, self.shot.lead, self.shot.tail, args[args.index("-vf") + 1]))
         return args, folder
     monkeypatch.setattr(render._Decoder, "_command", watched)
     plan = make_plan({**media, "busy": busy}, [("busy", 6, 0), ("busy", 9, 1)], drop_frame=6, grade="punch")
     render.render(plan, tmp_path / "old.mp4")
+    made.sort()                                                                # two are read at once, in either order
+    made = [m[1:] for m in made]
     assert [m[:2] for m in made] == [(0, 0)] * 2 and all(render.GRADES["punch"] in m[2] for m in made)
     assert "perspective" not in made[0][2] and f"gte((on-1+0),0)*{render.PUNCH}" in made[1][2]
 
