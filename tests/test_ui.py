@@ -487,6 +487,8 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
 (async () => {
   const browser = await chosen.launch(), page = await browser.newPage({ viewport: { width: 1280, height: 860 }, locale: 'en-US' }), wrong = [];
   page.setDefaultTimeout(8000); page.on('pageerror', e => wrong.push(e.message));
+  const away = new Set(); page.on('request', r => away.add(r)); for (const e of ['requestfinished', 'requestfailed']) page.on(e, r => away.delete(r));
+  const reload = async () => { for (let n = 0; n < 60 && away.size; n++) await page.waitForTimeout(50); await page.reload(); await page.waitForFunction(() => S); }; // Safari calls it an error when a reload cuts off a request
   const put = (where, what) => fetch(base + where, { method: 'POST', body: JSON.stringify(what) });
   const it = async (how, look = true) => { const s = await (await fetch(base + 'api/state')).json(); how(s); await put('state', s); if (look) await page.evaluate(() => refresh()); };
   const answer = (path, status, body) => put('answers', { [path]: [status, body] });
@@ -517,7 +519,7 @@ DAYS = r"""
   const post = (n, platform = 'tiktok', status = 'scheduled') => ({ id: `w${n}${platform}`, video_id: `x${n}${platform}`, platform, status, when: noon(n), route: 'zernio', url: null, detail: null, hook: '', created: noon(-2) });
   const some = (n, more = () => 0) => it(s => { s.posts = []; s.videos = Array.from({ length: n }, (_, i) => ({ ...s.videos[0], id: 'm' + i })); more(s); });
   const send = async () => { await put('answers', { '/api/approve': null }); await page.check('#p-seen'); await page.click('#p-go'); await page.waitForSelector('#calendar >> visible=true'); return (await asked('/api/approve')).at(-1); };
-  const itIs = async (...now) => { await page.clock.setFixedTime(new Date(...now)); await page.reload(); await page.waitForFunction(() => S); }; // the month is the one from 0 to 11
+  const itIs = async (...now) => { await page.clock.setFixedTime(new Date(...now)); await reload(); }; // the month is the one from 0 to 11
 """
 
 
@@ -727,7 +729,7 @@ def test_the_time_for_all_is_there_again_the_next_time(pretend):
     tell(pretend, DAYS + r"""
   await some(2); await at('review'); await next(); await page.selectOption('#tt-privacy', 'SELF_ONLY');
   await page.fill('#p-time', '20:00'); await page.fill('#p-rows [type=time] >> nth=0', '09:15'); assert.deepEqual(Object.values((await send()).times).map(t => t.slice(11)), ['09:15', '20:00']);
-  for (const again of [false, true]) { if (again) { await page.reload(); await page.waitForFunction(() => S); } await some(2); await at('review'); await next(); assert.deepEqual(await times(), ['20:00', '20:00']); await at('calendar'); }
+  for (const again of [false, true]) { if (again) { await reload(); } await some(2); await at('review'); await next(); assert.deepEqual(await times(), ['20:00', '20:00']); await at('calendar'); }
 """)
 
 
@@ -738,7 +740,7 @@ def test_the_minutes_that_the_time_may_vary(pretend):
   assert(await page.isChecked('#p-vary')); assert.equal(await page.inputValue('#p-by'), '15');
   for (const [typed, get, on] of [['45', '45', true], ['500', '180', true], ['', '180', true], ['0', '180', true], ['7', '7', true]]) { await page.fill('#p-by', typed); await page.locator('#p-by').blur(); assert.deepEqual([await page.inputValue('#p-by'), await page.isChecked('#p-vary')], [get, on], 'typed ' + typed); }
   assert.match(await facts(), /around 6:00 PM/); await page.uncheck('#p-vary'); assert.match(await facts(), /, 6:00 PM/); assert.equal(await page.evaluate(() => P.vary), 0);
-  await page.fill('#p-by', '40'); assert(await page.isChecked('#p-vary'), 'a number turns it on'); await page.reload(); await page.waitForFunction(() => S); await at('review/post'); assert.equal(await page.inputValue('#p-by'), '40');
+  await page.fill('#p-by', '40'); assert(await page.isChecked('#p-vary'), 'a number turns it on'); await reload(); await at('review/post'); assert.equal(await page.inputValue('#p-by'), '40');
   await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.equal((await send()).vary, 40);
 """)
 
@@ -920,12 +922,12 @@ def test_how_many_how_fast_and_which_transitions(pretend):
     await page.fill('#m-num', typed); await page.locator('#m-num').blur(); await says(words); assert.equal(await page.inputValue('#m-num'), get, 'typed ' + typed); assert.equal(await page.locator('[name=many]:checked').count(), ['1', '30'].includes(get) ? 1 : 0);
   }
   await page.check('[name=pace][value=calm]'); await page.uncheck('#m-ways [value=hits]'); await page.uncheck('#m-ways [value=whip]');
-  await page.reload(); await page.waitForFunction(() => S); await says(/^Make 5 videos/); // all of it is remembered
+  await reload(); await says(/^Make 5 videos/); // all of it is remembered
   await page.click('#go-one'); await page.waitForFunction(() => location.hash === '#review/edit/n0'); body = await last(); assert.deepEqual([body.count, body.pace, body.transitions], [5, 'calm', ['cut', 'zoom', 'fade']]);
   await at('make'); await page.uncheck('#m-ways [value=zoom]'); await page.uncheck('#m-ways [value=fade]'); await seen('text=Only plain cuts.'); await page.click('#go-one'); await page.waitForTimeout(150); assert.deepEqual((await last()).transitions, ['cut']);
 
   // another browser, or another window: what the last videos were made with
-  await page.evaluate(() => localStorage.clear()); await it(s => { s.settings.look = { pace: 'hard', transitions: ['cut', 'whip'] }; }, false); await page.reload(); await page.waitForFunction(() => S); await at('make'); await page.click('#m-songs button');
+  await page.evaluate(() => localStorage.clear()); await it(s => { s.settings.look = { pace: 'hard', transitions: ['cut', 'whip'] }; }, false); await reload(); await at('make'); await page.click('#m-songs button');
   assert(await page.isChecked('[name=pace][value=hard]')); assert.deepEqual(await page.$$eval('#m-ways input', all => all.map(b => b.checked)), [false, false, true, false]);
 """)
 
@@ -938,10 +940,10 @@ def test_how_long_and_where_the_album_art_goes(pretend):
   for (const [typed, get] of [['22', '22'], ['99', '60'], ['2', '5'], ['', '5'], ['30', '30']]) { await page.fill('#m-secs', typed); await page.locator('#m-secs').blur(); assert.equal(await page.inputValue('#m-secs'), get, 'typed ' + typed); assert.equal(await page.locator('[name=long]:checked').count(), ['30', '60'].includes(get) ? 1 : 0); }
   await page.fill('#m-secs', '22'); assert.deepEqual(await page.$$eval('#m-art-on input', all => all.map(b => b.checked)), [true, false]); assert(!await page.isVisible('#m-art-add'));
   await page.check('#m-art-on [value=mixed]'); await seen('text=Now and then between the clips, and big for the last seconds.'); await page.uncheck('#m-art-on [value=over]'); await seen('text=A picture of it between the clips now and then.');
-  await page.reload(); await page.waitForFunction(() => S); const sent = await last(); assert.deepEqual([sent.seconds, sent.art], [22, { over: false, mixed: true }]);
+  await reload(); const sent = await last(); assert.deepEqual([sent.seconds, sent.art], [22, { over: false, mixed: true }]);
 
   // another window: what the last videos were made with. A song without a cover asks for one, and a short song says that it is short.
-  await page.evaluate(() => localStorage.clear()); await it(s => { s.settings.look = { pace: 'auto', transitions: ['cut'], seconds: 45, art: { over: false, mixed: false } }; }, false); await page.reload(); await page.waitForFunction(() => S); await at('make'); await page.click('#m-songs button');
+  await page.evaluate(() => localStorage.clear()); await it(s => { s.settings.look = { pace: 'auto', transitions: ['cut'], seconds: 45, art: { over: false, mixed: false } }; }, false); await reload(); await at('make'); await page.click('#m-songs button');
   assert.equal(await page.inputValue('#m-secs'), '45'); await seen('text=It stays out of the videos.'); await it(s => { s.songs[0].analysis.duration = 20; s.songs[0].has_cover = false; }); await seen('text=The song is shorter, so you get all of it.');
   assert(!await page.isVisible('#m-art-on')); const pick = page.waitForEvent('filechooser'); await page.click('text=Add album art'); await (await pick).setFiles({ name: 'cover.png', mimeType: 'image/png', buffer: Buffer.from('x') });
   for (let n = 0; n < 40 && !(await asked('/api/songs/s1/cover')).length; n++) await page.waitForTimeout(50); assert.equal((await asked('/api/songs/s1/cover')).length, 1);
@@ -1011,7 +1013,7 @@ def test_posting_again_starts_with_the_answers_from_last_time(pretend):
   await page.evaluate(() => refresh()); await seen('#tt-privacy'); assert(!await page.isChecked('#tt-duet'), 'the change is gone');
 
   // What is pressed here counts from then on, also after a restart.
-  await page.fill('#p-time', '20:00'); await page.check('#on-facebook'); await page.reload(); await page.waitForFunction(() => S); await at('review/post'); assert.equal(await page.inputValue('#p-time'), '20:00'); assert(await page.isChecked('#on-facebook'));
+  await page.fill('#p-time', '20:00'); await page.check('#on-facebook'); await reload(); await at('review/post'); assert.equal(await page.inputValue('#p-time'), '20:00'); assert(await page.isChecked('#on-facebook'));
 """)
 
 
@@ -1022,7 +1024,7 @@ def test_another_tiktok_account_is_asked_again(pretend):
   await it(s => { Object.assign(s.connections.tiktok, { account: 'a2', name: '@other' }); }); await blank('another account'); await watch(); await refuse(/Choose who can see it/);
   await it(s => { Object.assign(s.connections.tiktok, { account: 'a1', name: 'Nova' }); }); await seen('#tt-said');
   await it(s => { s.connections.tiktok.privacy_options = ['SELF_ONLY']; s.connections.tiktok.name = 'Nova '; }); assert.equal(await page.inputValue('#tt-privacy'), '', 'TikTok does not allow that any more'); await seen('#tt-privacy');
-  await it(s => { delete s.settings.last_post; }, false); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForFunction(() => S); await at('review/post'); await blank('the first time');
+  await it(s => { delete s.settings.last_post; }, false); await page.evaluate(() => localStorage.clear()); await reload(); await at('review/post'); await blank('the first time');
   assert.deepEqual(await page.$$eval('#p-plats input', all => all.map(b => b.checked)), [true, true, true, true]);
 """)
 
@@ -1093,12 +1095,12 @@ def test_words_for_one_song_stay_with_it(pretend):
     tell(pretend, r"""
   await answer('/api/batches', 409, { error: 'Not now.' });
   await it(s => { s.songs[0].confirmed = true; s.songs.push({ ...s.songs[0], id: 's2', title: 'Another' }); });
-  await page.evaluate(() => localStorage.setItem('postman.make', JSON.stringify({ mode: 'folder', hooks: 'from before' }))); await page.reload(); await page.waitForFunction(() => S);
+  await page.evaluate(() => localStorage.setItem('postman.make', JSON.stringify({ mode: 'folder', hooks: 'from before' }))); await reload();
   const pick = async n => { await at('make'); if (!await page.isVisible('#m-songs')) await page.click('#m-bar button >> nth=1'); await page.click(`#m-songs button >> nth=${n}`); };
   const sent = async () => { await page.click('#go-one'); await page.waitForSelector('#m-go .err'); return (await asked('/api/batches')).at(-1); };
   await pick(0); await page.click('#c-more summary'); assert.equal(await page.inputValue('#c-hooks'), ''); await page.fill('#c-hooks', 'my album\nthis friday');
   await pick(1); assert.equal(await page.inputValue('#c-hooks'), ''); let body = await sent(); assert.equal(body.song_id, 's2'); assert(!body.hooks, String(body.hooks));
-  await page.reload(); await page.waitForFunction(() => S);
+  await reload();
   body = await sent(); assert.equal(body.song_id, 's2'); assert(!body.hooks, String(body.hooks));
   await pick(0); assert.equal(await page.inputValue('#c-hooks'), 'my album\nthis friday'); assert.deepEqual((await sent()).hooks, ['my album', 'this friday']);
 
@@ -1315,7 +1317,7 @@ def test_the_times_follow_the_mac_to_another_time_zone(pretend):
   const mac = await page.context().newCDPSession(page), fly = zone => mac.send('Emulation.setTimezoneOverride', { timezoneId: zone });
   const when = noon(1), clock = zone => new Date(when).toLocaleTimeString('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' });
   const shows = async (sel, zone) => { const plain = s => s.replace(/\s+/g, ' '), text = plain(await page.innerText(sel)); assert(text.includes(plain(clock(zone))), `${text} should say ${clock(zone)}`); };
-  await fly('America/New_York'); await it(s => { s.timezone = 'America/New_York'; s.posts[0].when = when; }, false); await page.reload(); await page.waitForFunction(() => S);
+  await fly('America/New_York'); await it(s => { s.timezone = 'America/New_York'; s.posts[0].when = when; }, false); await reload();
   await at('calendar'); await shows('#panel', 'America/New_York');
   await page.click('#panel .thumb'); await page.evaluate(() => { window.same = true; });
   await fly('America/Los_Angeles'); await it(s => { s.timezone = 'America/Los_Angeles'; }); await page.waitForTimeout(300);
@@ -1426,7 +1428,7 @@ def test_what_was_missing_is_not_asked_for_any_more(pretend):
 def test_an_empty_time_does_not_come_back(pretend):
     tell(pretend, r"""
   await at('review/post'); await page.fill('#p-time', '19:15'); await page.fill('#p-time', ''); assert.equal(await page.inputValue('#p-time'), '');
-  await page.reload(); await page.waitForFunction(() => S); assert.equal(await page.inputValue('#p-time'), '18:00');
+  await reload(); assert.equal(await page.inputValue('#p-time'), '18:00');
 """)
 
 
@@ -2166,7 +2168,7 @@ def test_a_video_that_was_just_made_opens_by_itself(pretend):
 
   // the way back shows all of them, and it does not open a second time
   await page.click('#ed-back'); await seen('#r-grid'); assert.equal(await where(), '#review'); await at('calendar'); await at('review'); assert.equal(await where(), '#review');
-  await page.reload(); await page.waitForFunction(() => S); assert.equal(await where(), '#review'); assert(await page.isVisible('#r-grid'), 'opens a set that is not new');
+  await reload(); assert.equal(await where(), '#review'); assert(await page.isVisible('#r-grid'), 'opens a set that is not new');
   await it(s => { s.videos.push({ ...s.videos[0], id: 'm0', batch_id: 'newer', created: new Date().toISOString() }); }); await comes('#review/edit/m0'); // also when Review was open already
 """)
 
@@ -2273,12 +2275,13 @@ def test_something_huge_can_still_be_pulled(pretend):
     """Bigger than the picture, turned, or half outside: there is always a corner to pull at and a knob, and the frame does not lie over the cards."""
     edit(pretend, r"""
   await art(); await put('api/videos/v0/edit', { text: 'hook', set: { size: 4, y: 0.4 } }); await open('v0'); await ready(); await page.click('.thing'); await comesUp('#ed-held');
-  const grips = () => page.evaluate(() => { const r = $('ed-media').getBoundingClientRect(); return all('#ed-held .grip').map(g => { const b = g.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + b.height / 2; return { at: g.dataset.at, x, y, there: x > r.left - 4 && x < r.right + 4 && y > r.top - 4 && y < r.bottom + 4 && document.elementFromPoint(x, y)?.closest('.grip') === g }; }).filter(g => g.there); });
+  // the middle of a grip is 6 px outside the corner that it belongs to, and that corner is on the picture
+  const grips = () => page.evaluate(() => { const r = $('ed-media').getBoundingClientRect(); return all('#ed-held .grip').map(g => { const b = g.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + b.height / 2; return { at: g.dataset.at, x, y, there: x > r.left - 7 && x < r.right + 7 && y > r.top - 7 && y < r.bottom + 7 && document.elementFromPoint(x, y)?.closest('.grip') === g }; }).filter(g => g.there); });
   for (const set of [{}, { turn: 35 }, { x: 0.05, y: 0.95, turn: -45 }, { turn: 90, size: 5 }]) {
     await page.evaluate(set => { editor.put(editor.d, 'hook', set); editor.paint(); }, set); const now = await grips(), told = JSON.stringify(set); assert(now.some(g => g.at !== 'turn'), 'no corner to pull at: ' + told); assert(now.some(g => g.at === 'turn') || set.x, 'no knob: ' + told);
     assert(!await page.evaluate(() => { const r = $('ed-media').getBoundingClientRect(); for (let y = r.top; y < r.bottom; y += 5) for (let x = r.right + 24; x < r.right + 500; x += 40) if (document.elementFromPoint(x, y)?.closest('#ed-held')) return true; }), 'it lies over the cards: ' + told);
   }
-  await page.evaluate(() => { editor.put(editor.d, 'hook', { size: 4, x: 0.5, y: 0.4, turn: 0 }); editor.paint(); }); const c = (await grips()).find(g => g.at === 'se'), b = await spot(); await pull(c, { x: b.x + (c.x - b.x) / 2, y: b.y + (c.y - b.y) / 2 }); await ready(); near((await last()).set.size, 2, 0.1);
+  await page.evaluate(() => { editor.put(editor.d, 'hook', { size: 4, x: 0.5, y: 0.4, turn: 0 }); editor.paint(); }); const all4 = await grips(), c = all4.find(g => g.at === 'se'), b = await spot(); assert(c, 'the corner is not there: ' + JSON.stringify([all4, b])); await pull(c, { x: b.x + (c.x - b.x) / 2, y: b.y + (c.y - b.y) / 2 }); await ready(); near((await last()).set.size, 2, 0.1);
 """)
 
 
@@ -2528,7 +2531,7 @@ def test_filters_on_their_own_video(pretend):
   await seek(90); await unfold('filter'); await page.waitForFunction(() => all('#ed-grades img').length === 10 && all('#ed-grades img').every(i => i.naturalWidth && /at=90&/.test(i.src))); await seek(200); await page.waitForFunction(() => all('#ed-grades img').every(i => /at=200&/.test(i.src)));
   assert(await page.isHidden('#ed-strong')); await page.check('[name=ed-grade][value=gritty]', { force: true }); await gets({ grade: 'gritty', amount: 1 }); assert.equal(await page.innerText('#ed-grade-t'), 'Gritty'); await comesUp('#ed-strong');
   await page.locator('#ed-amount').fill('40'); assert.equal(await page.innerText('#ed-amount-t'), '40%'); await gets({ grade: 'gritty', amount: 0.4 }); assert.equal(await page.innerText('#ed-grade-t'), 'Gritty, 40%'); assert.equal(await howMany(), 2);
-  await page.reload(); await page.waitForFunction(() => editor.d?.view); await comesUp('#ed-look'); assert(await page.isHidden('#ed-cover')); await page.click('.fold[data-fold=filter]'); assert(await page.isHidden('#ed-look')); // open or closed: like last time
+  await reload(); await page.waitForFunction(() => editor.d?.view); await comesUp('#ed-look'); assert(await page.isHidden('#ed-cover')); await page.click('.fold[data-fold=filter]'); assert(await page.isHidden('#ed-look')); // open or closed: like last time
 """)
 
 
