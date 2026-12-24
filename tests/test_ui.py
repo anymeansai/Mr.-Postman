@@ -228,7 +228,6 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => wrong.push(e.message));
     page.on('console', m => m.type() === 'error' && !/status of 404/.test(m.text()) && wrong.push(m.text() + ' ' + m.location().url)); // no pictures here
-    page.on('requestfailed', r => console.error('LOST', width, new Date().toISOString().slice(17), r.method(), r.url(), r.failure()?.errorText, JSON.stringify(r.headers().range || '')));
     await page.addInitScript(() => {
       window.starts = []; const start = AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start = function (t, from) { starts.push({ t, from, now: this.context.currentTime, first: beat.a.first_downbeat }); return start.apply(this, arguments); };
@@ -1537,8 +1536,7 @@ class Studio:
         with self.camera:
             data = movie(told)
         asked = re.match(r"bytes=(\d+)-(\d*)", web.headers.get("Range") or "")
-        first, last = (int(asked[1]), int(asked[2] or len(data) - 1) if os.environ.get("OLD") else min(int(asked[2] or len(data)), len(data) - 1)) if asked else (0, len(data) - 1)
-        print("FILE", datetime.now(timezone.utc).strftime("%S.%f")[:6], web.path, asked and asked[0], "of", len(data), {v["id"]: (v["rev"], v["status"]) for v in self.box["state"]["videos"][:1]})
+        first, last = (int(asked[1]), min(int(asked[2] or len(data)), len(data) - 1)) if asked else (0, len(data) - 1)
         if first > last:
             web.answer(b"", 416)
             return True
@@ -1583,7 +1581,7 @@ class Studio:
         elif place[2:] == ["edit", "file"]:
             return self.file(web, self.told(view))
         elif place[2] == "file":
-            return self.file(web, self.told(self.saved[video["id"]]) if os.environ.get("OLD") else self.made.setdefault(video["id"], self.told(self.saved[video["id"]])))
+            return self.file(web, self.made.setdefault(video["id"], self.told(self.saved[video["id"]])))
         elif place[2] == "frame":
             web.answer(jpg(picture_at(view, int(place[3]))), kind="image/jpeg")
         elif place[2] in ("thumb", "cover"):
