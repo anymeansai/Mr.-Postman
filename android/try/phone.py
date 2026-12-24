@@ -158,6 +158,8 @@ class Process:
 
 
 class Phone(test_whole.Program):
+    window = True  # False: only the service, and no page that saves changes by itself
+
     def __init__(self, folder, addresses):
         self.home, self.data, self.url, self.process = folder / "home", folder / "data", "http://127.0.0.1:8174", None
         self.log = open(folder / "printed.txt", "ab")
@@ -175,7 +177,8 @@ class Phone(test_whole.Program):
 
     def launch(self):
         self.process = self.process or Process(self)
-        shell(f"am start -W -n {APP}/io.github.anymeansai.mrpostman.Screen")
+        shell(f"am start -W -n {APP}/io.github.anymeansai.mrpostman.Screen" if self.window else
+              f"am start-foreground-service -n {APP}/io.github.anymeansai.mrpostman.Program")
 
     def open_page(self):
         def token():

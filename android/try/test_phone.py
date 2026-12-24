@@ -61,6 +61,9 @@ def choose(names, shot):
     until(lambda: APP not in on_top(), 30, "the window for files")
     time.sleep(2)
     picture(shot)
+    if not find(names[0]):  # only what came through the browser is under "Recent"
+        press("Show roots")
+        press("^Downloads\\|")
     for name in names:
         press(name)
 
@@ -238,6 +241,7 @@ def sounds():
     return until(lambda: re.search(rf"u/pid:{uid}/.*state:started", shell("dumpsys audio | grep AudioPlaybackConfiguration || true")), 10, "a sound") and True
 
 
-def test_from_a_song_to_posts(world, tmp_path):  # noqa: F811
+def test_from_a_song_to_posts(world, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(Phone, "window", False)
     shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
     test_whole.test_from_a_song_to_posts(world, tmp_path)

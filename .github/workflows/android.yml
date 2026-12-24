@@ -74,7 +74,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 36, target: google_apis}  # the newest Android that a Nothing Phone (2) gets
+          - {api: "36", target: google_apis}  # the newest Android that a Nothing Phone (2) gets
+          - {api: "37.2", target: google_apis_ps16k}  # the newest there is, with the big pages of newer phones
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -87,7 +88,6 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --list 2>/dev/null | grep -oE "system-images;android-3[6-9][^ ]*x86_64" | sort -u
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
