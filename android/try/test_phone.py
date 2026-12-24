@@ -75,7 +75,6 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     google.youtube = world.youtube
     phone.add_address("publish.youtube:AUTH", google.url)
     shell("settings put secure show_ime_with_hard_keyboard 1; settings put system accelerometer_rotation 0; settings put system user_rotation 0")
-    shell("echo 'chrome --disable-fre --no-default-browser-check --no-first-run' > /data/local/tmp/chrome-command-line")
 
     began = time.monotonic()
     phone.launch()
@@ -191,7 +190,12 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     page.wait("S.keys.youtube_client")
     picture("16 connections")
     page.tap("[aria-label='Connect: YouTube']")
-    until(lambda: find("Allow it"), 90, "the login page")
+    for _ in range(30):  # a browser that was never used has questions of its own first
+        if find("Allow it"):
+            break
+        if find("Use without an account|No thanks"):
+            press("Use without an account|No thanks")
+        time.sleep(1)
     assert "chrome" in on_top().lower(), on_top()
     picture("17 the login")
     press("Allow it")

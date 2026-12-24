@@ -144,16 +144,18 @@ class Process:
 
     def __init__(self, phone):
         self.phone, self.kills, self.seen, self.returncode = phone, 0, 0, None
-        self.killing = threading.Lock()  # half a kill looks like an end
+        self.there = time.monotonic()  # the last time
 
     def ended(self):
-        with self.killing:
-            return self.kills > self.seen or not pid()
+        if pid():
+            self.there = time.monotonic()
+        return self.kills > self.seen or time.monotonic() - self.there > 8  # for a moment it is also gone while it starts
 
     def poll(self):
         return None if pid() else 0
 
     def wait(self, timeout=60):
+        self.there = time.monotonic()
         until(self.ended, timeout * 4, "ending")
         if self.kills > self.seen:
             self.seen, self.returncode = self.seen + 1, -signal.SIGKILL
@@ -195,11 +197,10 @@ class Phone(test_whole.Program):
         self.http = httpx.Client(base_url=self.url, headers={"X-Postman": until(token, 90, "starting")[1]}, trust_env=False, timeout=180)
 
     def kill(self):
-        with self.process.killing:
-            was = pid()
-            shell(f"kill -9 {was}")
-            until(lambda: pid() != was, 20, "being killed", .05)
-            self.process.kills += 1
+        was = pid()
+        shell(f"kill -9 {was}")
+        until(lambda: pid() != was, 20, "being killed", .05)
+        self.process.kills += 1
 
     def fetch(self):
         """Its folders, so that the test finds the files where a computer has them."""

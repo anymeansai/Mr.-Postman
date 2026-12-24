@@ -75,7 +75,10 @@ jobs:
       matrix:
         include:
           - {api: "36", target: google_apis}  # the newest Android that a Nothing Phone (2) gets
-          - {api: "37.2", target: google_apis_ps16k}  # the newest there is, with the big pages of newer phones
+          - {api: "37.2", target: google_apis}  # the newest there is
+          - {api: "37.2", target: google_apis_ps16k}  # with the big pages of newer phones
+          - {api: "37.0", target: google_apis_ps16k}
+          - {api: "36", target: google_apis_ps16k}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

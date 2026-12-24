@@ -22,7 +22,6 @@ begin() {
   echo "it did not start"; return 1
 }
 
-adb root > /dev/null; sleep 2; adb wait-for-device
 adb shell wm size 1080x2412; adb shell wm density 420  # a Nothing Phone (2)
 abis=$(adb shell getprop ro.product.cpu.abilist)
 echo "Android $(adb shell getprop ro.build.version.release), pages of $(adb shell getconf PAGE_SIZE), $abis, $(adb shell dumpsys package com.google.android.webview | grep -m1 versionName)"

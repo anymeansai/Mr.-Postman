@@ -10,13 +10,19 @@ echo no | "$tools/avdmanager" create avd --force -n try -k "$image" -d pixel_7 >
 printf 'hw.cpu.ncore=4\nhw.ramSize=6144M\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/try.avd/config.ini"
 nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics \
   -timezone America/New_York > "$log" 2>&1 &
-# It says that it is ready, and then parts of it start once more. So it has to answer several times in a row.
-good=0
-for _ in $(seq 150); do
-  if [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && adb shell pm path android > /dev/null 2>&1 \
-    && adb shell input keyevent KEYCODE_MENU > /dev/null 2>&1; then good=$((good + 1)); else good=0; fi
-  [ $good = 5 ] && break
-  sleep 3
+# It says that it is ready, and on some images parts of it start once more. So the same system has to answer for half a minute.
+adb wait-for-device; adb root > /dev/null; sleep 3
+same=0 system=
+for _ in $(seq 100); do
+  now=$(adb shell 'getprop sys.boot_completed; pidof system_server; input keyevent KEYCODE_MENU > /dev/null 2>&1; service check window; echo $?' 2> /dev/null | tr '\r\n' '  ')
+  if [ "$now" = "$system" ] && [[ $now == "1 "*"window: found"* ]]; then same=$((same + 1)); else same=0; fi
+  system=$now
+  [ $same = 8 ] && break
+  sleep 4
 done
-[ $good = 5 ] || { tail -60 "$log"; exit 1; }
+if [ $same != 8 ]; then
+  echo "it does not come to rest: $system"; tail -30 "$log"
+  adb logcat -b crash,main,system -d | grep -E "AndroidRuntime|FATAL|DEBUG  |Watchdog|has died|Fatal signal" | cut -c1-220 | tail -90
+  exit 1
+fi
 for what in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $what 0; done
