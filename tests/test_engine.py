@@ -1058,12 +1058,14 @@ def test_stock_clips_come_first(app):
 
 
 def test_a_new_video_has_its_words_while_others_are_still_waiting(app):
-    app.parts.render_gate = first_done = threading.Event()
+    # One gate for the first video and one for all others. Not swapped on the way: the first might wait at the new one.
+    first, others = threading.Event(), threading.Event()
+    app.parts.render_gate = types.SimpleNamespace(wait=lambda s: (others if app.parts.rendered else first).wait(s),
+                                                  set=lambda: (first.set(), others.set()))
     ids = app.videos(3, wait=False)
     until(lambda: app.video(ids[0])["status"] == "rendering")
     new = app.videos(1, hooks=["typed on the first page"], wait=False)[0]
-    app.parts.render_gate = threading.Event()  # the second one never gets done
-    first_done.set()
+    first.set()  # the second one never gets done
     until(lambda: app.video(ids[1])["status"] == "rendering")
     video = app.video(new)
     assert (video["status"], video["hook"]) == ("queued", "typed on the first page") and video["captions"]["tiktok"]["caption"]
