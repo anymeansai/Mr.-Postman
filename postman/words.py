@@ -18,7 +18,7 @@ TAG, TAGS = 100, 500  # what YouTube takes: characters in one tag, and in all of
 
 def lines(count: int, own: list[str] | tuple = ()) -> list[str]:
     """One line for each video. Fewer than that: they take turns. None at all: no words on the videos."""
-    own = [line for line in dict.fromkeys(_plain(text) for text in own or ()) if line]
+    own = [line for line in dict.fromkeys(" ".join(str(text or "").split()) for text in own or ()) if line]
     return [own[i % len(own)] for i in range(count)] if own else [""] * count
 
 
@@ -115,7 +115,7 @@ def clean_tags(typed) -> list[str]:
     out: dict[str, str] = {}
     for text in [typed] if isinstance(typed, str) else typed or ():
         for tag in re.split(r"[,\n]", str(text)):
-            tag = _plain(tag).lstrip("# ")
+            tag = _plain(re.sub(r"[<>]", "", tag)).lstrip("# ")
             if tag:
                 out.setdefault(tag.lower(), tag)
     return list(out.values())
@@ -152,8 +152,8 @@ def _size(text: str) -> int:
 
 
 def _plain(text: str | None) -> str:
-    """One line, without the two characters YouTube refuses in titles and descriptions."""
-    return " ".join(str(text or "").replace("<", "").replace(">", "").split())
+    """One line. YouTube refuses < and > in titles and descriptions, so a <3 gets a sign that looks the same."""
+    return " ".join(str(text or "").replace("<", "\u2039").replace(">", "\u203a").split())
 
 
 def _link(link: str | None) -> str:

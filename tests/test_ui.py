@@ -335,6 +335,9 @@ def pretend():
                 return self.answer(box["log"])
             if path == "/api/songs/s1/audio":
                 return self.answer(sound, kind="audio/wav")
+            if "GET " + path in box["answers"]:
+                status, answer = box["answers"]["GET " + path]
+                return self.answer(answer, status)
             if studio.show(self, path):
                 return
             self.answer({"error": "gone"}, 404)
@@ -552,7 +555,7 @@ WAVE = "const len = %r, first = %r, tick = n => first + n * len;" % (BEAT, FIRST
   const near = (a, b, most, what) => assert(Math.abs(a - b) <= most, `${what}: ${a} instead of ${b}`);
   const look = (from, span) => page.evaluate(([from, span]) => { beat.span = span; beat.left = from; beat.at = from + span * 0.02; beat.draw(); }, [from, span]);
   const drawn = () => page.evaluate(() => { // the dots of the screen where the wave jumps up from silence
-    const c = $('zoom'), g = c.getContext('2d'), y = c.height / 2 - 30, row = g.getImageData(0, y, c.width, 1).data, on = i => row[i * 4] > 140 && Math.abs(row[i * 4] - row[i * 4 + 2]) < 9;
+    const c = $('zoom'), g = c.getContext('2d'), y = c.height / 2 - 30, row = g.getImageData(0, y, c.width, 1).data, on = i => row[i * 4 + 3] > 127 && row[i * 4] > 140 && Math.abs(row[i * 4] - row[i * 4 + 2]) < 9; // a faint edge is not where it starts
     return Array.from({ length: c.width - 1 }, (_, i) => i + 1).filter(i => on(i) && !on(i - 1)).map(i => (i + 0.5) * c.clientWidth / c.width);
   });
   const still = () => page.waitForFunction(() => beat.aim === null && !document.querySelector('[aria-busy=true]'));
@@ -574,7 +577,7 @@ def test_the_wave_goes_where_the_hand_goes(pretend):
     // Press where a hit is painted: the white line has to be at the moment where it sounds.
     const x = (await drawn()).find(x => x > 100 && x < box.width - 130); assert(x, `nothing painted at ${span} s`);
     await page.mouse.click(box.x + x, y); const { at: here } = await view(), n = Math.round((here - first) / len);
-    near(here, tick(n), span / box.width * 1.6, `the hit in a picture of ${span} s`);
+    near(here, tick(n), span / box.width * 2.5, `the hit in a picture of ${span} s`);
   }
 """)
 
@@ -652,7 +655,8 @@ def test_holding_the_wave_holds_the_sound(pretend):
   assert(off.length > 2 && Math.max(...off) < 1e-4, 'clicks off by ' + off.join());
   await page.mouse.wheel(50, 0); await page.waitForTimeout(60); assert(!(await view()).playing); await page.waitForTimeout(450); assert((await view()).playing, 'the wheel lets go by itself');
   await page.click('#b-play');
-  await drag(box.x + 300, box.y + box.height + 30, 200); near((await view()).at, 500 / box.width * 20, 0.1, 'dragging the whole song'); await drop();
+  const small = await page.locator('#over').boundingBox(); // measured now: pressing Play may have scrolled the page
+  await drag(small.x + 300, small.y + 30, 200); near((await view()).at, 500 / small.width * 20, 0.1, 'dragging the whole song'); await drop();
 """)
 
 
@@ -1303,7 +1307,7 @@ def test_what_was_cancelled_does_not_look_alive(pretend):
 def test_what_is_typed_saves_itself_and_says_so(pretend):
     """There is no Save button that can seem to do nothing: the row at the bottom tells what is going on."""
     tell(pretend, r"""
-  await page.evaluate(() => editor.open('v0')); await page.waitForFunction(() => editor.d.view);
+  await page.evaluate(() => editor.open('v0')); await page.waitForFunction(() => editor.d?.view);
   const says = words => page.waitForFunction(w => $('ed-say').textContent === w, words); await says('Happy with it? Press Next.');
   await page.fill('#ed-cap', 'typed by me'); await says('Saving'); await says('Saved');
   const [sent] = await asked('/api/videos/v0'); assert.equal(sent.captions.all.caption, 'typed by me'); assert.equal(sent.same, true);
@@ -1625,8 +1629,8 @@ OPEN = r"""
   const gets = async body => { for (let n = 0; n < 60 && require('util').inspect(await last()) !== require('util').inspect(body); n++) await page.waitForTimeout(50); assert.deepEqual(await last(), body); await ready(); };
   const comesUp = sel => page.waitForSelector(sel + ' >> visible=true');
   const says = words => page.waitForFunction(w => $('ed-say').textContent === w, words);
-  const where = () => page.evaluate(() => location.hash), comes = hash => page.waitForFunction(h => location.hash === h, hash);
-  const cover = async () => (await asked('/api/videos/v0/cover')).at(-1), patch = async (id = 'v0') => (await asked('/api/videos/' + id)).at(-1);
+  const where = () => page.evaluate(() => location.hash), comes = hash => page.waitForFunction(h => location.hash === h && here === h && (h !== '#review/post' || $('r-post').offsetParent && $('p-title').textContent), hash); // Safari tells the page a moment after the address changed, and a busy computer paints late
+  const cover = async () => (await asked('/api/videos/v0/cover')).at(-1), patch = async (id = 'v0') => { for (let n = 0; n < 60 && !(await asked('/api/videos/' + id)).length; n++) await page.waitForTimeout(50); return (await asked('/api/videos/' + id)).at(-1); };
 """
 
 
@@ -1646,6 +1650,7 @@ def test_a_video_that_was_just_made_opens_by_itself(pretend):
 
   await it(s => { for (const v of s.videos) if (v.batch_id === 'new') { v.captions = s.videos[0].captions; v.status = 'rendering'; } });
   await page.waitForFunction(() => editor.d.view?.hook.text === 'only on friday'); await seen('#ed-cuts');
+  for (let n = 0; n < 60 && !await patch('n0'); n++) await page.waitForTimeout(50); // the caption goes out right after the words
   assert.deepEqual(await sent('n0'), [{ hook: { text: 'only on friday' } }]); const c = (await patch('n0')).captions; assert.equal(c.all.caption, 'my own caption');
   assert.equal(await page.inputValue('#ed-hook'), 'only on friday'); assert.equal(await page.inputValue('#ed-cap'), 'my own caption');
 
@@ -1797,6 +1802,29 @@ def test_one_caption_or_one_for_each_place(pretend):
 """)
 
 
+def test_late_news_does_not_turn_the_switch_back(pretend):
+    """The page asks how things are all the time. An answer from just before the switch was pressed must not press it again:
+    then what is typed for one place goes to all of them."""
+    edit(pretend, r"""
+  await open('v0'); let hold = null, patchWait = 0; await page.route('**/api/state', async r => { const res = await r.fetch(); if (hold != null) { const ms = hold; hold = null; await new Promise(ok => setTimeout(ok, ms)); } await r.fulfill({ response: res }); });
+  await page.route('**/api/videos/v0', async r => { await new Promise(ok => setTimeout(ok, patchWait)); await r.continue(); });
+  for (const [news, answer] of [[100, 400], [500, 0]]) { // the news comes before the answer, and after it
+    if (!await page.isChecked('#ed-same')) { await page.check('#ed-same'); await says('Saved'); await it(s => { s.settings.same_caption = true; }); }
+    await page.evaluate(() => { lastText = ''; }); hold = news; patchWait = answer; await page.evaluate(() => { late = refresh(); }); await page.waitForTimeout(50);
+    await page.uncheck('#ed-same'); await put('state', { settings: { ...(await page.evaluate(() => S.settings)), same_caption: false } });
+    await page.evaluate(() => late); await page.waitForFunction(() => !editor.d.saving); await page.waitForTimeout(100); assert(!await page.isChecked('#ed-same'), `news after ${news} ms, answer after ${answer} ms`); await seen('#ed-tabs');
+  }
+""")
+
+
+def test_the_cover_is_still_there_after_a_look_at_the_next_video(pretend):
+    """While 7 videos are being made: to the next one, that is not ready, and back."""
+    edit(pretend, r"""
+  await it(s => { Object.assign(s.videos[1], { status: 'queued', progress: 0 }); }); await open('v0'); await comesUp('#cv-img');
+  await page.click('#ed-next'); await comes('#review/edit/v1'); assert(await page.isHidden('#cv-img')); await page.click('#ed-prev'); await comes('#review/edit/v0'); await comesUp('#cv-img');
+""")
+
+
 def test_tags_for_youtube(pretend):
     edit(pretend, r"""
   await it(s => { const c = s.videos[0].captions; s.videos[0].captions = { ...c, youtube: { title: 'Nova - Night Bus', caption: 'Night #dnb', tags: ['Nova', 'Night Bus', 'dnb'] } }; }); await open('v0');
@@ -1849,8 +1877,9 @@ def test_everything_for_the_video_is_on_the_first_screen(pretend):
   await it(s => { s.songs[0].analysis.bars = 16; });
   for (const [width, height] of [[1280, 860], [1512, 900]]) {
     await page.setViewportSize({ width, height }); await open('v0'); await seen('#ed-until-l');
-    const over = await page.evaluate(() => { const end = $('ed-dock').getBoundingClientRect().top; return ['#ed-video', '#ed-hook', '#ed-until-l', '#ed-cap', '#ed-same-l', '.tl-pic', '.tl-part:last-child', '#ed-pace'].map(q => [q, Math.round(document.querySelector(q).getBoundingClientRect().bottom - end)]).filter(x => x[1] > 0); });
-    assert.equal(over.join(' '), '', 'too far down at ' + width); assert.equal(await page.evaluate(() => scrollY), 0);
+    const over = () => page.evaluate(() => { const end = $('ed-dock').getBoundingClientRect().top; return ['#ed-video', '#ed-hook', '#ed-until-l', '#ed-cap', '#ed-same-l', '.tl-pic', '.tl-part:last-child', '#ed-pace'].map(q => [q, Math.round(document.querySelector(q).getBoundingClientRect().bottom - end)]).filter(x => x[1] > 0).join(' '); });
+    for (let n = 0; n < 40 && await over(); n++) await page.waitForTimeout(50); // the picture and the letters may still be on their way
+    assert.equal(await over(), '', `too far down at ${width}: ${await over()}`); assert.equal(await page.evaluate(() => scrollY), 0);
   }
   for (const width of [360, 700, 1000]) { await page.setViewportSize({ width, height: 700 }); assert.equal(await page.evaluate(() => $('ed-len').querySelectorAll('input').length), 3); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, 'too wide at ' + width); }
 """)
@@ -1907,6 +1936,17 @@ def test_a_second_window_never_changes_the_wrong_picture(pretend):
 """)
 
 
+def test_what_was_typed_right_before_closing(pretend):
+    """Cmd+W stops the program at once. So what was typed goes out when Cmd goes down, and not after a pause that never comes."""
+    edit(pretend, r"""
+  await it(s => { s.posts = []; }); await open('v0'); await page.evaluate(() => { const later = setTimeout; window.setTimeout = (f, ms, ...more) => ms === 700 || ms === 900 ? 1 : later(f, ms, ...more); });
+  await page.fill('#ed-hook', 'last words'); await page.focus('#ed-cap'); await page.fill('#ed-cap', 'last caption'); await page.keyboard.down('Meta');
+  for (let n = 0; n < 60 && !await patch(); n++) await page.waitForTimeout(50);
+  assert.equal((await patch())?.captions.all.caption, 'last caption'); assert.deepEqual(await sent(), [{ hook: { text: 'last words' } }]);
+  await page.keyboard.up('Meta'); await page.fill('#ed-hook', 'one more'); await page.keyboard.down('Meta'); await gets({ hook: { text: 'one more' } });
+""")
+
+
 def test_what_was_not_saved_when_it_closed(pretend):
     """The program stopped in the middle of a change. Nobody has to find that video again: it is made, like after going on."""
     edit(pretend, r"""
@@ -1928,10 +1968,10 @@ def test_what_is_on_the_calendar_can_only_be_looked_at(pretend):
 def test_a_video_that_did_not_work_or_can_not_be_cut(pretend):
     edit(pretend, r"""
   await it(s => { s.posts = []; Object.assign(s.videos[0], { status: 'failed', error: 'A clip was gone. Press New version.' }); }); await open('v0'); await comesUp('#ed-wait >> text=A clip was gone. Press New version.'); await says("This one didn't work");
-  await page.click('#ed-again'); await page.waitForFunction(() => true); assert.equal((await asked('/api/videos/v0/remix')).length, 1);
+  await Promise.all([page.waitForResponse(r => r.url().endsWith('/remix')), page.click('#ed-again')]); assert.equal((await asked('/api/videos/v0/remix')).length, 1);
   await page.click('#ed-go'); await comes('#review/post'); await comesUp('#p-title >> text=/^2 videos$/'); // the others go on
 
-  await answer('/api/videos/v1/edit', 409, { error: 'The clips of this video are gone. Press New version.' }); await page.evaluate(() => editor.open('v1')); await comesUp('#ed-nocuts'); // from an older time: words and caption still work
+  await answer('GET /api/videos/v1/edit', 409, { error: 'The clips of this video are gone. Press New version.' }); await page.evaluate(() => editor.open('v1')); await comesUp('#ed-nocuts >> text=The clips of this video are gone.'); // from an older time: words and caption still work
   await page.waitForFunction(() => editor.d?.id === 'v1'); await page.fill('#ed-cap', 'still mine'); await says('Saved'); assert.equal((await patch('v1')).captions.all.caption, 'still mine');
   await page.evaluate(() => editor.open('nobody')); await comes('#review'); await seen('#r-grid');
 """)

@@ -17,13 +17,15 @@ To update, do the same with the newer download. Your songs and settings stay.
 
 ## Use it
 
-1. **Song:** drop in a song and cover art. Listen once to check the beat.
+1. **Song:** drop in a song and your cover art. Press play once to check the beat. If it is off, drag the wave or the yellow 1.
 2. **Clips:** use your own folder, pick them yourself, or let it get stock clips.
-3. **Press a button:** *Post now* makes one video. *Schedule the month* makes 28.
-4. **Connect your accounts** under *Connections*. It shows you each step.
-5. **Watch them, then approve.** Nothing goes out until you do.
+3. **Make:** 1 to 30 videos at once.
+4. **Change what you like:** the first video opens by itself. Words, caption, cuts, clips, colours, cover. Your changes save by themselves.
+5. **Next: where and when:** pick the places, then post it right now or pick a day and time.
 
-You can make and save videos before connecting any account.
+Nothing goes out until you have watched it and pressed the last button.
+
+You can make and save videos before you connect an account. For posting, press **Connect** under *Connections*. It shows you each step.
 
 ## Good to know
 

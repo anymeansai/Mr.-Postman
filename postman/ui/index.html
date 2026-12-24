@@ -949,7 +949,8 @@ async function call(method, path, body) {
   else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
   let res;
   try { res = await fetch(path, opt); } catch { throw new Error(CLOSED); }
-  return readAnswer(res.status, await res.json().catch(() => null));
+  const data = await res.json().catch(() => null); if (method !== 'GET') written++;
+  return readAnswer(res.status, data);
 }
 // fetch cannot report upload progress, XMLHttpRequest can.
 function upload(path, form, onProgress) {
@@ -1017,7 +1018,7 @@ async function openLater(getUrl) {
 }
 
 /* ---------- state ---------- */
-let S = null, lastText = '', pollTimer, zone;
+let S = null, lastText = '', pollTimer, zone, written = 0; // how many changes were answered
 const post = { active: p => !['failed', 'cancelled'].includes(p.status), movable: p => ['draft', 'approved', 'scheduled'].includes(p.status) && !p.cancelling && !p.unseen,
   stoppable: p => post.movable(p) || (p.status === 'sending' && !p.cancelling) }; // an upload can be stopped, but not moved
 const songOf = id => S.songs.find(s => s.id === id);
@@ -1035,9 +1036,10 @@ const inTheMiddle = () => typing() || beat.playing || route().view === 'review' 
 async function refresh() {
   clearTimeout(pollTimer);
   try {
-    const res = await fetch('/api/state');
+    const before = written, res = await fetch('/api/state');
     const text = await res.text();
     if (!res.ok) throw new Error();
+    if (before !== written) return refresh(); // from before something was changed: that would bring the old words back
     show($('offline'), false);
     if (text !== lastText) { S = JSON.parse(text); lastText = text; paint(); }
     zone ||= S.timezone; // when the Mac travels, what is already on the page still shows the old times
@@ -1936,7 +1938,8 @@ const editor = {
     const mine = ['caption', 'title', 'tags'].filter(k => d.dirty.has(k)); if (!mine.length && !keep || !planned(videoOf(d.id))) return;
     for (const k of mine) d.dirty.delete(k);
     d.saving = (d.saving || 0) + 1; this.say();
-    try { this.take(await this.write(() => call('PATCH', `/api/videos/${d.id}`, { ...this.words(d), keep }))); d.saved = true; if (d === this.d) clearError($('ed-cap')); }
+    let said; // the switch is saved with the words, and news from just before may still say the old way
+    try { this.take(await this.write(() => call('PATCH', `/api/videos/${d.id}`, { ...said = this.words(d), keep }))); S.settings = { ...S.settings, same_caption: said.same }; d.saved = true; if (d === this.d) clearError($('ed-cap')); }
     catch (e) { for (const k of mine) d.dirty.add(k); d.retry = e.status ? Infinity : Date.now() + 3000; throw e; }
     finally { d.saving--; this.paint(); }
   },
@@ -2240,7 +2243,7 @@ const editor = {
     if (at.max !== String(frames - 1)) at.max = frames - 1;
     if (!d.soonCover && !d.saving) at.value = cover.frame ?? (d.view?.drop_frame ?? 0) + 6;
     attr(at, 'aria-valuetext', `${(at.value / FPS).toFixed(1)} seconds in`);
-    if (img.of !== v.id) { img.of = v.id; show($('cv-now'), false); show(img, false); $('cv-strip').replaceChildren(); $('cv-strip').key = ''; }
+    if (img.of !== v.id) { img.of = v.id; show($('cv-now'), false); show(img, false); img.removeAttribute('src'); $('cv-strip').replaceChildren(); $('cv-strip').key = ''; }
     const strip = this.stripSeen && (d.view || d.why) && (ready || d.blob) ? `${v.id} ${version(v)} ${d.view?.n || 0} ${frames}` : '';
     if (strip && $('cv-strip').key !== strip && !(d.view?.state === 'making') && !d.sending) { $('cv-strip').key = strip; $('cv-strip').replaceChildren(...Array.from({ length: 10 }, (_, i) => h('img', { alt: '', loading: 'lazy', src: `/api/videos/${v.id}/frame/${Math.floor((i + 0.5) / 10 * frames)}?v=${version(v)}.${d.view?.n || 0}`, onerror: e => { e.target.style.visibility = 'hidden'; } }))); }
     // A moment of the video has the words of now on it, also before they are saved. The artwork and an own picture stay the same.
@@ -2290,6 +2293,8 @@ $('ed-title').oninput = e => { const { d } = editor; d.title = e.target.value; i
 // Leaving a box is as good as a pause in typing.
 $('ed-hook').onblur = () => { const { d } = editor; if (d?.soonHook) editor.sendHook(d).catch(e => editor.tell(d, 'ed-hook', e)); };
 for (const id of ['ed-cap', 'ed-title']) $(id).onblur = () => { const { d } = editor; if (d?.soon) editor.sendWords(d).catch(e => editor.tell(d, id, e)); else editor.paint(); };
+// So is Cmd: after Cmd+W or Cmd+Q the program can be gone before pagehide sends anything.
+addEventListener('keydown', e => { const { d } = editor; if (e.key !== 'Meta' || !d) return; if (d.soonHook) $('ed-hook').onblur(); if (d.soon) $('ed-cap').onblur(); });
 $('ed-same').onchange = async e => {
   const { d } = editor, on = e.target.checked; d.dirty.add('caption');
   if (on) { d.apart = { ...d.text }; for (const p of PLATFORMS) d.text[p] = d.apart[editor.tab]; d.alike = d.text.tiktok; } // the text on the page is the one that counts

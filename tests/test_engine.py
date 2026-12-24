@@ -854,7 +854,7 @@ def test_file_names_are_only_names(given, kept):
         ("Night Drive - Master", "Night Drive"),
         ("night_drive_mixdown_FINAL_v12", "night drive"),
         ("Night Drive [Mastered] 24bit", "Night Drive"),
-        ("Night Drive premaster-2 24 bit", "Night Drive premaster-2"),
+        ("Night Drive premaster-2 24 bit", "Night Drive"),
         ("Night Drive (VIP)", "Night Drive (VIP)"),
         ("Masterplan v", "Masterplan v"),
         ("Final", "Final"),
@@ -884,6 +884,15 @@ def test_file_names_are_only_names(given, kept):
         ("24 - 7", "24 - 7"),
         ("174", "174"),
         ("Night-Drive", "Night-Drive"),
+        ("Nova - Night Drive MASTER 2", "Nova - Night Drive"),  # the same words without a bracket around them
+        ("Nova - Night Drive - MIXDOWN 4", "Nova - Night Drive"),
+        ("Night Drive_PREMASTER_-6dB", "Night Drive"),
+        ("Night Drive bounce 3", "Night Drive"),
+        ("Night Drive final master-2 copy", "Night Drive"),
+        ("Night Drive WIP", "Night Drive"),
+        ("Night Bounce", "Night Bounce"),
+        ("Carbon Copy", "Carbon Copy"),
+        ("Hold It Like This 2", "Hold It Like This 2"),
     ],
 )
 def test_studio_words_stay_out_of_the_posts(file, name):
@@ -1046,6 +1055,18 @@ def test_stock_clips_come_first(app):
     gate.set()
     until(lambda: app.video(video)["status"] == "ready")
     assert app.state()["clips"]["count"] == 3  # "from my folder" does not use the stock clip, so it does not count it
+
+
+def test_a_new_video_has_its_words_while_others_are_still_waiting(app):
+    app.parts.render_gate = first_done = threading.Event()
+    ids = app.videos(3, wait=False)
+    until(lambda: app.video(ids[0])["status"] == "rendering")
+    new = app.videos(1, hooks=["typed on the first page"], wait=False)[0]
+    app.parts.render_gate = threading.Event()  # the second one never gets done
+    first_done.set()
+    until(lambda: app.video(ids[1])["status"] == "rendering")
+    video = app.video(new)
+    assert (video["status"], video["hook"]) == ("queued", "typed on the first page") and video["captions"]["tiktok"]["caption"]
 
 
 def test_pixabay_trouble(app):
@@ -2101,6 +2122,34 @@ def test_a_database_from_1_0_2(parts, start, tmp_path):
     assert app.add_song("Nova - Next.wav")["hashtags"] == ["dnb"]
     app.restart()
     assert app.video("typed")["captions"]["youtube"]["title"] == "My own title"
+
+
+def test_a_youtube_title_typed_in_1_0_1_stays(parts, start, tmp_path):
+    old_database(parts, tmp_path)
+    with sqlite3.connect(tmp_path / "data" / "postman.db") as db:
+        db.execute("DELETE FROM settings WHERE key = '_plain_words'")  # 1.0.2 was never opened
+        db.execute("UPDATE songs SET title = 'Night Bus (ABC Master 2)'")
+    app = start()
+    for _ in range(2):
+        words = app.video("typed")["captions"]["youtube"]
+        assert (words["title"], words["caption"]) == ("My own title", "My own words")
+        assert words["tags"][:2] == ["Nova", "Night Bus"]
+        app.restart()
+
+
+def test_a_change_left_open_does_not_lock_a_video_that_1_0_2_posted(app):
+    (video,) = app.videos(1)
+    posts = app.approve([video], ["youtube", "instagram"])
+    for post in posts:
+        app.wait_post(post["id"], "posted")
+    # As it is after an unsaved change, a day with 1.0.2 where it was posted, and the update.
+    store = app.engine.store
+    store.update("videos", video, draft={**app.plan(video), "grade": "mono"})
+    store.update("posts", posts[1]["id"], status="failed")
+    app.restart()
+    assert app.video(video)["unsaved"] is False and seen(app, video)["grade"] == app.plan(video)["grade"] != "mono"
+    app.ok("POST", f"/api/posts/{posts[1]['id']}/retry")
+    app.wait_post(posts[1]["id"], "posted")
 
 
 # ---------------------------------------------------------------- the calendar

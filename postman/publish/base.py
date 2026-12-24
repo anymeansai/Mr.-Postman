@@ -432,9 +432,14 @@ def say(when: datetime) -> str:
 # --- words -------------------------------------------------------------------------------------
 
 
+def for_youtube(text: str) -> str:
+    """YouTube refuses < and >. Without them a <3 is only a 3, so they become signs that look the same."""
+    return (text or "").replace("<", "\u2039").replace(">", "\u203a")
+
+
 def title_line(text: str) -> str:
     """A YouTube title: one line, at most 100 characters, without the two signs YouTube refuses."""
-    line = next((x for x in re.sub(r"[<>]", "", text or "").splitlines() if x.strip()), "")
+    line = next((x for x in for_youtube(text).splitlines() if x.strip()), "")
     line = " ".join(line.split())
     return line if len(line) <= 100 else line[:101].rsplit(" ", 1)[0][:100]
 

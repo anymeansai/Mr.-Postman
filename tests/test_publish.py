@@ -2159,11 +2159,12 @@ def test_youtube_is_off_in_the_new_project(world):
 
 
 @pytest.mark.parametrize(("title", "caption", "want"), [
-    ("", "First line <3\nsecond", "First line 3"), ("a" * 150, "", "a" * 100), ("word " * 40, "", ("word " * 20).strip())])
+    ("", "First line <3\nsecond", "First line \u20393"), ("a" * 150, "", "a" * 100), ("word " * 40, "", ("word " * 20).strip())])
 def test_youtube_title(world, title, caption, want):
     w = world("youtube")
     w.send(title=title, caption=caption)
     assert w.fake.live()[0]["body"]["snippet"]["title"] == want
+    assert w.fake.live()[0]["body"]["snippet"]["description"] == caption.replace("<3", "\u20393")
 
 
 def test_missing_video(world, tmp_path):

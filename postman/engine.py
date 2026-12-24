@@ -163,7 +163,8 @@ def bin_file(path: str | Path | None) -> None:
 
 
 # "Grand Final" and "Dungeon Master" stay: written like a name, with only a space in front, it may be part of the name.
-_LEFTOVER = re.compile(r"[\s_\-(\[]+(?!(?<=\w )(?-i:Final|Master)$)((final )?master(ed)?|final|mix ?down|premaster|v\d+|"
+_LEFTOVER = re.compile(r"[\s_\-(\[]+(?!(?<=\w )(?-i:Final|Master)$)(((final )?master(ed)?|mix ?down|pre-?master)([ _-]?\d{1,2})?( copy)?|"
+                       r"(bounce|export)[ _-]?\d{1,2}|final|wip|v\d+|\d{1,2}(\.\d)? ?(db|lufs)|"
                        r"\d{2} ?bit|(44[.,]1|48|88[.,]2|96) ?(k|khz)|44[.,]1|\d{2,3} ?bpm)[)\]]*$", re.I)
 # "01 - ", "07. " or "03_": where it is on a record. "99 Problems" and "24 - 7" are names.
 _TRACK = re.compile(r"^(?:0\d(?:\s*[.\-_)]\s*|\s+)|\d\d(?:\.\s+|_\s*))(?=[^\W\d_])")
@@ -181,7 +182,9 @@ def song_name(stem: str) -> str:
     stem = re.sub(r"\s+[–—]\s+", " - ", stem).strip()  # so that artist and song are found
     name, before, whole = stem, None, stem
     while name != before:
-        name, before = _LEFTOVER.sub("", _STUDIO.sub("", name)), name
+        name, before = _STUDIO.sub("", name), name  # whole brackets first, or half of one is left
+        if name == before:
+            name = _LEFTOVER.sub("", name)
         if name.strip() and all(name.count(a) == name.count(b) for a, b in ("()", "[]")):
             whole = name  # never half a bracket: "Night Drive (VIP v2)" stays as it is
     return whole
@@ -386,6 +389,9 @@ class Engine:
         for leftover in (*self.uploads.iterdir(), *self.trying.iterdir()):
             leftover.unlink(missing_ok=True)
         for video in self.store.rows("videos", "deleted = 0 AND draft IS NOT NULL"):
+            if self._live_posts(video["id"]):  # approved in 1.0, which knows no drafts: the video stays what it is
+                self.store.update("videos", video["id"], draft=None)
+                continue
             self._drafts[video["id"]] = [Try(next(self._numbers), video["draft"])]
             self._preview_first.set()
         for video in self.store.rows("videos", "status = 'rendering'"):
@@ -407,9 +413,12 @@ class Engine:
         """Up to 1.0.1 the captions were made up, and a song could be called "Night Drive (ABC Master 2)". Once: plain
         words for every video whose words nobody typed or approved."""
         with self.store.tx():
-            for song in self.store.rows("songs", "deleted = 0"):
+            songs = self.store.rows("songs", "deleted = 0")
+            for song in songs:
                 song["title"] = song_name(song["title"] or "") or song["title"]
                 self.store.update("songs", song["id"], title=song["title"])
+            self._add_tags()  # before any new words, because it finds out which YouTube titles were typed
+            for song in songs:
                 for video in self.store.rows("videos", "song_id = ? AND deleted = 0 AND plan IS NOT NULL", (song["id"],)):
                     self._reword(video, song)
             self.store.set_setting("_plain_words", True)
@@ -788,7 +797,9 @@ class Engine:
                 raise Refused("Pick at least one clip.")
 
     def _make(self) -> bool:
-        waiting = self.store.rows("videos", "status = 'queued' AND deleted = 0", order="rev > 1 DESC, created, n")
+        # Choosing cuts and words takes a moment and the editor shows them, so that comes before making what waits.
+        waiting = self.store.rows("videos", "status = 'queued' AND deleted = 0",
+                                  order="plan IS NOT NULL, rev > 1 DESC, created, n")
         if not waiting:
             self._message = None
             return self._draw_next_cover()

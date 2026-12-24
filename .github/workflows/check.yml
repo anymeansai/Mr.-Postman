@@ -20,6 +20,7 @@ jobs:
         run: |
           npm install --silent --prefix "$RUNNER_TEMP/browser" playwright@1.63.0
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium ${{ matrix.browser }}
+          ${{ runner.os == 'Linux' && 'sudo apt-get install -y -qq fonts-inter  # as wide as the letters of a Mac, the ones it comes with are much wider' || '' }}
           echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
           echo "MRPOSTMAN_BROWSER=${{ matrix.browser }}" >> "$GITHUB_ENV"
       - run: uv run --frozen pytest -q -rs

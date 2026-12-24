@@ -475,7 +475,7 @@ def _video(o: Outgoing, when: datetime | None) -> dict:
         raise PublishError("This video needs a title for YouTube. Type one, then post it again.", code="no_title")
     ai, tags = bool(o.options.get("ai")), base.tag_list(o.options.get("tags"))
     return {
-        "snippet": {"title": title, "description": re.sub(r"[<>]", "", o.caption or "")[:5000], "categoryId": MUSIC,
+        "snippet": {"title": title, "description": base.for_youtube(o.caption)[:5000], "categoryId": MUSIC,
                     **({"tags": tags} if tags else {})},
         # privacyStatus is always there: YouTube makes a video public when it is missing.
         "status": {**_settings(ai), **({"privacyStatus": "private", "publishAt": base.stamp(when)} if when

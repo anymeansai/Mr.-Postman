@@ -121,6 +121,8 @@ def test_youtube_titles():
     assert title(artist="") == "Night Signal" and title("hi", artist="", title="") == "hi"
     odd = words.caption("youtube", {"artist": "A<b>", "title": "{title} \U0001f525" * 30}, "<3 this?")
     assert not set("<>") & set(odd["title"] + odd["caption"])
+    # A heart stays a heart: as it was typed on the video, and with a sign that YouTube takes in the title.
+    assert words.lines(1, ["we <3  jungle"]) == ["we <3 jungle"] and title("we <3 jungle").startswith("we \u20393 jungle | ")
     for made in (odd["title"], title("x" * 150), title("word " * 40), title("hi", title="Long name " * 20)):
         assert 0 < len(made.encode("utf-16-le")) // 2 <= 100
     assert title("word " * 40).endswith("\u2026 | Some Artist - Night Signal")
