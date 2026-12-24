@@ -1078,6 +1078,9 @@ class Engine:
         except Stopped:
             self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="queued")
         except Exception as problem:
+            if self._stop.wait(.5):  # the Mac is shutting down, and that ended the encoder a moment before it reached us
+                self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="queued")
+                return
             log.exception("could not make a video")
             why = plain(problem, "Something went wrong while making this video. Press New version to try again.")
             self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="failed", error=why)

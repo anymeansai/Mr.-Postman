@@ -16,6 +16,7 @@ import webview
 
 URL = "http://127.0.0.1:8174/"
 DIGITS, ESCAPE, RIGHT = dict(zip("1234567890", (18, 19, 20, 21, 23, 22, 26, 28, 25, 29))), 53, 124
+TEXT = "#ed-things > :not([data-gone])"  # the artwork is there as well, but comes later
 wrong = []
 
 
@@ -83,12 +84,12 @@ def edit():
     """The editor: the film plays, and the text goes where the hand puts it."""
     js("location.hash = '#review/edit/' + S.videos[0].id; return 1")
     until("const f = document.querySelector('#ed-video'); return f.offsetParent && f.readyState > 1 && f.duration > 5", 60, "the film is in the editor")
-    until("return document.querySelector('#ed-things > *')?.offsetParent && true", 10, "the text lies on the film")
+    until(f"return document.querySelector('{TEXT}')?.offsetParent && true", 10, "the text lies on the film")
     time.sleep(1)
     picture("editor")
     where = "const t = editor.d.view.texts[0]; return [t.x, t.y, t.size]"
     first, high = js(where), js("return document.querySelector('#ed-things').getBoundingClientRect().height")
-    drag("#ed-things > *", 0, .3 * high)
+    drag(TEXT, 0, .3 * high)
     time.sleep(2)
     moved = js(where)
     check("a text can be dragged", abs(moved[1] - first[1] - .3) < .03 and moved[2] == first[2], [first, moved])
@@ -96,18 +97,33 @@ def edit():
     time.sleep(2)
     bigger = js(where)
     check("a corner makes it bigger", bigger[2] > 1.1 * first[2] and abs(bigger[1] - moved[1]) < .15, bigger)
-    was = js("return editor.d.view.sections.map(s => s.beats)")
+    ready = "return editor.d.view.film.state === 'ready' && editor.d.source === editor.d.view.film.key && document.querySelector('#ed-video').readyState > 1"
+    until(ready, 60, "the film with the text in its place")
+    js("""const f = document.querySelector('#ed-video'), say = what => lookPlay.push(`${Math.round(performance.now())} ${what} at ${f.currentTime.toFixed(2)}${f.paused ? ' still' : ''}`);
+        window.lookPlay = []; for (const kind of ['play', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'loadstart', 'loadeddata', 'ended', 'error']) f.addEventListener(kind, () => say(kind));
+        addEventListener('click', e => say('click on ' + (e.target.closest('[id]')?.id || e.target.tagName)), true);
+        const play = f.play; f.play = function () { const done = play.call(this); done.catch(e => say('refused: ' + e.name + ' ' + e.message)); return done; }; return 1""")
+    was, old = js("return [editor.d.view.sections.map(s => s.beats), editor.d.source]")
     drag("#tl-speed .tl-edge", -60, 0)
-    time.sleep(3)
+    js("editor.seek(0); return 1")
+    click("#tl-play")  # at once: the film with the new cuts comes in while the old one plays, and then goes on by itself
+    until("return editor.d.view.sections[0].beats !== %s" % was[0], 20, "the part has another length")
     now = js("return editor.d.view.sections.map(s => s.beats)")
     check("a part of the song can be stretched", now[0] < was[0] and sum(now[:2]) == sum(was[:2]), [was, now])
-    until("return editor.d.view.film.state === 'ready' && document.querySelector('#ed-video').readyState > 1", 60, "the film with the new cuts")
+    until(f"return editor.d.source !== {json.dumps(old)} && (() => {{ {ready} }})()", 60, "the film with the new cuts")
+    time.sleep(1)
+    swapped = js("return [editor.playing, editor.d.at, lookPlay]")
+    check("it goes on playing when the new cuts come in", swapped[0], swapped)
+    if swapped[0]:
+        click("#tl-play")
+        time.sleep(1)
+        check("the same button stops it", not js("return editor.playing"))
     js("editor.seek(0); return 1")
     click("#tl-play")
     time.sleep(3)
     seen = js("const f = document.querySelector('#ed-video'), line = new DOMMatrix(getComputedStyle(document.querySelector('#tl-head')).transform).m41; "
               "return {at: f.currentTime, line: line / document.querySelector('#tl-in').clientWidth * editor.seconds(editor.d), paused: f.paused, wide: f.videoWidth, error: f.error && f.error.code}")
-    check("the film plays in the editor", seen["at"] > 1 and not seen["paused"] and seen["wide"] == 540, seen)
+    check("the film plays in the editor", seen["at"] > 1 and not seen["paused"] and seen["wide"] == 540, [seen, js("return lookPlay.slice(-20)")])
     check("the line goes along with it", abs(seen["line"] - seen["at"]) < .3, seen["line"])
     check("the artwork comes later", js("return editor.d.view.art.at") > 90)
     picture("editor changed")

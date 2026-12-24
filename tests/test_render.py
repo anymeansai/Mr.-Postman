@@ -188,6 +188,21 @@ def test_a_clip_that_ends_a_blink_too_soon_does_not_jump_back(tmp_path):
     assert steps(12) == [27, 28, 29, *range(9)]  # really too short: round again
 
 
+def test_a_reader_that_will_not_close_on_a_busy_mac(media, tmp_path, monkeypatch):
+    """All its pictures are here, so a video does not fail because the program behind them takes long to go away."""
+    wait = subprocess.Popen.wait
+
+    def slow(self, timeout=None):
+        if timeout == 5:
+            raise subprocess.TimeoutExpired("ffmpeg", timeout)
+        return wait(self, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", slow)
+    names = [("red", 11, 0.1), ("short", 20, 0.1), ("green", 7, 0.0)]  # `short` ends early and goes round
+    got = frames_of(render.render(small(make_plan(media, names)), tmp_path / "out.mp4")["path"]).mean((1, 2))
+    assert len(got) == 38 and np.abs(got[12:30] - YELLOW).max() < 14
+
+
 @pytest.mark.parametrize("kind", ["mpegts", "mpeg"])
 def test_a_camcorder_clip_starts_where_the_plan_says(tmp_path, kind):
     """ffmpeg starts these files at the next key frame. That was up to half a second late, and so short of pictures at the end."""

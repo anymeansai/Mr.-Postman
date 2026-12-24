@@ -10,6 +10,7 @@ There is a full version, with everything on it, and the film: small, quick, and 
 editor lays over it itself. A video that nobody touched since 1.1 is made exactly the way 1.1 made it (see _as_before).
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -332,7 +333,8 @@ class _Decoder(threading.Thread):
                 while got < need and not self.stopped.is_set():
                     frame = np.empty(size, np.uint8)
                     if self.process.stdout.readinto(frame.data) != size:
-                        ended = self.process.wait(timeout=5) == 0
+                        with contextlib.suppress(subprocess.TimeoutExpired):  # a busy Mac: all pictures are here, so go on
+                            ended = self.process.wait(timeout=5) == 0
                         break
                     if key:
                         _pictures.put((*key, nth + got), _squeezed(frame, w))

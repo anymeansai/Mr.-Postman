@@ -1363,6 +1363,17 @@ def test_new_words_make_the_video_again(app, deaf):
     assert app.video(video)["hook"] == ""
 
 
+def test_shutting_down_while_a_video_is_made(app):
+    """macOS ends the encoder and the program together. When the encoder is first, that is no failed video."""
+    app.parts.render_gate = threading.Event()
+    (video,) = app.videos(1, wait=False, hooks=["break it"])
+    until(lambda: app.video(video)["status"] == "rendering")
+    threading.Timer(.15, app.engine._stop.set).start()
+    app.parts.render_gate.set()
+    until(lambda: app.engine.store.get("videos", video)["status"] != "rendering")
+    assert app.engine.store.get("videos", video)["status"] == "queued", "it goes on the next time"
+
+
 def test_a_render_that_breaks(app):
     video = app.video(app.videos(1, hooks=["break it"])[0])
     assert video["status"] == "failed" and "New version" in video["error"] and "trace" not in video["error"]

@@ -110,7 +110,8 @@ class Program:
 
     def videos(self, ids):
         found = {v["id"]: v for v in self.state()["videos"]}
-        assert not [found[i]["error"] for i in ids if found[i]["status"] == "failed"]
+        failed = [found[i]["error"] for i in ids if found[i]["status"] == "failed"]
+        assert not failed, "\n".join(failed + (self.data / "postman.log").read_text().splitlines()[-40:])
         return [found[i] for i in ids]
 
     def finished(self, ids, seconds=90):
