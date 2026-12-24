@@ -24,7 +24,9 @@ AT_HOME = "10.0.2.2"  # what the emulator calls the computer it runs on: reached
 
 
 def adb(*words, **how):
-    return subprocess.run(["adb", *map(str, words)], capture_output=True, check=True, timeout=180, **how).stdout
+    done = subprocess.run(["adb", *map(str, words)], capture_output=True, timeout=180, **how)
+    assert not done.returncode, f"adb {words}: {(done.stdout + done.stderr).decode(errors='replace')[-1500:]}"
+    return done.stdout
 
 
 def shell(line) -> str:

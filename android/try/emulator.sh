@@ -5,7 +5,7 @@ image=$1 tools=$ANDROID_HOME/cmdline-tools/latest/bin log=${RUNNER_TEMP:-/tmp}/e
 export ANDROID_AVD_HOME=$HOME/.android/avd
 mkdir -p "$ANDROID_AVD_HOME"
 (yes || true) | "$tools/sdkmanager" --licenses > /dev/null
-"$tools/sdkmanager" ${CHANNEL:+--channel=$CHANNEL} --install "$image" emulator platform-tools > /dev/null
+"$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
 echo no | "$tools/avdmanager" create avd --force -n try -k "$image" -d pixel_7 > /dev/null
 printf 'hw.cpu.ncore=4\nhw.ramSize=6144M\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/try.avd/config.ini"
 nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics \
@@ -17,8 +17,8 @@ sleep 3
 same=0 system=
 for _ in $(seq 100); do
   [ -n "${BUTTONS:-}" ] && adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton > /dev/null 2>&1 || true
-  now=$(adb shell 'getprop sys.boot_completed; pidof system_server; input keyevent KEYCODE_MENU > /dev/null 2>&1; service check window; echo $?' 2> /dev/null | tr '\r\n' '  ') || true
-  if [ "$now" = "$system" ] && [[ $now == "1 "*"window: found"* ]]; then same=$((same + 1)); else same=0; fi
+  now=$(adb shell 'getprop sys.boot_completed; pidof system_server; input keyevent KEYCODE_MENU > /dev/null 2>&1; service check window; ls -d /sdcard/Download 2>&1' 2> /dev/null | tr '\r\n' '  ') || true
+  if [ "$now" = "$system" ] && [[ $now == "1 "*"window: found /sdcard/Download"* ]]; then same=$((same + 1)); else same=0; fi
   system=$now
   [ $same = 8 ] && break
   sleep 4

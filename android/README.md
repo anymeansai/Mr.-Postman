@@ -53,8 +53,8 @@ Everything is as on the Mac, except:
 ## How it is built
 
 GitHub does it, in `.github/workflows/android.yml`, on every push that changes the program or this folder. Nothing has to be
-installed on a computer. The app is there after about 5 minutes (after about 20 when ffmpeg or Pillow has
-to be built again), under **Artifacts** of the run. The try on the emulator takes 15 minutes more.
+installed on a computer. The app is there after about 5 minutes (about 20 when ffmpeg or Pillow has to be built
+again), under **Artifacts** of the run. The try on the emulator takes 15 minutes more.
 
 | What | Where |
 | --- | --- |
@@ -67,7 +67,7 @@ to be built again), under **Artifacts** of the run. The try on the emulator take
 
 ffmpeg is a program and not a library. It is packed as `libffmpeg.so` because Android only unpacks files with such a name, and
 only lets an app start what Android itself unpacked. With x264 in it, it is under the GPL: wherever the APK is offered, the
-file made by `bash sources.sh pack` has to be offered next to it.
+file made by `bash sources.sh pack` has to be offered next to it. The workflow keeps it as **ffmpeg-sources**.
 
 Look at the pictures of a run: they are in its log between `PICTURE-START` and `PICTURE-END`, and in the artifacts `seen-...`.
 

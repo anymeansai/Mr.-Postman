@@ -32,8 +32,9 @@ class Awake:
 
     def _count(self, more: int) -> None:
         with self._lock:
-            self._users += more
-            self._phone.busy(self._users > 0)
+            before, self._users = self._users > 0, self._users + more
+            if before != (self._users > 0):
+                self._phone.busy(self._users > 0)
 
 
 class Browser(webbrowser.BaseBrowser):
