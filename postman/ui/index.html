@@ -348,7 +348,7 @@ dialog::backdrop { background: #06070ad9; }
 .guide ol.do li::before { content: counter(s); display: grid; place-items: center; height: 32px; border-radius: 9px; background: var(--raise); font-weight: 700; }
 code { padding: 3px 8px; border-radius: 7px; background: var(--ink); font: 500 .92em ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
 .pages { display: grid; gap: 10px; }
-#broke { position: fixed; z-index: 69; inset: auto 0 0 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 18px; padding: 10px 18px; background: var(--raise); box-shadow: 0 -1px 0 var(--line); font-weight: 600; } #broke-go { background: var(--bone); color: var(--ink); } #broke p { flex: 0 1 auto; }
+#broke { position: fixed; z-index: 69; inset: auto 0 0 0; display: flex; align-items: center; justify-content: center; gap: 8px 18px; min-height: 68px; padding: 8px 18px; background: var(--raise); box-shadow: 0 -1px 0 var(--line); font-weight: 600; } #broke-go { background: var(--bone); color: var(--ink); } #broke p { flex: 0 1 auto; } body:has(#broke:not([hidden])) { padding-bottom: 68px; } /* it lies on nothing: what still works can be pressed */ @media (max-width: 560px) { #broke { gap: 6px; padding: 6px 8px 6px 14px; font-size: .84rem; line-height: 1.3; } }
 #offline { position: fixed; z-index: 70; inset: auto 0 0 0; padding: 18px; background: var(--warn); color: var(--ink); font-weight: 650; text-align: center; }
 #dropall { position: fixed; inset: 0; z-index: 80; display: grid; place-content: center; background: #0f1014eb; border: 8px dashed var(--hot); font: 400 clamp(1.8rem, 5vw, 3.4rem)/1.1 var(--display); text-align: center; pointer-events: none; }
 
@@ -493,6 +493,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 .tags { flex: 1; min-width: 0; max-height: 100%; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 5px; padding: 5px; border: 1.5px solid var(--edge); border-radius: 12px; background: var(--ink); } .tags:focus-within { outline: 3px solid var(--hot); border-color: var(--hot); } .ed .tags input[type=text] { flex: 1 1 96px; min-width: 96px; width: auto; min-height: 32px; padding: 2px 8px; border: 0; outline: 0; background: none; }
 .tag { display: inline-flex; align-items: center; max-width: 100%; min-height: 32px; padding-left: 11px; border-radius: 8px; background: var(--raise); font-size: .9rem; } .tag span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tag button { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 9px; background: none; color: var(--dim); } .tag button:hover { color: var(--bone); } .tag svg { width: 14px; height: 14px; } .tags[data-off] .tag { padding-right: 11px; }
 .cv-own:focus-within span { outline: 3px solid var(--hot); outline-offset: 2px; } .ed .cv-own[data-on] span { background: #3b404c; color: var(--bone); box-shadow: inset 0 0 0 1.5px #6a7080; } .cv-own input { font-size: 0; }
+#tl-into-l[hidden] { display: flex !important; visibility: hidden; } /* the first clip has nothing before it. The place stays empty, so that nothing moves from one clip to the next */
 #ed-cover .tl-peek:not([data-none]):has(> #cv-img[hidden]):has(> #cv-now[hidden])::after { content: ""; position: absolute; inset: 0; margin: auto; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--dim); border-right-color: transparent; animation: spin .8s linear infinite; }
 .cv-strip { position: relative; flex: none; height: 62px; border-radius: 10px; overflow: hidden; background: var(--ink); } .cv-strip:focus-within { outline: 3px solid var(--hot); outline-offset: 2px; }
 .cv-pics { display: flex; height: 100%; opacity: .6; } .cv-pics img { flex: 1; min-width: 0; height: 100%; object-fit: cover; }
@@ -516,7 +517,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   .ed-head { flex-wrap: wrap; gap: 4px 2px; } #ed-back span, .ed #ed-new { display: none; } .ed #ed-back { width: 44px; padding: 0; margin: 0; } .ed-head > .grow { display: none; } .ed-who { flex: 1 1 0; justify-content: center; min-width: 0; } .ed-who > div { flex: 0 1 auto; min-width: 0; } .ed-head h1 { font-size: 1rem; } #ed-name { font-size: .8rem; max-width: 124px; margin-inline: auto; } .ed-who .btn.icon { width: 38px; }
   #ed-go { min-height: 44px; padding-inline: 14px; } #ed-go i { display: none; } #ed-go small { font-size: .72rem; } #ed-new2 { display: flex; } .ed-news { order: 9; flex: 1 0 100%; justify-content: center; flex-wrap: wrap; padding-bottom: 2px; text-align: center; }
   .ed-view { display: grid; place-items: center; } .ed-view > .stamp { width: calc(var(--tall) * 9 / 16 + 12px); padding: 6px; } .ed-hold { inset: 6px; }
-  .ed-side { gap: 7px; margin: 0 calc(-1 * var(--side)); } .ed-side > .note { margin: 0 12px; font-size: .9rem; } .tl { flex: none; padding: 0 12px 4px; border-radius: 0; background: none; } .tl-rows { flex: none; } .tl-bar { font-size: .82rem; }
+  .ed-side { gap: 7px; margin: 0 calc(-1 * var(--side)); } .ed-side > .note { margin: 0 12px; font-size: .9rem; } .tl { flex: none; padding: 0 12px 4px; border-radius: 0; background: none; } .tl-rows { flex: none; overflow: hidden; } .tl-bar { font-size: .82rem; }
   .ed #tl-play { min-width: 108px; padding-inline: 10px; } .tl-top { gap: 10px; } .ed #ed-undo { width: 44px; padding: 0; font-size: 0; gap: 0; } #ed-undo svg { font-size: 17px; } .ed[data-tool] #tl-done { display: inline-flex; } .ed[data-tool] .tl-saved:not([data-tone=bad]) { display: none; } #ed-done { display: none; } .tl-top:has(> [data-tone=bad]) { flex-wrap: wrap; row-gap: 2px; } .tl-saved[data-tone=bad] { order: 8; flex: 1 0 50%; text-align: right; } #ed-retry { order: 9; min-height: 30px; }
   .tl-names button { padding: 0 3px 0 9px; font-size: .84rem; } .tl-names button > svg { display: none; } .tl-names .tl-add svg { display: block; } .tl-names .tl-add { width: 32px; } .tl-add::after { content: ""; position: absolute; inset: -9px -5px; } /* small to see, big enough for a thumb */ .tl-names small { display: none; } .tl-box { margin-right: -6px; padding: 0 6px; }
   .ed-desk { border-radius: 18px 18px 0 0; } .ed-bar { gap: 0; padding: 4px 3px max(6px, env(safe-area-inset-bottom)); background: #14161b; } .ed-bar button { padding: 7px 0 7px; font-size: .76rem; letter-spacing: -.015em; border-radius: 10px; } .ed-bar > i { margin: 9px 0; }
@@ -2128,15 +2129,15 @@ const editor = {
   sub: { text: 'look', cuts: 'part', clips: 'clip', caption: 'words' }, // the half of a tool that is seen
 
   open(id) { this.back = route().view === 'calendar' ? 'calendar' : 'review'; go('review/edit/' + encodeURIComponent(id)); },
-  // tool: what is open, or null. words, part, clip: which text, which part of the cuts and which clip it is about. mine: what the hand changed and the program does not know yet, or has not answered.
+  // tool: what is open, or null. along: what was open on the video before, until this one is there and it opens here as well. words, part, clip: which text, which part of the cuts and which clip it is about. mine: what the hand changed and the program does not know yet, or has not answered.
   // start, long: the same for where the video starts in the song and how long it is. films: what was fetched, by its key. soon: what is sent when the hand rests.
   desk(id) {
-    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, tool: null, words: 'hook', part: 0, clip: 0, zoom: 1, at: 0, turn: 0, sending: 0, played: 0, retry: 0, start: null, long: null, mine: {}, films: new Map(), soon: {}, touched: new Set(), shared: new Set(), dirty: new Set(), caps: {}, same: true, title: '', tags: [], kept: false, saved: false });
+    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, tool: null, along: null, words: 'hook', part: 0, clip: 0, zoom: 1, at: 0, turn: 0, sending: 0, played: 0, retry: 0, start: null, long: null, mine: {}, films: new Map(), soon: {}, touched: new Set(), shared: new Set(), dirty: new Set(), caps: {}, same: true, title: '', tags: [], kept: false, saved: false });
     return this.desks.get(id);
   },
   enter(v) {
     const d = this.d = this.desk(v.id);
-    Object.assign(d, { stamp: '', tool: null, zoom: 1, source: null, at: 0, drawn: '' });
+    Object.assign(d, { stamp: '', tool: d.along, zoom: 1, source: null, at: 0, drawn: '' });
     all('.err', $('r-edit')).forEach(e => e.remove()); this.menu(false); $('tl-box').scrollLeft = 0; show($('ed-held'), false);
     this.tab = this.tab || PLATFORMS[0]; $('ed-tag').value = '';
     const el = $('ed-video'); el.pause(); el.removeAttribute('src'); el.removeAttribute('poster'); el.load(); show($('ed-still'), false);
@@ -2144,7 +2145,7 @@ const editor = {
     if (this.back === 'review') R.batch = v.batch_id;
   },
   leave() {
-    const d = this.d; letGo(); this.d = null; this.going = null; this.stop(); clearTimeout(this.timer); this.forget = setTimeout(() => { this.song = null; }, 60000);
+    const d = this.d; letGo(); this.d = null; this.going = null; this.stop(); clearTimeout(this.timer); this.forget = setTimeout(() => { this.song = null; }, 60000); d.along = null;
     this.tidy(d, 1);
     if (!videoOf(d.id)) return this.desks.delete(d.id); // deleted: there is nothing left to save
     this.keep(d).then(again => again && toast("Saved. I'm making the full version now."), e => toast(`Not saved yet: ${e.message}`));
@@ -2153,8 +2154,8 @@ const editor = {
   /* ----- what is open: one tool, or nothing. Everything on the page that is about "the one that is chosen" follows from d.tool ----- */
   can(d, tool) { // what was approved cannot change any more: then there is only the caption to read and the cover to see
     const v = videoOf(d.id), locked = onCalendar(v); if (locked && !['caption', 'cover'].includes(tool)) return false; return tool === 'caption' || (tool === 'cover' ? planned(v) : tool === 'text' ? !!d.view || !planned(v) : tool === 'song' ? !!d.view && !!songOf(v.song_id)?.analysis?.duration : !!d.view); },
-  use(tool, which) {
-    const { d } = this, was = d.words, from = d.tool; if (tool && !this.can(d, tool)) return;
+  use(tool, which, along) { // along: it was open on the video before, and the line stays at the start
+    const { d } = this, was = d.words, from = d.tool; if (tool && !this.can(d, tool)) return; d.along = null;
     if (tool === 'text') d.words = which ?? (this.wordsOf(d).trim() ? was : d.view?.texts.find(t => this.wordsOf(d, t.id).trim())?.id ?? 'hook');
     if (tool === 'cuts') { d.part = which ?? this.partAt(d); if (which != null) this.sub.cuts = 'part'; }
     if (tool === 'clips') { d.clip = which ?? this.clipAt(d); if (which != null) this.sub.clips = 'clip'; }
@@ -2163,7 +2164,7 @@ const editor = {
     if (from !== tool && (from === 'clips' || from === 'cuts')) { d.zoom = 1; $('tl-box').scrollLeft = 0; } // the whole video again
     this.paint();
     this.closeUp(d);
-    if (tool === 'text' || tool === 'art') this.bring(d, tool === 'art' ? 'art' : d.words);
+    if (!along && (tool === 'text' || tool === 'art')) this.bring(d, tool === 'art' ? 'art' : d.words);
     if (tool === 'cover' && from !== 'cover') { d.before = d.at; this.stop(); this.toCover(d); }
     else if (from === 'cover' && tool !== 'cover' && !this.playing && d.before != null) { this.seek(d.before); d.before = null; }
   },
@@ -2248,7 +2249,7 @@ const editor = {
     const { turn } = d;
     try { const view = await call('GET', `/api/videos/${d.id}/edit`); if (turn !== d.turn || d.sending) return; d.view = view; d.why = ''; }
     catch (e) { if (turn === d.turn && e.status) { d.view = null; d.why = e.message; } }
-    if (d === this.d) { this.paint(); this.follow(d); }
+    if (d === this.d) { const { along } = d; d.along = null; if (along && this.can(d, along)) { d.tool = null; this.use(along, undefined, true); } else this.paint(); this.follow(d); }
   },
   // While a film is being made: ask how far it is, then fetch it whole, so that it plays on even when the program throws it away.
   follow(d) {
@@ -2324,7 +2325,7 @@ const editor = {
     if (ready.length < list.length) toast(`${plural(list.length - ready.length, 'video')} didn't work. You find ${list.length - ready.length === 1 ? 'it' : 'them'} in Review.`);
     R.batch = videoOf(d.id).batch_id; P.only = only || null; go('review/post');
   },
-  step(by) { const list = setOf(this.d.id), v = list[list.findIndex(x => x.id === this.d.id) + by]; if (v) go('review/edit/' + encodeURIComponent(v.id)); },
+  step(by) { const list = setOf(this.d.id), v = list[list.findIndex(x => x.id === this.d.id) + by]; if (v) { this.desk(v.id).along = this.d.tool; go('review/edit/' + encodeURIComponent(v.id)); } }, // what is open stays open
   async share(btn) {
     const d = this.d, what = btn.dataset.share, others = this.ahead(d).filter(v => v.id !== d.id), n = others.length + 1, mine = this.wordsOf(d, 'hook').trim();
     const own = what === 'words' ? others.filter(v => v.hook && v.hook !== mine).length : 0;
@@ -2617,7 +2618,7 @@ const editor = {
     this.takeWords(d, v);
     if (!this.exists(d, d.words)) d.words = 'hook';
     if (d.view) { d.clip = between(0, d.clip, d.view.segments.length - 1); d.part = between(0, d.part, this.parts(d).length - 1); }
-    if (d.tool && !this.can(d, d.tool)) d.tool = null;
+    if (d.tool && !this.can(d, d.tool) && (locked || !d.along)) d.tool = null;
     for (const some of ['paintHead', 'paintTools', 'fit', 'paintPicture', 'paintLayers', 'paintCuts', 'paintSong', 'paintWords', 'paintGrades', 'paintCover', 'paintShare', 'say']) safely(() => this[some](d, v, locked)); // one that breaks does not take the others with it
     this.onward();
   },
@@ -2636,7 +2637,7 @@ const editor = {
     attr($('r-edit'), 'data-locked', locked);
   },
   paintTools(d, v, locked) { // which tool is open, and which can be
-    const { tool } = d; attr($('r-edit'), 'data-tool', tool); show($('ed-panel'), tool);
+    const { tool } = d; attr($('r-edit'), 'data-tool', tool); show($('ed-panel'), tool); const wait = !!tool && !this.can(d, tool); if ($('ed-panel').inert !== wait) $('ed-panel').inert = wait; // the next video is still coming
     for (const b of all('[data-tool]', $('r-edit'))) { const { tool: its } = b.dataset, on = its === tool; attr(b, 'data-on', on); attr(b, 'aria-expanded', on ? 'true' : 'false'); attr(b, 'aria-controls', 'ed-panel'); b.disabled = !this.can(d, its); }
     for (const its in PANELS) show($(PANELS[its]), its === tool);
     for (const its in this.sub) pick('sub-' + its, this.sub[its]); attr($('ed-words'), 'data-sub', this.sub.text);
