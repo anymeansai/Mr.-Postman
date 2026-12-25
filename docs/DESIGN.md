@@ -319,6 +319,13 @@ The guide has one way for everybody: a new project, External, the person's own e
 A window (pywebview) around the same screen. It starts the program as a second process (`--serve`), so a stuck window never interrupts an upload, and joins one that is already running.
 Closing the window closes the program, but asks first while posts still have to be handed over or taken back. `build.sh` makes the .dmg; `check.sh` installs it like a person would and runs `try_it.py`, which makes a real video with it.
 
+## The Android app (`postman/androidapp.py`, `android/`)
+
+The same program in a service, its page in a window. How it is installed, built and released: `android/README.md`.
+- Once a day while a post waits (here, at Zernio or at its platform), Android starts it for a moment: `visit()` reads everything again, hands over what is due, uploads waiting videos again, and closes, after 8 minutes at the latest. It tells the phone with `daily(bool)` whether there is a reason to. If it was away for more than 3 days while something waited, the line "open me once a week" shows after all.
+- The logins come over in one QR code (`logins.py`, at most 1500 characters): checked strictly, held in memory until the person has said yes, then saved in one write. Never posts, videos or songs: each is on the calendar of one device only.
+- Two copies: `...app` with the key for good, `...dev` for trying, which looks for a free port 100 further on.
+
 ## The screen (`postman/ui/index.html`)
 One self-contained file with exactly one inline script and one `__TOKEN__`. It asks for `/api/state` every few seconds and only touches what changed. The Mac shows it in Safari's engine, 16 and up: use nothing newer.
 The way through: song, beat, clips, make, then the editor opens by itself with the video in it, Next, where and when, post. Every step has a good answer already: somebody who changes nothing presses Next.
