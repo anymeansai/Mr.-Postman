@@ -46,10 +46,13 @@ def picture(name):
 
 
 def until(true, seconds, what, pause=.3):
-    end = time.monotonic() + seconds
+    end, look = time.monotonic() + seconds, time.monotonic() + 3
     while True:
         if found := true():
             return found
+        if time.monotonic() > look:
+            calm()
+            look = time.monotonic() + 3
         if time.monotonic() > end:
             picture(f"no {re.sub('[^a-zA-Z ]', '', what)[:40]}")
             print("on the screen:", on_top(), *(n[0] for n in nodes() if n[0].strip("|")), sep="\n  ")
@@ -72,15 +75,17 @@ def nodes():
         if len(box) == 4:
             words = f"{node.get('text', '')}|{node.get('content-desc', '')}|{node.get('resource-id', '')}"
             found.append((words, (box[0] + box[2]) // 2, (box[1] + box[3]) // 2, node.get("class", ""), box))
-    # A freshly started emulator is sometimes too slow for itself and says so on top of everything. Never waved away for our app.
-    slow = [n[0] for n in found if "isn't responding" in n[0]]
-    if slow and "Mr. Postman" not in slow[0]:
-        print("the emulator:", slow[0])
-        wait = next(n for n in found if "aerr_wait" in n[0])
-        shell(f"input tap {wait[1]} {wait[2]}")
-        time.sleep(2)
-        return nodes()
     return found
+
+
+def calm():
+    """A freshly started emulator is sometimes too slow for itself and says so on top of everything. Never waved away for our app."""
+    said = shell("dumpsys window windows | grep -m1 'Not Responding' || true")
+    if said and APP not in said:
+        print("the emulator:", said)
+        for wait in find("aerr_wait"):
+            shell(f"input tap {wait[1]} {wait[2]}")
+            time.sleep(1)
 
 
 def find(words):
@@ -142,6 +147,7 @@ class Page:
         time.sleep(.4)
         x, y, much = until(spot, seconds, f"being able to touch {what}")
         left, top = self.place()
+        calm()
         shell(f"input tap {left + x * much:.0f} {top + y * much:.0f}")
         time.sleep(.6)
 
@@ -211,7 +217,7 @@ class Phone(test_whole.Program):
     def launch(self):
         self.process = self.process or Process(self)
         shell(f"am start -W -n {APP}/io.github.anymeansai.mrpostman.Screen" if self.window else
-              f"am start-foreground-service -n {APP}/io.github.anymeansai.mrpostman.Program")
+              f"am start-foreground-service --include-stopped-packages -n {APP}/io.github.anymeansai.mrpostman.Program")
 
     def open_page(self):
         def there():

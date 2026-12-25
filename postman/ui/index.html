@@ -640,10 +640,10 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
         <button class="btn big" id="b-yes"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Sounds right</button>
         <div class="lights" id="b-lights" aria-hidden="true" style="margin-left:auto"><i>1</i><i>2</i><i>3</i><i>4</i></div>
       </div>
-      <p class="small dim">Drag the wave to move through the song. Pinch or Cmd + scroll to zoom in.<span id="b-glow" hidden> The glow shows where the song is busy.</span></p>
+      <p class="small dim">Drag the wave to move through the song. Pinch<span class="on-mac"> or Cmd + scroll</span> to zoom in.<span id="b-glow" hidden> The glow shows where the song is busy.</span></p>
       <fieldset class="tight">
         <legend class="label" style="margin-bottom:4px">Clicks not on the beat?</legend>
-        <p class="small" style="margin-bottom:6px">Drag the yellow 1 onto the first drum of a bar. Hold Option to stop it jumping to loud hits. Or put the white line there and press Beat 1 is here.</p>
+        <p class="small" style="margin-bottom:6px">Drag the yellow 1 onto the first drum of a bar. <span class="on-mac">Hold Option to stop it jumping to loud hits. </span>Or put the white line there and press Beat 1 is here.</p>
         <div class="fix">
           <button class="btn two" id="b-tap">Beat 1 is here</button>
           <button class="btn" id="b-drop">Drop is here</button>
@@ -2308,7 +2308,7 @@ const editor = {
       this.draw(el, song); this.place(el);
     });
     const none = !$('ed-things').firstChild;
-    txt($('ed-hint'), onCalendar(videoOf(d.id)) ? 'Press the picture to play it' : none ? 'Space plays and stops' : 'Press a text on the video to move it');
+    txt($('ed-hint'), onCalendar(videoOf(d.id)) ? 'Press the picture to play it' : none ? document.documentElement.dataset.on === 'phone' ? 'Press the arrow to play it' : 'Space plays and stops' : 'Press a text on the video to move it');
     this.live();
   },
   draw(el, song) { // its picture, as sharp as needed. The old one stays until the new one is there, and while the hand pulls at it
