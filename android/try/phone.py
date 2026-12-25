@@ -260,8 +260,14 @@ class Phone(test_whole.Program):
     def fetch(self):
         """Its folders, so that the test finds the files where a computer has them."""
         for here, there in ((self.home, "home"), (self.data, "data")):
-            shutil.rmtree(here, ignore_errors=True)
-            adb("pull", f"{FILES}/{there}", here)
+            for again in range(5):  # the app goes on meanwhile: a file that it throws away in the middle of this ends the whole copy
+                shutil.rmtree(here, ignore_errors=True)
+                try:
+                    adb("pull", f"{FILES}/{there}", here)
+                    break
+                except AssertionError as e:
+                    if again == 4 or "No such file or directory" not in str(e):
+                        raise
 
     def videos(self, ids):
         try:
