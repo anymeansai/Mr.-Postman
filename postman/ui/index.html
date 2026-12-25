@@ -505,7 +505,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 .ed .cv-strip input[type=range] { position: absolute; inset: 0; width: 100%; height: 100%; } .ed .cv-strip input[type=range]:focus { outline: none; } .ed .cv-strip input[type=range]::-webkit-slider-runnable-track { height: 100%; background: none; } .ed .cv-strip input[type=range]::-webkit-slider-thumb { width: 34px; height: 62px; margin: 0; border-radius: 8px; border: 4px solid var(--hot); background: #ffd02e22; box-shadow: none; }
 
 @container (max-width: 700px) { .ed-all .word, .ed-hint { display: none; } .ed-turn { display: none !important; } .ed-inks { flex-basis: 292px; margin-left: 2px; } .ed-inks label { padding-inline: 2px; } .ed-chips button, .ed-chips span { padding-inline: 9px; } .ed-first { gap: 6px; } #ed-tabs span { padding-inline: 8px; } .ed-first .ed-cap { font-size: .9rem; } }
-.ed-when > .ed-cap { display: grid; line-height: 1.2; } .ed-when #tl-when { font-size: .8rem; } @container (min-width: 480px) and (max-width: 740px) { .ed-line.ed-when { gap: 8px; } .ed-when .ed-chips button { padding-inline: 7px; font-size: .86rem; } .ed-when .ed-chips { gap: 4px; } }
+.ed-when > .ed-cap { display: grid; line-height: 1.2; } @container (min-width: 480px) { .ed-when .ed-chips { flex: 1; flex-wrap: nowrap; } .ed-when .ed-chips button { min-width: 0; padding-block: 2px; white-space: normal; text-wrap: balance; } } /* with wider letters a button gets two short lines, and the row stays one row */ .ed-when #tl-when { font-size: .8rem; } @container (min-width: 480px) and (max-width: 740px) { .ed-line.ed-when { gap: 8px; } .ed-when .ed-chips button { padding-inline: 7px; font-size: .86rem; } .ed-when .ed-chips { gap: 4px; } }
 @container (min-width: 480px) and (max-width: 670px) { .ed-when > .ed-cap > span { display: none; } .ed-when > .ed-cap { width: 3.1rem; white-space: normal; } } @container (min-width: 480px) and (max-width: 620px) { .ed-when .ed-chips button { padding-inline: 5px; } .ed-when .ed-chips { gap: 3px; } }
 @container (min-width: 480px) and (max-width: 620px) { .ed-chips button, .ed-chips span { padding-inline: 7px; font-size: .86rem; } .ed-in .ed-chips, .ed-comes .ed-chips { gap: 4px; } .ed-comes, .ed-comes .ed-line { gap: 4px 6px; } .ed-comes .sw { font-size: .88rem; } }
 @media (min-width: 961px) and (min-height: 820px) {
@@ -857,7 +857,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
               <button class="of-art" data-tool="art"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg><span>Artwork</span></button>
             </div>
             <div class="tl-box" id="tl-box"><div class="tl-in" id="tl-in">
-              <div class="tl-song of-song" id="tl-song"><canvas class="tl-wave" id="tl-wave" role="slider" tabindex="0" aria-label="Place in the video" aria-valuemin="0"></canvas><button class="tl-drop" id="tl-drop" title="Play from the drop" aria-label="Play from the drop" hidden>DROP</button></div>
+              <div class="tl-song of-song" id="tl-song"><canvas class="tl-wave" id="tl-wave" role="slider" tabindex="0" aria-label="Place in the video" aria-valuemin="0"></canvas><button class="tl-drop" id="tl-drop" tabindex="0" title="Play from the drop" aria-label="Play from the drop" hidden>DROP</button></div>
               <div class="tl-pics of-clips" id="tl-pics" role="listbox" aria-orientation="horizontal" aria-label="Clips"></div>
               <div class="tl-speed of-cuts" id="tl-speed" role="group" aria-label="Cuts in each part"></div>
               <div class="tl-lanes" id="tl-lanes"></div>
@@ -2423,9 +2423,13 @@ const editor = {
   stop() { // also what is still to come: a film that gets ready later does not start by itself
     const { on, d } = this, el = $('ed-video'); if (!on) return el.pause();
     on.d.at = Math.min(this.clock(), this.seconds(on.d)); this.on = null; this.hush(); cancelAnimationFrame(this.raf); el.pause(); el.playbackRate = 1; el.muted = false;
-    if (el.readyState && Math.abs(el.currentTime - on.d.at) > 0.04 && on.d.at < el.duration) el.currentTime = on.d.at;
+    this.justStopped = { d: on.d, until: performance.now() + 600 }; this.toLine();
     playButtons(); clearTimeout(this.rest); this.rest = setTimeout(() => { if (!this.on && !beat.playing) beat.ctx?.suspend().catch(() => {}); }, 20000); // or the Mac never goes to sleep
     if (d && d.id === editing()) this.paint();
+  },
+  toLine() { // the picture of the place where the line stands. Safari's film runs on for a moment after it was stopped, so this is looked at again then
+    const r = this.justStopped, el = $('ed-video'); if (!r || this.on || r.d !== this.d || r.d.sliding || performance.now() > r.until) return void (this.justStopped = null);
+    if (el.readyState && !el.seeking && Math.abs(el.currentTime - r.d.at) > 0.04 && r.d.at < el.duration) el.currentTime = r.d.at;
   },
   seek(t) { // silent when it is stopped, and when it plays it goes on from there
     const { d, on } = this, el = $('ed-video'); if (!d) return;
@@ -3334,13 +3338,14 @@ const eachPicture = (_, { mediaTime }) => { editor.shown = mediaTime; film.reque
 film.requestVideoFrameCallback?.(eachPicture);
 film.onplay = () => { if (!film.seeking) show($('ed-still'), false); editor.last_t = film.currentTime; if (!editor.on && editor.d && !film.paused) { editor.begin(editor.d, film.currentTime, null); editor.on.film = true; } }; // begun with a key for music
 film.onpause = () => {
+  editor.toLine();
   const { on, d } = editor; if (!on?.film || film.ended || !film.paused || film.readyState < 2) return;
   if (performance.now() - on.over < 700 && editor.sing(d, film.currentTime)) { on.noFilm = film.muted = true; film.play().catch(() => {}); return; } // Safari stops a video that it does not want to be heard: then the song has the sound to the end
   editor.stop(); // that same key, or headphones that were pulled out
 };
 film.onended = () => { if (editor.on?.film) editor.finished(); };
 film.onseeking = () => { editor.last_t = Infinity; };
-film.ontimeupdate = () => { // only what really played counts as watched: no jump along the timeline, no film from before the change, and one part heard five times is one part
+film.ontimeupdate = () => { editor.toLine(); // only what really played counts as watched: no jump along the timeline, no film from before the change, and one part heard five times is one part
   const { d, on } = editor, t = film.currentTime, by = t - editor.last_t; editor.last_t = t; if (!d?.source || film.paused || by <= 0 || by > 1.5) return;
   const v = videoOf(d.id), whole = d.source === `file ${version(v)}`; if (whole || editor.fits(d)) {
     d.played ||= new Set(); for (let n = Math.floor((t - by) * 4); n <= t * 4; n++) d.played.add(n);
@@ -3394,7 +3399,7 @@ function release(e, keep) {
 addEventListener('pointerup', e => release(e, true)); addEventListener('pointercancel', e => release(e, false));
 $('tl-in').addEventListener('dblclick', e => { const id = e.target.closest('.tl-bar')?.dataset.id; if (id && id !== 'art' && !onCalendar(videoOf(editor.d.id))) editor.type(id); });
 $('tl-in').addEventListener('click', e => {
-  const pic = e.target.closest('.tl-pic'), part = e.target.closest('.tl-part'), bar = e.target.closest('.tl-bar'), { d } = editor; if (!d?.view || e.target.closest('.tl-edge, .tl-drop, .tl-none')) return;
+  const pic = e.target.closest('.tl-pic'), part = e.target.closest('.tl-part'), bar = e.target.closest('.tl-bar'), { d } = editor; if (!d?.view || e.ctrlKey && isMac || e.target.closest('.tl-edge, .tl-drop, .tl-none')) return; // with Ctrl it is the other button of a Mac
   if (bar) { if (!slid && editor.held(d) !== bar.dataset.id) editor.use(toolOf(bar.dataset.id), bar.dataset.id); return; } // with a finger: the first tap takes hold of it
   if (part) { const i = Number(part.dataset.i); if (!e.detail && editor.playing && editor.on.until != null && d.tool === 'cuts' && d.part === i) return editor.stop(); /* the same key again stops it */ editor.use('cuts', i); return editor.playPart(i); }
   if (e.target === $('tl-wave')) { if (e.detail && !slid && (!editor.playing || editor.on.until != null)) editor.playFrom(placeAt(e)); return; } // when it plays, it is there already

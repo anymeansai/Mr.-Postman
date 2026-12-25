@@ -487,7 +487,8 @@ STORY = r"""
 const chosen = require('playwright')[process.argv[3]], assert = require('assert'), base = process.argv[2];
 (async () => {
   const browser = await chosen.launch(), page = await browser.newPage({ viewport: { width: 1280, height: 860 }, locale: 'en-US' }), wrong = [];
-  page.setDefaultTimeout(20000); page.on('pageerror', e => wrong.push(e.message)); page.on('request', r => r.url().endsWith('/api/trouble') && wrong.push('the page says that it broke: ' + r.postData()));
+  // Safari tells about it when the page needs a second look at its sizes. That is no error, but it has to come to rest: test_every_row_can_be_seen_on_a_low_window
+  page.setDefaultTimeout(20000); page.on('pageerror', e => /^ResizeObserver loop/.test(e.message) || wrong.push(e.message)); page.on('request', r => r.url().endsWith('/api/trouble') && wrong.push('the page says that it broke: ' + r.postData()));
   const away = new Set(); page.on('request', r => away.add(r)); for (const e of ['requestfinished', 'requestfailed']) page.on(e, r => away.delete(r));
   const calm = async () => { await page.evaluate(() => { const ask = window.fetch; window.fetch = (where, how) => how?.method && how.method !== 'GET' ? ask(where, how) : new Promise(() => {}); }); for (let n = 0; n < 60 && away.size; n++) await page.waitForTimeout(50); }; // before leaving the page: Safari calls it an error when that cuts off a request. So it asks for nothing new, and what is under way ends first
   const reload = async () => { await calm(); await page.reload(); await page.waitForFunction(() => S); };
@@ -2328,9 +2329,9 @@ def test_the_video_shows_what_is_typed_at_once(pretend):
     """The text on the video follows the typing. The old picture stays until the new one is there, and no new film is made for it."""
     edit(pretend, r"""
   await art(); await open('v0'); await ready(); await tool('text'); await page.waitForFunction(() => all('#ed-style img').length === 6 && all('#ed-style img').every(i => i.naturalWidth)); const asks = []; page.on('request', r => /edit\/film|text\.png/.test(r.url()) && asks.push(r.url()));
-  await page.route('**/api/text.png?*', async r => { await new Promise(ok => setTimeout(ok, 250)); await r.continue(); }); const top = async () => { const b = await spot(); return b.y - b.h / 2 - b.top; }, before = await top(), old = await page.evaluate(() => editor.onTop('hook').img.src);
+  let go; const typed = new Promise(ok => { go = ok; }); await page.route('**/api/text.png?*', async r => { await typed; await r.continue(); }); /* until the typing is done, however long that takes */ const top = async () => { const b = await spot(); return b.y - b.h / 2 - b.top; }, before = await top(), old = await page.evaluate(() => editor.onTop('hook').img.src);
   await page.evaluate(() => { window.holes = 0; const look = () => { const img = editor.onTop('hook')?.img; if (!img?.isConnected || !img.naturalWidth) holes++; if (!window.done) requestAnimationFrame(look); }; look(); });
-  await page.click('#ed-hook'); await page.keyboard.press('End'); await page.keyboard.type(' again', { delay: 30 }); assert.equal(await page.evaluate(() => editor.onTop('hook').img.src), old, 'gone before the new one was there');
+  await page.click('#ed-hook'); await page.keyboard.press('End'); await page.keyboard.type(' again', { delay: 30 }); await page.waitForTimeout(250); assert.equal(await page.evaluate(() => editor.onTop('hook').img.src), old, 'gone before the new one was there'); go();
   await page.waitForFunction(() => /text=words\+0\+again&/.test(editor.onTop('hook').img.src)); assert(asks.length <= 4, 'a picture for every letter: ' + asks.length); const one = await spot();
   await page.keyboard.press('Enter'); await page.keyboard.type('and a second line'); await page.waitForFunction(() => /second\+line&/.test(editor.onTop('hook').img.src)); const two = await spot(); assert(two.h > one.h * 1.5, 'no second line'); near(await top(), before, 2, 'the first line moved');
   await gets({ text: 'hook', set: { text: 'words 0 again\nand a second line' } }); near(await top(), before, 2, 'it moved when the answer came'); near((await spot()).h, two.h, 2); assert.deepEqual([await page.evaluate(() => { done = true; return holes; }), asks.filter(a => /film/.test(a))], [0, []]);
@@ -3087,7 +3088,7 @@ def test_play_in_the_timeline_moves_the_line_and_the_film(pretend, cover):
   const goesOn = async (from, why) => page.waitForFunction(f => $('tl-head').getBoundingClientRect().left > f.line + 8 && $('ed-video').currentTime > f.film + 0.3 && editor.d.at > f.at + 0.3 && !$('ed-video').paused, from).catch(async () => { throw new Error(`${why}: it stands still, ${JSON.stringify([from, await now()])}`); });
   for (const [name, half] of every) {
     await tool(name, half); const late = ['art', 'text'].includes(name); await page.evaluate(at => editor.seek(at), late ? 10.9 : 2); const from = await now(); await page.click('#tl-play'); await goesOn(from, name); if (!late) await goesOn(await now(), name + ', a moment later'); assert.equal(await page.innerText('#tl-play'), 'Stop');
-    await page.click('#tl-play'); await page.waitForFunction(() => $('ed-video').paused && !editor.playing); const still = await now(); await page.waitForTimeout(150); assert.deepEqual(await now(), still, name + ': it goes on'); near(still.film, still.at, 0.06, name + ': the picture is not where the line is'); near(await line(), still.at, 0.06, name + ': the line'); assert.equal(await clock(), '0:' + String(Math.floor(still.at)).padStart(2, '0')); assert.equal(await page.evaluate(() => editor.d.tool), name);
+    await page.click('#tl-play'); await page.waitForFunction(() => $('ed-video').paused && !editor.playing); await page.waitForFunction(() => !$('ed-video').seeking && Math.abs($('ed-video').currentTime - editor.d.at) < 0.06, null, { timeout: 2000 }).catch(() => 0); const still = await now(); await page.waitForTimeout(150); assert.deepEqual(await now(), still, name + ': it goes on'); near(still.film, still.at, 0.06, name + ': the picture is not where the line is'); near(await line(), still.at, 0.06, name + ': the line'); assert.equal(await clock(), '0:' + String(Math.floor(still.at)).padStart(2, '0')); assert.equal(await page.evaluate(() => editor.d.tool), name);
   }
 """, cover=cover)
 
@@ -3191,6 +3192,9 @@ def test_every_row_can_be_seen_on_a_low_window(pretend):
     if (n > 1) { await page.click('#tl-add'); await page.waitForFunction(n => editor.d.view.texts.length === n, n); }
     for (const [width, height] of [[1280, 860], [1280, 720], [1100, 692]]) { await page.setViewportSize({ width, height }); await page.waitForFunction(() => $('tl-rows').scrollHeight <= $('tl-rows').clientHeight, null, { timeout: 3000 }).catch(() => assert.fail(`${n} texts at ${width}x${height}: a row is cut off`)); }
   }
+  // the letters of a Mac are a little wider than the ones here
+  await page.setViewportSize({ width: 961, height: 700 }); await page.addStyleTag({ content: '.ed * { letter-spacing: .3px; }' }); await page.waitForTimeout(100); assert.deepEqual(await page.evaluate(() => [$('ed-panel').scrollHeight <= $('ed-panel').clientHeight + 1, new Set(all('#ed-words .ed-chips button').map(b => b.getBoundingClientRect().top)).size, all('#ed-words .ed-chips button').every(b => b.scrollWidth <= b.clientWidth)]), [true, 1, true], 'the buttons for when it shows do not fit');
+  await ready(); assert.equal(await page.evaluate(async () => { const nap = ms => new Promise(ok => setTimeout(ok, ms)); await nap(300); let times = 0; const fit = editor.fit; editor.fit = function (d) { times++; return fit.call(this, d); }; $('r-edit').style.paddingRight = '40px'; await nap(300); const some = times; await nap(400); delete editor.fit; editor.fit = fit; return some > 0 && times === some; }), true, 'the sizes never come to rest');
 """)
 
 
@@ -3287,7 +3291,7 @@ def test_going_back_on_a_phone_closes_what_is_open(pretend):
   const back = () => p.evaluate(() => phoneBack()); await p.tap('#ed-bar [data-tool=cuts]'); assert.equal(await back(), true); assert.equal(await tool_(), null); assert.equal(await p.where(), home); assert.equal(await back(), true); await p.waitForFunction(() => here === '#review'); assert.equal(await back(), true); await p.waitForFunction(() => here === '#make'); while (await p.evaluate(() => !!M.song)) assert.equal(await back(), true); assert.equal(await back(), false);
   await p.close(); // with a mouse the list of pages stays as it is
   await open('v0'); await ready(); const many = await page.evaluate(() => history.length); await tool('text'); await tool(null); assert.equal(await page.evaluate(() => history.length), many);
-""")
+""", "chromium")  # the engine of the phone, and the only one that takes more than one finger
 
 
 def test_fingers_on_the_phone(pretend):
@@ -3307,7 +3311,7 @@ def test_fingers_on_the_phone(pretend):
   await p.finger('touchStart', [rx - 30, ry]); await p.finger('touchStart', [rx - 30, ry], [rx + 30, ry]); for (let i = 1; i <= 8; i++) await p.finger('touchMove', [rx - 30 - i * 8, ry], [rx + 30 + i * 8, ry]); await p.finger('touchEnd'); const zoom = await p.evaluate(() => editor.d.zoom); assert(zoom > 2, 'two fingers on the rows: ' + zoom); assert.equal(await p.evaluate(() => visualViewport.scale), 1, 'the whole page got bigger');
   await p.evaluate(() => { $('tl-box').scrollLeft = 0; editor.seek(0.1); }); await p.tap('#tl-play'); await p.waitForFunction(() => editor.playing && editor.d.at > 0.4); const [cx, cy] = await p.middle('#tl-box'); await p.finger('touchStart', [cx + 60, cy]); for (let i = 1; i <= 10; i++) { await p.finger('touchMove', [cx + 60 - i * 18, cy]); await p.waitForTimeout(16); } await p.finger('touchEnd'); await p.waitForTimeout(500);
   const left = await p.evaluate(() => $('tl-box').scrollLeft); assert(left > 60, 'the rows went back to the line at once: ' + left); assert(await p.evaluate(() => editor.playing), 'it stopped'); await p.tap('#tl-play');
-""")
+""", "chromium")  # the engine of the phone, and the only one that takes more than one finger
 
 
 def test_the_text_tool_on_a_phone(pretend):
@@ -3321,7 +3325,7 @@ def test_the_text_tool_on_a_phone(pretend):
     // the box for a new tag is there without looking for it, also when there are a lot of them
     await p.tap('#ed-bar [data-tool=caption]'); await p.check('[name=sub-caption][value=youtube]', { force: true }); await p.evaluate(() => { editor.d.tags = Array.from({ length: 18 }, (_, i) => 'some tag ' + i); editor.paint(); }); await p.waitForTimeout(150); assert(await p.evaluate(() => { const r = $('ed-tag').getBoundingClientRect(), t = $('ed-tags').getBoundingClientRect(); return r.width > 90 && r.top >= t.top && r.bottom <= t.bottom && document.elementFromPoint(r.left + 20, r.top + r.height / 2) === $('ed-tag'); }), 'the box for a new tag is out of sight'); await calmOf(p);
   }
-""".replace("await calmOf(p)", "await p.close()"))
+""".replace("await calmOf(p)", "await p.close()"), "chromium")  # the engine of the phone, and the only one that takes more than one finger
 
 
 def test_a_new_video_can_be_heard_before_its_film_is_there(pretend):
@@ -3412,11 +3416,12 @@ def test_what_is_pressed_in_the_meantime_counts(pretend):
 
 def test_small_things_that_hands_do(pretend):
     edit(pretend, r"""
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })); await reload(); assert(await page.evaluate(() => isMac)); // on every computer that tests this
   await art(); await open('v0'); await ready(); const wave = await page.locator('#tl-wave').boundingBox(), y = wave.y + wave.height / 2, plays = () => page.evaluate(() => editor.playing);
   // a press that shakes a little is still a press
   await page.mouse.move(wave.x + 200, y); await page.mouse.down(); await page.mouse.move(wave.x + 205, y + 2, { steps: 3 }); await page.mouse.up(); await page.waitForTimeout(150); assert(await plays(), 'five pixels made a drag of it'); await page.evaluate(() => editor.stop());
   // Ctrl and a press is the other button of a Mac
-  await page.evaluate(() => editor.seek(0)); if (await page.evaluate(() => isMac)) { await page.keyboard.down('Control'); await page.mouse.click(wave.x + 300, y); await page.keyboard.up('Control'); assert(!await plays()); }
+  await page.evaluate(() => editor.seek(0)); await page.keyboard.down('Control'); await page.mouse.click(wave.x + 300, y); await page.keyboard.up('Control'); await page.waitForTimeout(150); assert(!await plays(), 'the other button plays');
   // the button came up outside the window: coming back without it moves nothing
   const bar = await page.locator('.tl-bar[data-id=hook]').boundingBox(); await page.mouse.move(bar.x + 100, bar.y + bar.height / 2); await page.mouse.down(); await page.mouse.move(bar.x + 140, bar.y + bar.height / 2, { steps: 3 }); await page.evaluate(() => { dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 0, clientX: 900, clientY: 300, bubbles: true })); }); assert.equal(await page.evaluate(() => !!pull), false, 'it still hangs on the mouse'); await page.mouse.up(); await page.waitForTimeout(200); assert.deepEqual(await sent(), []);
   // Space that is held down does not make it stutter
