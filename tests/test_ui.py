@@ -2730,7 +2730,7 @@ def test_nothing_is_heard_after_leaving(pretend):
 def test_a_refusal_goes_back_to_what_is_there(pretend):
     """The program says no: its sentence, the old start, and the song goes on in the old part."""
     hear(pretend, r"""
-  await open('v0'); await ready(); await has(); await answer('/api/videos/v0/edit', 409, { error: 'That part of the song is too short.' }); await forget(); await inSong(0.5); assert((await takes()).at(-1).song > 10); await seen('text=That part of the song is too short.'); await page.waitForFunction(() => { const h = heard(), now = h.songs[0] ?? h.film; return h.bar === 0 && h.songs.length + (h.film != null) === 1 && Math.abs(now - h.at - 0.213) < 0.15; }); assert(await page.evaluate(() => editor.playing));
+  await open('v0'); await ready(); await has(); await answer('/api/videos/v0/edit', 409, { error: 'That part of the song is too short.' }); await forget(); await inSong(0.5); assert((await takes())[0].song > 10, 'the press plays the new part'); await seen('text=That part of the song is too short.'); await page.waitForFunction(() => { const h = heard(), now = h.songs[0] ?? h.film; return h.bar === 0 && h.songs.length + (h.film != null) === 1 && Math.abs(now - h.at - 0.213) < 0.15; }); assert(await page.evaluate(() => editor.playing));
   const wrong = await page.evaluate(() => { const no = diary.filter(x => x.bar === 0 && x.songs.some(s => s - x.at > 5)); return no.length ? no.at(-1).c - no[0].c : 0; }); assert(wrong < 0.12, 'the part that was refused goes on: ' + wrong);
 """)
 
