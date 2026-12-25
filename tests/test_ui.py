@@ -715,6 +715,18 @@ def test_the_page_was_left_open_overnight(pretend):
 """)
 
 
+def test_today_late_in_the_evening(pretend):
+    """From 23:10 on the next half hour is tomorrow. The page then offered 18:00 for today, and refused it after the press."""
+    tell(pretend, DAYS + r"""
+  await some(1); await at('review'); await next(); const later = async (h, m) => { await page.clock.setFixedTime(new Date(2027, 0, 4, h, m)); await page.evaluate(() => { P.slots = {}; P.times = {}; P.mine = false; P.said = ''; P.when = 'schedule'; paint(); }); await press('2027-01-04'); };
+  await later(22, 50); assert.deepEqual([await days(), await times()], [['2027-01-04'], ['23:30']]);
+  await later(23, 12); assert.deepEqual([await days(), await times()], [['2027-01-04'], ['23:35']]);
+  await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#p-seen'); assert(await page.isEnabled('#p-go')); assert(!await page.isVisible('text=/already passed|gone by/'));
+  await later(23, 45); await count(/^Today is almost over\. Pick a later day\.$/); assert.deepEqual(await days(), ['2027-01-05']);
+  await page.evaluate(() => { P.said = ''; P.wish = { day: '2027-01-04', ids: [...P.only], count: 1 }; P.slots = {}; P.mine = false; paint(); }); assert.deepEqual(await days(), ['2027-01-05'], 'the day from the Calendar has no time left');
+""")
+
+
 def test_every_video_can_go_out_at_its_own_time(pretend):
     tell(pretend, DAYS + r"""
   await some(3); await at('review'); await next(); await page.selectOption('#tt-privacy', 'SELF_ONLY');

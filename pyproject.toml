@@ -1,11 +1,10 @@
 [project]
 name = "mr-postman"
-version = "1.2.1"
+version = "1.3.0"
 description = "Makes beat-synced promo videos from your song and posts them for you."
 requires-python = ">=3.12,<3.14"
 dependencies = [
   "numpy>=2.1",
-  "scipy>=1.14",
   "pillow>=11",
   "imageio-ffmpeg>=0.8.2",
   "httpx>=0.28",
@@ -17,7 +16,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "scipy>=1.14"]  # scipy: the tests compare postman/dsp.py with it
 # only for building the Mac app
 mac = ["pywebview>=6.2; sys_platform == 'darwin'", "pyinstaller>=6.22; sys_platform == 'darwin'", "dmgbuild>=1.6; sys_platform == 'darwin'"]
 

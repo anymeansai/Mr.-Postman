@@ -814,12 +814,14 @@ def test_a_full_disk_is_named(app):
     (video,) = app.videos(1)
     shown(app, video)
     database = app.engine.store._db
-    database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    database.execute(f"PRAGMA max_page_count = {database.execute('PRAGMA page_count').fetchone()[0]}")
+    with app.engine.store._lock:  # the program's own threads use the same connection, and wait for this lock like everybody
+        database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        database.execute(f"PRAGMA max_page_count = {database.execute('PRAGMA page_count').fetchone()[0]}")
     say = lambda *what: app.no(*what, status=500)
     assert "out of space" in say("POST", f"/api/videos/{video}/edit", {"transitions": ["cut"] * 9000})
     assert "out of space" in say("PATCH", f"/api/videos/{video}", {"captions": {"all": {"caption": "word " * 400}, "youtube": {"tags": ["tag " * 5] * 9}}})
-    database.execute("PRAGMA max_page_count = 100000")
+    with app.engine.store._lock:
+        database.execute("PRAGMA max_page_count = 100000")
     app.ok("POST", f"/api/videos/{video}/edit/save")
     ready(app, video)
 

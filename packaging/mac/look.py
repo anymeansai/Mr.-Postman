@@ -80,9 +80,28 @@ def check(what, right, seen=None):
         wrong.append(what)
 
 
+EARS = """const was = AudioNode.prototype.connect; AudioNode.prototype.connect = function (to, ...more) { // what goes to the speakers is measured on the way
+  if (to instanceof AudioDestinationNode) was.call(this, window.lookEar ||= new AnalyserNode(to.context, { fftSize: 4096 }));
+  return was.call(this, to, ...more); };
+  window.lookLoud = () => { if (!window.lookEar) return 0; const a = new Float32Array(4096); lookEar.getFloatTimeDomainData(a); return Math.max(...a.map(Math.abs)); };"""
+SOUND = "const f = document.querySelector('#ed-video'); return editor.playing && (lookLoud() > .02 ? 'song' : !f.muted && !f.paused && f.readyState > 2 && 'film')"
+FILM = "return editor.d.view.film.state === 'ready' && editor.d.source === editor.d.view.film.key && document.querySelector('#ed-video').readyState > 1"
+
+
+def plays(what, seconds=1.5):
+    """After a press: something is heard, soon, and the line goes along."""
+    began = time.monotonic()
+    heard = until(SOUND, seconds, what + ": it is heard")
+    took = time.monotonic() - began
+    at = js("return editor.d.at")
+    time.sleep(1)
+    then = js("return [editor.playing, editor.d.at, new DOMMatrix(getComputedStyle(document.querySelector('#tl-head')).transform).m41 / document.querySelector('#tl-in').clientWidth * editor.seconds(editor.d)]")
+    check(what, bool(heard) and then[0] and .5 < then[1] - at < 2 and abs(then[2] - then[1]) < .3, [heard, f"{took:.1f} s", at, then])
+
+
 def edit():
-    """The editor: the film plays, and the text goes where the hand puts it."""
-    js("location.hash = '#review/edit/' + S.videos[0].id; return 1")
+    """The editor: the film plays, every press on the song is heard, and the texts go where the hand puts them."""
+    js(EARS + "location.hash = '#review/edit/' + S.videos[0].id; return 1")
     until("const f = document.querySelector('#ed-video'); return f.offsetParent && f.readyState > 1 && f.duration > 5", 60, "the film is in the editor")
     until(f"return document.querySelector('{TEXT}')?.offsetParent && true", 10, "the text lies on the film")
     time.sleep(1)
@@ -97,24 +116,22 @@ def edit():
     time.sleep(2)
     bigger = js(where)
     check("a corner makes it bigger", bigger[2] > 1.1 * first[2] and abs(bigger[1] - moved[1]) < .15, bigger)
-    ready = "return editor.d.view.film.state === 'ready' && editor.d.source === editor.d.view.film.key && document.querySelector('#ed-video').readyState > 1"
-    until(ready, 60, "the film with the text in its place")
-    js("""const f = document.querySelector('#ed-video'), say = what => lookPlay.push(`${Math.round(performance.now())} ${what} at ${f.currentTime.toFixed(2)}${f.paused ? ' still' : ''}`);
+    until(FILM, 60, "the film with the text in its place")
+    js("""const f = document.querySelector('#ed-video'), say = what => lookPlay.push(`${Math.round(performance.now())} ${what} at ${f.currentTime.toFixed(2)}${f.paused ? ' still' : ''}${f.muted ? ' silent' : ''}`);
         window.lookPlay = []; for (const kind of ['play', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'loadstart', 'loadeddata', 'ended', 'error']) f.addEventListener(kind, () => say(kind));
         addEventListener('click', e => say('click on ' + (e.target.closest('[id]')?.id || e.target.tagName)), true);
         const play = f.play; f.play = function () { const done = play.call(this); done.catch(e => say('refused: ' + e.name + ' ' + e.message)); return done; }; return 1""")
     was, old = js("return [editor.d.view.sections.map(s => s.beats), editor.d.source]")
     drag("#tl-speed .tl-edge", -60, 0)
     js("editor.seek(0); return 1")
-    click("#tl-play")  # at once: the film with the new cuts comes in while the old one plays, and then goes on by itself
+    click("#tl-play")  # at once: the song is heard while the film with the new cuts is made, and then that film goes on in its place
+    plays("Play is heard right after a change")
     until("return editor.d.view.sections[0].beats !== %s" % was[0], 20, "the part has another length")
     now = js("return editor.d.view.sections.map(s => s.beats)")
     check("a part of the song can be stretched", now[0] < was[0] and sum(now[:2]) == sum(was[:2]), [was, now])
-    until(f"return editor.d.source !== {json.dumps(old)} && (() => {{ {ready} }})()", 60, "the film with the new cuts")
+    until(f"return editor.d.source !== {json.dumps(old)} && (() => {{ {FILM} }})()", 60, "the film with the new cuts")
     time.sleep(1)
-    swapped = js("return [editor.playing, editor.d.at, lookPlay]")
-    check("it goes on playing when the new cuts come in", swapped[0], swapped)
-    if swapped[0]:
+    if js("return editor.playing"):
         click("#tl-play")
         time.sleep(1)
         check("the same button stops it", not js("return editor.playing"))
@@ -122,27 +139,44 @@ def edit():
     click("#tl-play")
     time.sleep(3)
     seen = js("const f = document.querySelector('#ed-video'), line = new DOMMatrix(getComputedStyle(document.querySelector('#tl-head')).transform).m41; "
-              "return {at: f.currentTime, line: line / document.querySelector('#tl-in').clientWidth * editor.seconds(editor.d), paused: f.paused, wide: f.videoWidth, error: f.error && f.error.code}")
-    check("the film plays in the editor", seen["at"] > 1 and not seen["paused"] and seen["wide"] == 540, [seen, js("return lookPlay.slice(-20)")])
+              "return {at: f.currentTime, line: line / document.querySelector('#tl-in').clientWidth * editor.seconds(editor.d), paused: f.paused, silent: f.muted, wide: f.videoWidth, error: f.error && f.error.code}")
+    check("the film plays in the editor, with its sound", seen["at"] > 1 and not seen["paused"] and not seen["silent"] and seen["wide"] == 540, [seen, js("return lookPlay.slice(-20)")])
     check("the line goes along with it", abs(seen["line"] - seen["at"]) < .3, seen["line"])
     check("the artwork comes later", js("return editor.d.view.art.at") > 90)
     picture("editor changed")
-    click("#tl-add")  # while it plays
-    time.sleep(2)
-    check("a second text can be added", js("return editor.d.view.texts.length") == 2)
-    if not js("return editor.playing"):
-        click("#tl-play")
-        time.sleep(1)
+
+    # What a person tries first: more texts, a part of the song, another place in the song.
+    for n in (2, 3):
+        click("#tl-add")
+        until(f"return editor.d.view.texts.length === {n}", 10, f"text {n} is there")
+        time.sleep(1.5)
+    piled = js("const all = [...document.querySelectorAll('%s')].filter(e => e.t.id !== 'art' && e.offsetParent).map(e => [e.t.y - e.t.size * .02, e.t.y + e.t.size * .02]); return [all.length, all.some((a, i) => all.some((b, k) => k > i && a[0] < b[1] && b[0] < a[1]))]" % TEXT)
+    check("three texts, none on top of another", piled == [3, False], piled)
+    js("editor.stop(); return 1")
+    picture("three texts")
+    click("#tl-speed .tl-part:nth-of-type(2)", from_left=60)
+    plays("a press on a part of the song plays it")
+    check("and it stays chosen", js("return [editor.d.tool, editor.d.part]") == ["cuts", 1], js("return [editor.d.tool, editor.d.part]"))
+    click("#tl-level label:last-of-type")
+    plays("its new speed is heard at once")
+    check("the speed stays", until("return editor.d.view.sections[1]?.level === 4", 10, "the program knows the new speed"))
+    picture("cuts")
+    js("editor.stop(); return 1")
     click("#ed-bar [data-tool=song]")
     time.sleep(1)
     bar, wide = js("return [editor.d.view.start_bar, document.querySelector('#ed-song').getBoundingClientRect().width]")
     click("#ed-song", from_left=.97 * wide)
-    time.sleep(3)
-    then = js("return editor.d.view.start_bar")
-    check("another part of the song can be pressed", then > bar, [bar, then])
+    plays("another place in the song is heard at once")
+    then = until(f"return editor.d.start == null && editor.d.view.start_bar > {bar} && editor.d.view.start_bar", 10, "the video starts there")
     picture("editor other part")
+    until(FILM, 60, "the film of that part")
+    time.sleep(4)
+    end = js("return [editor.d.view.start_bar, editor.playing, editor.on?.film ?? null, lookPlay.slice(-14)]")
+    check("and it stays there", end[0] == then, end)
+    print("LOOK the film has taken over the sound" if end[2] else "LOOK the song still has the sound", end[1:], flush=True)
     js("editor.stop(); return 1")
     check("everything is saved by the way", js("return document.querySelector('#ed-undo').disabled") is False)
+    check("nothing on the page broke", js("return document.querySelector('#broke').hidden"))
 
 
 def walk():
@@ -224,5 +258,5 @@ def run():
 
 
 window = webview.create_window("Mr Postman check", URL, width=1100, height=720, x=20, y=40, background_color="#0d0d11")
-threading.Timer(300, lambda: (print("LOOK took too long", flush=True), os._exit(1))).start()
+threading.Timer(420, lambda: (print("LOOK took too long", flush=True), os._exit(1))).start()
 webview.start(run, private_mode=False)

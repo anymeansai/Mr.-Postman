@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from .. import secrets
+from .. import DEVICE, secrets
 from . import base
 from .base import Lost, Outgoing, Progress, Publisher, PublishError, Reply, Result
 
@@ -189,7 +189,7 @@ class YouTube(Publisher):
     def disconnect(self) -> None:
         global _access
         refresh = secrets.get_json(LOGIN).get("refresh_token")
-        if refresh:
+        if refresh and DEVICE == "Mac":  # Google ends the logins of all devices then, so a phone only forgets its own
             try:  # tell Google too; if that fails the login is still gone from this computer
                 base.call("POST", REVOKE, data={"token": refresh})
             except Lost:

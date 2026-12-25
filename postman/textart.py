@@ -60,6 +60,9 @@ READABLE = 54
 OTHER_FONTS = (
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    # On a phone every kind of writing has a file of its own.
+    "/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSansHebrew-Bold.ttf", "/system/fonts/NotoNaskhArabic-Bold.ttf",
+    "/system/fonts/NotoSansCJK-Regular.ttc",
 )
 
 

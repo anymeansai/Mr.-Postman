@@ -24,6 +24,8 @@ class FFError(Exception):
 
 @lru_cache(maxsize=1)
 def exe() -> str:
+    if own := os.environ.get("MRPOSTMAN_FFMPEG"):  # the Android app brings one of its own
+        return own
     import imageio_ffmpeg
 
     try:

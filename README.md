@@ -20,7 +20,7 @@ To update, do the same with the newer download. Your songs and settings stay.
 1. **Song:** drop in a song and your cover art. Press play once to check the beat. If it is off, drag the wave or the yellow 1.
 2. **Clips:** use your own folder, pick them yourself, or type what stock clips should show. You see those first and leave out what you don't like.
 3. **Make:** 1 to 30 videos at once, 5 to 60 seconds long.
-4. **Change what you like:** the first video opens by itself. Drag the words and the artwork, stretch the slow and fast parts, swap clips, change colours, caption and cover. Your changes save by themselves.
+4. **Change what you like:** the first video opens by itself. Press Play, or any place in the song, to hear it. The tools for text, artwork, song, cuts, clips, filter, caption and cover are at the bottom. Drag the words and the artwork on the video. Your changes save by themselves.
 5. **Next: where and when:** pick the places, then post right now or press the days you want in the calendar.
 
 Nothing goes out until you have watched it and pressed the last button.

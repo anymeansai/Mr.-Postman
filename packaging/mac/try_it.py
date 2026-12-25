@@ -2,6 +2,7 @@
 
 check.sh runs this while the app is open. The song and the clips are made up here; everything they add is removed again.
 """
+import os
 import re
 import sys
 import tempfile
@@ -29,8 +30,9 @@ def until(true, seconds, what):
     sys.exit(f"{what} did not happen within {seconds} seconds")
 
 
-token = re.search(r'<meta name="postman-token" content="([^"]+)"', httpx.get(URL, trust_env=False).text)[1]
-app = httpx.Client(base_url=URL, headers={"X-Postman": token}, trust_env=False, timeout=60)
+ours = {"Cookie": os.environ["COOKIE"]} if "COOKIE" in os.environ else {}  # the Android app only opens for its own window
+token = re.search(r'<meta name="postman-token" content="([^"]+)"', httpx.get(URL, headers=ours, trust_env=False).text)[1]
+app = httpx.Client(base_url=URL, headers={"X-Postman": token, **ours}, trust_env=False, timeout=60)
 
 
 def ask(method, path, **how):

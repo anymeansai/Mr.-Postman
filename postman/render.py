@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import ff, filters, layers, paths, textart
+from . import dsp, ff, filters, layers, paths, textart
 from .ff import FFError
 
 RATE = 48000
@@ -94,9 +94,7 @@ _pictures = _Kept(256 << 20)       # small jpgs of decoded frames: about 3 video
 
 def _true_peak(audio: np.ndarray) -> float:
     """Loudest point between the samples too, which is what clips on a phone."""
-    from scipy.signal import resample_poly
-
-    return float(np.abs(resample_poly(audio, 4, 1, axis=0)).max(initial=0.0))
+    return float(np.abs(dsp.upsample4(audio)).max(initial=0.0))
 
 
 def _cut_song(path, start: float, seconds: float) -> np.ndarray:

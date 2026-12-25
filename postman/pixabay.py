@@ -31,6 +31,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from postman import DEVICE
+
 API_URL = "https://pixabay.com/api/videos/"  # tests point this at a fake server
 USER_AGENT = "MrPostman/1.0"
 LICENCE = "Pixabay Content License, https://pixabay.com/service/license-summary/"
@@ -589,7 +591,7 @@ def _on_disk(terms: list[str] | None) -> list[tuple[int, dict, dict]]:
 def _download(clip: dict, dest: Path) -> None:
     """Save one clip. A half-finished file never gets the real name."""
     if shutil.disk_usage(dest.parent).free < MIN_FREE_DISK:
-        raise PixabayError("Your Mac is almost out of space. Free up a few GB, then try again.", "disk")
+        raise PixabayError(f"Your {DEVICE} is almost out of space. Free up a few GB, then try again.", "disk")
     part = dest.with_name(f".{dest.stem}-{uuid.uuid4().hex[:8]}.part")
     problem = None
     try:
@@ -613,7 +615,7 @@ def _download(clip: dict, dest: Path) -> None:
     except (httpx.HTTPError, httpx.InvalidURL):
         problem = PixabayError(OFFLINE, "offline")
     except OSError:
-        problem = PixabayError("The clip could not be saved. Check that your Mac has free space.", "disk")
+        problem = PixabayError(f"The clip could not be saved. Check that your {DEVICE} has free space.", "disk")
     finally:
         part.unlink(missing_ok=True)
     if problem:

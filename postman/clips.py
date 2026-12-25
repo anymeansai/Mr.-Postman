@@ -20,6 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
+from postman import DEVICE
+
 VIDEO_TYPES = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".3gp", ".mpg", ".mpeg", ".wmv"}
 UNFINISHED = (".crdownload", ".download", ".part", ".partial", ".opdownload", ".tmp")
 STOCK_FOLDER = "Pixabay"
@@ -250,9 +252,9 @@ def add_file(source, name: str | None = None) -> dict:
 
 def _disk_words(e: OSError, name: str) -> str:
     if e.errno in (errno.ENOSPC, errno.EDQUOT):
-        return "Your Mac is out of space. Free up some room, then add the clips again."
+        return f"Your {DEVICE} is out of space. Free up some room, then add the clips again."
     if e.errno in (errno.EPERM, errno.EACCES):
-        return f"Your Mac did not let Mr. Postman read “{name}”. Copy it into your Clips folder yourself."
+        return f"Your {DEVICE} did not let Mr. Postman read “{name}”. Copy it into your Clips folder yourself."
     if e.errno == errno.ENOENT:
         return f"“{name}” is not there any more. Choose it again."
     return f"“{name}” could not be copied. Try again, or copy it into your Clips folder yourself."

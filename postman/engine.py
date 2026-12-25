@@ -33,7 +33,7 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from postman import VERSION, layers
+from postman import DEVICE, VERSION, layers
 from postman.store import Store, iso, new_id, parse_iso
 
 log = logging.getLogger("postman")
@@ -129,7 +129,7 @@ def plain(problem: BaseException, otherwise: str) -> str:
     """Our own modules raise plain words. Anything else gets a sentence we wrote."""
     full = getattr(problem, "errno", None) == errno.ENOSPC or getattr(problem, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
     if full:
-        return "Your Mac is out of space. Delete some files, then try again."
+        return f"Your {DEVICE} is out of space. Delete some files, then try again."
     ours = any(kind.__module__.startswith("postman.") for kind in type(problem).__mro__)
     return scrub(problem) if ours and str(problem) else otherwise
 
