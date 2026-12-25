@@ -2798,6 +2798,11 @@ def test_going_on_saves_and_waits_by_itself(pretend):
   await freeze(true); await page.check('[name=ed-grade][value=warm]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await comesUp('#ed-pill >> text=Updating'); // saved before its film was there, so the picture is still the old one
   await comesUp('text=Carry on with the 2 that are ready'); await freeze(false); await comes('#review/post'); assert.equal(await page.innerText('#p-title'), '3 videos'); assert.equal((await asked('/api/videos/v0/edit/save')).length, 2);
 
+  // another cover in the meantime is work too, so it stays
+  await open('v0'); await tool('filter'); await freeze(true); await page.check('[name=ed-grade][value=cold]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await says("Making the full version. I'll go on by myself."); await tool('cover'); await page.evaluate(() => { const r = document.querySelector('[name=cv-kind][value=art]'); r.checked = true; r.onchange(); }); await page.waitForFunction(() => !editor.d.saving); await says(''); await freeze(false); await page.waitForFunction(() => videoOf('v0').status === 'ready'); await page.waitForTimeout(300); assert.equal(await where(), '#review/edit/v0', 'it went on in the middle of the cover');
+  // while it only waits for an answer nothing is being made, so there is no number to say
+  assert.equal(await page.evaluate(() => { editor.going = {}; editor.say(); const said = $('ed-say').textContent; editor.going = null; editor.say(); return said; }), '');
+
   // just this one
   await open('v1'); await page.click('#ed-more'); await page.click('text=Post just this one'); await comes('#review/post'); await comesUp('#p-title >> text=/^1 video$/'); assert.equal((await asked('/api/videos/v1/edit/save')).length, 0);
 """)
@@ -3209,11 +3214,24 @@ def test_texts_that_are_added_never_lie_on_each_other(pretend, style):
   for (const [i, more] of words.entries()) { await page.click(i ? '#ed-add' : '#tl-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); await apart('just added'); await page.keyboard.type(more); await page.waitForFunction(w => editor.thing(editor.d, editor.d.words).text === w && !editor.d.lodging, more); await page.waitForTimeout(900); assert.deepEqual((await apart('typed')).map(t => t.text), ['one two three', ...words.slice(0, i + 1)]); }
   const typed = await sent(), one = typed.at(-1); assert(one.text !== 'new' && one.set.text === 'one more', 'the words and the place go together, or it takes more presses to undo them: ' + JSON.stringify(one));
 
+  // the first one made room. Typed on it stays there, and does not become as small as the others
+  const big = (await texts())[0]; await page.evaluate(() => editor.type('hook')); await page.waitForFunction(() => $('ed-hook').value === 'one two three'); await page.fill('#ed-hook', 'one two four'); await page.waitForTimeout(900); const [again] = await apart('the first one again'); near(again.end - again.top, big.end - big.top, 0.02, 'the first one has another size'); await page.evaluate(() => editor.type(editor.d.view.texts.at(-1).id));
+
   // another look has other room to take, and more lines too
   await page.check('[name=ed-style][value=white_box]', { force: true }); await page.waitForTimeout(400); await apart('another style'); await page.fill('#ed-hook', 'one\nmore\nline'); await page.waitForTimeout(1000); await apart('three lines');
   // moved by hand it stays where it was put, also when it is typed on
   await page.evaluate(() => $('ed-hook').blur()); const id = (await texts()).at(-1).id, now = await spot(id); await pull(now, { x: now.x + 30, y: now.y + 50 }); await ready(); const put_ = await thing(id); await page.fill('#ed-hook', 'one\nmore\nline\nor two'); await page.waitForTimeout(1000); await ready(); near((await thing(id)).y, put_.y, 0.001, 'it left the place where the hand put it'); assert.equal((await thing(id)).size, put_.size);
 """.replace("STYLE", style))
+
+
+def test_the_last_text_that_is_added_is_the_lowest_one(pretend):
+    """The first text got smaller once more for the third one, and the free place was between the first and the second: they were read in the wrong order."""
+    edit(pretend, r"""
+  await page.route('**/edit', async r => { const a = await r.fetch(), v = await a.json(); for (const t of v.texts || []) if (t.id === 'hook' && !t.moved) t.y = 0.12 + t.h / 2; await r.fulfill({ response: a, json: v }); }); // as in the program: the big words begin at the top
+  await art(); await open('v0'); await ready(); await tool('text'); await page.check('[name=ed-style][value=big_center]', { force: true }); await ready(); await page.fill('#ed-hook', 'one\ntwo\nthree\nfour'); await page.waitForTimeout(900); await ready(); assert((await page.evaluate(() => editor.onTop('hook').box.h)) > 0.5, 'it does not fill the screen');
+  for (const more of ['out friday', 'link in bio']) { await page.click('#ed-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); await page.keyboard.type(more); await page.waitForTimeout(1000); await ready();
+    const all = await page.evaluate(() => editor.layers(editor.d).filter(t => t.id !== 'art').map(t => { const { y, h: high } = editor.onTop(t.id).box, rim = GLOW[t.style][1] * t.size / 1920; return [t.text, y - high / 2 + rim, y + high / 2 - rim]; })); assert.equal(all.at(-1)[0], more); for (let i = 1; i < all.length; i++) assert(all[i][1] > all[i - 1][2] - 0.004, 'not one under the other: ' + JSON.stringify(all)); assert(all.at(-1)[2] < 0.75 && all.at(-1)[2] - all.at(-1)[1] > 0.05, 'under the buttons, or too small to read: ' + JSON.stringify(all)); }
+""")
 
 
 def test_add_text_while_something_else_is_on_its_way(pretend):

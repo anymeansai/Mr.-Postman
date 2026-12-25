@@ -613,7 +613,6 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
-<symbol id="i-place" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.5"/><path d="M12 2.5v5M12 16.5v5M2.5 12h5M16.5 12h5"/></symbol>
 <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"/></symbol>
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 5.5h7l2 3h9v11H3z"/></symbol>
 <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9.5" r="1.6"/><path d="M4 18l5.5-5 3.5 3 3-3 4.5 4"/></symbol>
@@ -877,7 +876,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
                 <div id="ed-tools" role="group" aria-label="Size and turn">
                   <div class="ed-step"><button class="btn icon quiet" id="th-less" title="Smaller" aria-label="Smaller"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg></button><output id="th-size" aria-label="Size"></output><button class="btn icon quiet" id="th-more" title="Bigger" aria-label="Bigger"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
                   <div class="ed-step ed-turn"><button class="btn icon quiet" id="th-left" title="Turn left" aria-label="Turn left"><svg class="i" style="scale:-1 1" aria-hidden="true"><use href="#i-refresh"/></svg></button><output id="th-turn" aria-label="Turned"></output><button class="btn icon quiet" id="th-right" title="Turn right" aria-label="Turn right"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
-                  <button class="btn quiet" id="th-back" title="Back to its place, straight, and its own size">Reset</button>
+                  <button class="btn quiet" id="th-back" title="Back to its place, straight, and its own size" aria-label="Reset the place, the size and the turn">Reset</button>
                 </div>
                 <button class="btn icon quiet" id="th-off" title="Delete this text" aria-label="Delete this text"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button></div>
               <div class="ed-line ed-sub"><div class="seg ed-tabs3" role="radiogroup" aria-label="What to change"><label><input type="radio" name="sub-text" value="look"><span>Look</span></label><label><input type="radio" name="sub-text" value="time"><span>Time</span></label><label><input type="radio" name="sub-text" value="size"><span>Size</span></label></div><button class="btn ghost ed-all" data-share="words"></button></div>
@@ -2628,17 +2627,21 @@ const editor = {
     const taken = (art, close) => this.layers(d).filter(t => t.id !== id && (t.id !== 'art' || art && start < t.at + t.frames)).map(t => { // close: a shadow lies on a shadow
       const box = d === this.d && this.onTop(t.id)?.box || t, hh = reach(box).hh - (close ? (GLOW[t.style]?.[1] || 0) * t.size / 1920 : 0); return { id: t.id, from: box.y - hh, to: box.y + hh }; }).sort((a, b) => a.from - b.from);
     const rooms = (all, bottom) => { const free = []; let at = SAFE.top; for (const b of all) { if (b.from - at > LEAST) free.push([at, Math.min(b.from, bottom)]); at = Math.max(at, b.to); } if (bottom - at > LEAST) free.push([at, bottom]); return free.filter(([from, to]) => to - from > LEAST); };
-    let texts = taken(false), free = rooms(taken(true), SAFE.bottom), hook; const good = texts.length < 2 ? 0.1 : LEAST;
+    let texts = taken(false), free = rooms(taken(true), SAFE.bottom); const moves = [], good = texts.length < 2 ? 0.1 : LEAST;
     if (!free.some(([from, to]) => to - from > good)) free = rooms(texts, SAFE.bottom); // nothing free next to the artwork: then under it
     if (!free.length) { texts = taken(false, true); free = rooms(texts, SAFE.bottom); }
-    if (!free.length && anew) { // the first one is as big as the screen. It gets smaller, as long as no hand gave it its size
+    if (anew && !free.some(([from, to]) => to - from > good)) { // the first one is as big as the screen. It gets smaller, as long as no hand gave it its size
       const t = this.thing(d, 'hook'), b = texts.find(b => b.id === 'hook'), left = b && (b.to - b.from - 0.12) / (b.to - b.from) * t.size;
-      if (left > 0.35 && !t.turn && (d.fresh.has('hook') || t.size === 1 && this.home(d, t))) { hook = { x, y: round(b.from + (b.to - b.from) / t.size * left / 2), size: round(left) }; b.to = b.from + (b.to - b.from) / t.size * left; free = rooms(texts, SAFE.bottom); }
+      if (left > 0.35 && !t.turn && (d.fresh.has('hook') || t.size === 1 && this.home(d, t))) {
+        const end = b.to; moves.push(['hook', { x, y: round(b.from + (b.to - b.from) / t.size * left / 2), size: round(left) }]); b.to = b.from + (b.to - b.from) / t.size * left;
+        for (const o of texts) if (o !== b && d.fresh.has(o.id) && o.from > end - 0.02) { o.from -= end - b.to; o.to -= end - b.to; moves.push([o.id, { y: round((o.from + o.to) / 2) }]); } // the ones under it come along, so the new one is the last one again
+        free = rooms(texts, SAFE.bottom);
+      }
       if (!free.length) free = rooms(texts, 0.94).slice(-1); // or else lower than is good. It says so then
     }
     const here = !anew && now && free.find(([from, to]) => now.y > from && now.y < to), low = free.at(-1)?.[1] === SAFE.bottom && free.at(-1), [from, to] = here || low || free.sort((a, b) => b[1] - b[0] - a[1] + a[0])[0] || [SAFE.bottom - 0.1, SAFE.bottom];
-    const more = hook ? 1 : Math.max(1, MORE_TEXTS + 1 - texts.length), room = to - from, high = Math.min(tall, 0.14, Math.max(LEAST, room / more, Math.min(0.1, room - (more - 1) * LEAST), here ? Math.min(room, now.base.h / now.base.size * now.size) : 0)), size = between(0.2, Math.floor(high / tall * 1000) / 1000, 1); // there may come some more
-    return { set: { x, y: round(from + tall * size / 2), size }, hook };
+    const more = moves.length ? 1 : Math.max(1, MORE_TEXTS + 1 - texts.length), room = to - from, high = Math.min(tall, id === 'hook' ? 1 : 0.14, Math.max(LEAST, room / more, Math.min(0.1, room - (more - 1) * LEAST), here ? now.base.h / now.base.size * now.size : 0 /* as high as it was */)), size = between(0.2, Math.floor(high / tall * 1000) / 1000, 1); // there may come some more
+    return { set: { x, y: round(from + tall * size / 2), size }, moves }; // moves: what makes room for it, [id, set] each
   },
   home(d, t) { const { x, y } = d.mine[t.id] || {}; return x || y ? x?.value == null && y?.value == null : t.base.moved === false; }, // nobody moved it: its style or the layout says where it is
   lodge(d, id, tall) { // with the words, as one change
@@ -2760,7 +2763,7 @@ const editor = {
     const d = this.d, v = d && videoOf(d.id); if (!v) return;
     const locked = onCalendar(v), list = this.ahead(d), wait = list.filter(making), ready = list.filter(x => x.status === 'ready'), good = list.filter(x => x.status !== 'failed'), going = !!this.going, many = setOf(d.id).length > 1;
     const lost = !!d.retry && !!(d.dirty.size || this.unsent(d).length), busy = d.saving || d.sending || Object.keys(d.soon).length || Object.keys(d.mine).length || d.dirty.size;
-    const words = going ? (wait.length === 1 ? "Making the full version. I'll go on by myself." : `Making ${wait.length} videos. I'll go on by myself.`)
+    const words = going ? (wait.length > 1 ? `Making ${wait.length} videos. I'll go on by myself.` : wait.length ? "Making the full version. I'll go on by myself." : '')
       : making(v) && !d.view ? (many && ready.length ? `${ready.length} of ${list.length} ready` : 'Write your text while you wait')
         : locked && list.length ? `${plural(list.length, 'more video')} ${list.length === 1 ? "isn't" : "aren't"} on the calendar yet` : '';
     txt($('ed-say'), words); show($('ed-stay'), going); show($('ed-part'), going && !this.going.only && ready.length && wait.length); txt($('ed-part'), `Carry on with the ${ready.length} that ${ready.length === 1 ? 'is' : 'are'} ready`); show($('ed-news'), words);
@@ -3059,7 +3062,7 @@ const editor = {
     show(now, true);
   },
   async cover(from, ask, d = this.d) {
-    if (d === this.d) clearError(from); this.touch(d, 'cover'); d.saving = (d.saving || 0) + 1; this.say();
+    if (d === this.d) { clearError(from); this.going = null; } this.touch(d, 'cover'); d.saving = (d.saving || 0) + 1; this.say();
     try { this.take(await this.write(ask)); d.saved = true; }
     catch (e) { this.tell(d, from, e); }
     finally { d.saving--; this.paint(); }
@@ -3140,8 +3143,8 @@ async function addText(d) {
   const arrived = async there => { while (d === editor.d && d.sending && !there()) await new Promise(ok => setTimeout(ok, 30)); }; // while another change is still on its way, its own answer does not count yet. The box would write into the first text
   const empty = !editor.wordsOf(d, 'hook').trim(), now = editor.thing(d, empty ? 'hook' : d.words), one = d.view.beat * FPS, line = Math.floor(editor.frame(d) / one) * one, from = line < FPS || line > d.view.frames - 2 * FPS ? null : Math.round(line);
   editor.stop(); if (empty) { await editor.change(d, { text: 'hook', set: { text: 'Your text' } }); editor.touch(d, 'words'); await arrived(() => editor.wordsOf(d, 'hook').trim()); if (d === editor.d) editor.type('hook', true); return; } // the first one was only empty
-  const look = { text: 'Your text', style: now.style, color: now.color }, tall = await editor.tallOf({ ...look, pos: 'top' }), had = (d.next || d.view).texts.map(t => t.id), { set, hook } = editor.berth(d, null, tall);
-  if (hook) { editor.put(d, 'hook', hook, true); d.fresh.add('hook'); editor.now(d, 'hook', 'ed-add'); }
+  const look = { text: 'Your text', style: now.style, color: now.color }, tall = await editor.tallOf({ ...look, pos: 'top' }), had = (d.next || d.view).texts.map(t => t.id), { set, moves } = editor.berth(d, null, tall);
+  for (const [id, to] of moves) { editor.put(d, id, to, true); d.fresh.add(id); editor.now(d, id, 'ed-add'); }
   const view = await editor.change(d, { text: 'new', set: { ...look, ...set, from } }), fresh = view.texts.find(t => !had.includes(t.id)); if (!fresh) return;
   d.fresh.add(fresh.id); editor.touch(d, 'words'); await arrived(() => editor.exists(d, fresh.id)); if (d === editor.d && editor.exists(d, fresh.id)) editor.type(fresh.id, true);
 }
