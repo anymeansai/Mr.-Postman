@@ -20,6 +20,7 @@ sleep 3; picture "window"
 uv run --frozen --group mac python packaging/mac/look.py; looked=$?
 quit_app() { osascript -e 'tell application "Mr Postman" to quit'; for _ in $(seq 20); do pgrep -f "Mr Postman.app" >/dev/null || return 0; sleep 1; done; echo "the program kept running after the app closed"; pgrep -fl "Mr Postman.app"; return 1; }
 quit_app || exit 1; echo "app closed cleanly"
+uv run --frozen --group mac python packaging/mac/phone.py; shown=$?
 open "/Applications/Mr Postman.app"; up && echo "app opened again" && quit_app || exit 1
 # The very first open of a copy that came from the internet: "could not verify" is right (Open Anyway helps), "damaged" would be a dead end.
 xattr -r -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "/Applications/Mr Postman.app"
@@ -28,4 +29,4 @@ open "/Applications/Mr Postman.app" >/dev/null 2>&1 & asking=$!  # comes back on
 sleep 12; picture "first open"
 pgrep -f "Mr Postman.app" >/dev/null && echo "first open: it runs" || echo "first open: it waits for the person"
 kill $asking 2>/dev/null
-exit $looked
+exit $((looked + shown))

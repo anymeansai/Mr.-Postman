@@ -321,7 +321,7 @@ The guide has one way for everybody: a new project, External, the person's own e
 ## The Mac app (`postman/macapp.py`, `packaging/mac/`)
 A window (pywebview) around the same screen. It starts the program as a second process (`--serve`), so a stuck window never interrupts an upload, and joins one that is already running.
 "Use on my phone" is the one thing that goes past the program: the page asks its window (pywebview's `js_api`, `Side._logins`), macOS asks the person with a dialog that no page can press, the window reads the logins itself and hands the text for the QR code to `devices.got()`. In a normal browser there is no such window, and the page says to open the app. The page never saves the text, and the picture goes after 60 seconds. pywebview's own way back into the page (`return`, `evaluate_js`, `expose`) runs code that our policy for the page forbids, so only `run_js` is used.
-Closing the window closes the program, but asks first while posts still have to be handed over or taken back. `build.sh` makes the .dmg; `check.sh` installs it like a person would and runs `try_it.py`, which makes a real video with it.
+Closing the window closes the program, but asks first while posts still have to be handed over or taken back. `build.sh` makes the .dmg; `check.sh` installs it like a person would and runs `try_it.py`, which makes a real video with it, and `phone.py`, which shows the code for the phone after the Mac's own question.
 
 ## The Android app (`postman/androidapp.py`, `android/`)
 
