@@ -235,8 +235,8 @@ What people see on the profile. videos.cover = {"kind":"frame","frame"} | {"kind
 Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET needs header `X-Postman: <token>`; the token is in the page (`<meta name="postman-token">`, filled in by the server where the file has `__TOKEN__`). JSON in and out. Errors: `{"error": "plain words"}` with 4xx/5xx.
 
     GET  /                       the screen (postman/ui/index.html)
-    GET  /api/state              { "version", "home", "timezone", "songs":[Song], "clips":{"count","seconds","problems":[{name,why}],"reading":bool}, "videos":[Video], "posts":[Post], "jobs":{"rendering": id|null,"queued": n,"sending": n,"renewing": n,"message": str|null}, "connections":{platform: {"route","ok","name","detail","account": id or null, tiktok: "privacy_options":[...]?}}, "keys":{"pixabay":bool,"zernio":bool,"youtube_client":bool,"facebook":bool}, "settings":Settings, "alerts":[{"id","level":"info|warn|error","text","action"?:{"label","view"}}] }
-                                 clips.count and .seconds are what mode "folder" would use. connections stay ok through a passing failure. jobs.renewing: waiting videos to upload again now, also counted in jobs.sending
+    GET  /api/state              { "version", "home", "timezone", "songs":[Song], "clips":{"count","seconds","problems":[{name,why}],"reading":bool}, "videos":[Video], "posts":[Post], "jobs":{"rendering": id|null,"queued": n,"sending": n,"renewing": n,"message": str|null}, "connections":{platform: {"route","ok","name","detail","account": id or null, tiktok: "privacy_options":[...]?}}, "keys":{"pixabay":bool,"zernio":bool,"youtube_client":bool,"facebook":bool}, "settings":Settings, "other": bool, "alerts":[{"id","level":"info|warn|error","text","action"?:{"label","view"}}] }
+                                 clips.count and .seconds are what mode "folder" would use. connections stay ok through a passing failure. jobs.renewing: waiting videos to upload again now, also counted in jobs.sending. other: a second device got the logins of this one, or the other way round
     POST /api/songs              multipart: file, cover?, title?, artist?   -> Song (without title and artist they come from the file name, minus "master", "final", "v3" and the like, but never half a bracket and not the last word of "Dungeon Master"; analysis runs in the background; song.status analysing|ready|failed)
     PATCH /api/songs/{id}        {title, artist, link, hashtags:[...], caption}
     POST /api/songs/{id}/cover   multipart file
@@ -274,6 +274,10 @@ Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET
     PUT  /api/keys/facebook      {"app_id","app_secret","user_token"} -> {"pages":[{"id","name"}]}     POST /api/connect/facebook {"page_id"}
     POST /api/connect/zernio/{platform} -> {"url"}
     DELETE /api/connections/{platform}
+    POST /api/logins             on the Mac: the logins as the text of the QR code (logins.py) -> {"code": str, "left": [what did not fit]}. Only for the window that shows it: never saved, logged or kept by the page
+    POST /api/logins/scan        on the phone: opens the scanner and waits for it -> {"found": bool, "there": "YouTube and Facebook" or ""}      there: what would be replaced. Nothing is saved yet, and the answer has no login in it
+    POST /api/logins/keep        {"yes": bool}      saves what was scanned, once, and looks what works. No: forgets it
+    GET  /api/news               {} | {"version","url"}      when GitHub has a newer Mr. Postman for this device. Asks there once a day at most
     POST /api/refresh            re-reads statuses from the platforms -> {"done": false} when that takes too long to wait for; it goes on by itself
     POST /api/quit               {"force": bool}?   -> 409 {"error","uploading": n} while posts still have to be handed over or taken back, or waiting videos uploaded again, unless forced. Posts that wait for a sign-in do not count, here and in jobs.sending
     GET  /api/hello              {"app":"mr-postman","version"}     how a second copy, and the Mac app, find the running one

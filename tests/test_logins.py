@@ -5,14 +5,19 @@ Two real programs: one is the Mac, one is the phone. All keys in here are made u
 import asyncio
 import json
 import logging
+import os
 import random
 import re
+import shutil
 import subprocess
 import threading
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import numpy as np
 import pytest
+from PIL import Image, ImageFilter
+from test_ui import SCRIPT, in_browser, pretend, tell  # noqa: F401
 
 from postman import androidapp, engine, logins, news, publish, secrets
 from postman.engine import Refused
@@ -301,3 +306,146 @@ def test_a_newer_version(pair, monkeypatch):
         ahead[0] += timedelta(days=2)
         answer[0] = odd
         assert mac.news() == {}
+
+
+# ---------------------------------------------------------------- the code on the screen
+
+
+@pytest.fixture
+def read_code():
+    """Another program reads what our page draws, as the phone does."""
+    if os.environ.get("MRPOSTMAN_BROWSER"):  # on GitHub it has to be there
+        import zxingcpp
+    else:
+        zxingcpp = pytest.importorskip("zxingcpp")
+    return lambda picture: [found.text for found in zxingcpp.read_barcodes(picture)]
+
+
+def test_every_size_of_the_code_can_be_read(read_code):
+    if not shutil.which("node"):
+        pytest.skip("needs Node")
+    draw = SCRIPT[SCRIPT.index("function qr(text) {"):SCRIPT.index("const PHONE = ")]
+    dice, letters = random.Random(2), "".join(map(chr, range(32, 127)))
+    # So much fits into each size with error correction M, says the standard.
+    fits = [14, 26, 42, 62, 84, 106, 122, 152, 180, 213, 251, 287, 331, 362, 412, 450, 504, 560, 624, 666, 711, 779, 857, 911, 997, 1059,
+            1125, 1190, 1264, 1370, 1452, 1538, 1628, 1722, 1809, 1911, 1989, 2099, 2213, 2331]
+    texts = ["".join(dice.choice(letters) for _ in range(n + more)) for n in fits for more in (0, 1)]
+    done = subprocess.run(["node", "-e", draw + "const all = JSON.parse(require('fs').readFileSync(0)); console.log(JSON.stringify(all.map(t => { "
+                           "try { return qr(t).map(r => r.map(Number)); } catch (e) { return e.message; } })));"], input=json.dumps(texts), capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    drawn = json.loads(done.stdout)
+    assert drawn.pop() == "That is too long for one code."
+    for i, (text, grid) in enumerate(zip(texts, drawn)):
+        assert len(grid) == 17 + 4 * ((i + 1) // 2 + 1), len(text)
+        assert read_code(np.pad(np.where(grid, 0, 255).astype(np.uint8), 4, constant_values=255).repeat(3, 0).repeat(3, 1)) == [text]
+
+
+def by_hand(picture, turned, blur, noise, width):
+    """What a camera at arm's length makes of a screen: small, turned, not sharp, grey and with noise."""
+    picture = picture.convert("L")
+    picture = picture.resize((width, round(width * picture.height / picture.width)), Image.BILINEAR).rotate(turned, Image.BICUBIC, True, fillcolor=20)
+    seen = np.asarray(picture.filter(ImageFilter.GaussianBlur(blur)), float) * 0.55 + 45
+    return np.clip(seen + np.random.default_rng(1).normal(0, noise, seen.shape), 0, 255).astype(np.uint8)
+
+
+SHOW = r"""
+  const shot = n => page.screenshot({ path: `${process.env.SHOTS}/${n}.png` }), code = CODE;
+  await it(s => { s.keys.zernio = true; }); await at('connections');
+  await page.click('button:text-is("Use on my phone")'); assert.match(await page.innerText('#ask-t'), /can post for you/);
+  await page.click('#ask-no'); assert.deepEqual(await asked('/api/logins'), []); // nothing is even fetched before the yes
+  await answer('/api/logins', 200, { code, left: [] });
+  const open = async () => { await page.click('button:text-is("Use on my phone")'); await page.click('#ask-yes'); await page.waitForSelector('#qr-code >> visible=true'); };
+  const white = () => page.$eval('#qr-code', c => c.width); // 0: there is no picture any more
+  await open(); assert.match(await page.innerText('#qr-n'), /^Gone in (60|59) seconds$/); await shot('mac');
+  const box = await page.locator('#qr').boundingBox(); assert(box.y >= 0 && box.y + box.height <= 860, 'all of it can be seen');
+  const [each, sharp] = await page.$eval('#qr-code', c => [c.getBoundingClientRect().width / c.width * devicePixelRatio, c.width]); assert(Math.abs(each - 1) < 0.01 && sharp > 300);
+  assert(!await page.evaluate(code => document.documentElement.outerHTML.includes('sk_') || JSON.stringify(localStorage).includes('sk_'), code), 'only the picture has it');
+  const empty = () => page.waitForFunction(() => !$('qr-code').width); await page.keyboard.press('Escape'); await empty(); assert(!await page.isVisible('#qr'));
+  await open(); await page.clock.setFixedTime(Date.now() + 40000); await page.waitForFunction(() => /in (20|19|18) seconds/.test($('qr-n').textContent)); assert(await white());
+  await page.clock.setFixedTime(Date.now() + 62000); await page.waitForFunction(() => $('qr-n').textContent === 'The code is gone.');
+  assert.equal(await white(), 0); assert(!await page.isVisible('#qr-code')); await shot('gone');
+  await answer('/api/logins', 200, { code, left: ['Facebook'] }); await page.click('#qr-again'); await page.waitForSelector('#qr-code >> visible=true');
+  assert.match(await page.innerText('#qr-t'), /Facebook did not fit/); await page.evaluate(() => go('calendar')); await empty();
+  await answer('/api/logins', 400, { error: 'There is nothing to take along yet.' }); await at('connections');
+  await page.click('button:text-is("Use on my phone")'); await page.click('#ask-yes'); await seen('#two .err:has-text("nothing to take along")'); assert(!await page.isVisible('#qr'));
+  assert.equal((await asked('/api/logins')).length, 4);
+"""
+
+
+@pytest.mark.parametrize("much", [False, True])
+def test_the_code_on_the_mac(pretend, pair, read_code, monkeypatch, tmp_path, much):  # noqa: F811
+    monkeypatch.setenv("SHOTS", str(tmp_path))
+    pair.on("mac")
+    save({**KEYS, "facebook": {**KEYS["facebook"], "token": "EAAB" + "x9Yz" * (140 if much else 45)}})
+    code = pair.mac.show_logins()["code"]
+    assert (len(code) > 1100) is much
+    tell(pretend, SHOW.replace("CODE", json.dumps(code), 1))
+    with Image.open(tmp_path / "mac.png") as picture:
+        assert read_code(picture.convert("L")) == [code]
+        for turned, blur, noise in ((0, 0.6, 3), (7, 0.6, 4), (-20, 0.6, 3), (91, 0.8, 3)):  # as wide as a phone's camera takes it
+            seen = read_code(by_hand(picture, turned, blur, noise, 1700))
+            assert seen == [code], (turned, blur, noise)
+            assert logins.read(seen[0]) == logins.read(code)
+    with Image.open(tmp_path / "gone.png") as picture:
+        assert read_code(picture.convert("L")) == []
+
+
+# ---------------------------------------------------------------- the same page on the phone
+
+ON_PHONE = r"""
+  const phone = async () => { await page.setViewportSize({ width: 412, height: 860 }); await page.route(base, async r => { const got = await r.fetch(); await r.fulfill({ response: got, body: (await got.text()).replace(/\bMac\b/g, 'phone').replace('<html ', '<html data-on="phone" ') }); }); await reload(); };
+  const fresh = s => { s.songs = []; s.videos = []; s.posts = []; for (const k in s.keys) s.keys[k] = false; for (const p in s.connections) s.connections[p] = { route: 'zernio', ok: false, name: '', detail: 'Not connected yet.' }; };
+  const works = s => { for (const k in s.keys) s.keys[k] = true; for (const p in s.connections) s.connections[p] = { route: 'zernio', ok: p !== 'facebook', name: p === 'facebook' ? '' : '@nova', detail: '' }; s.other = true; };
+  const get = where => page.locator(`${where} button:has-text("Get my logins from my Mac")`);
+"""
+
+
+def test_a_new_phone_gets_the_logins(pretend):  # noqa: F811
+    tell(pretend, ON_PHONE + r"""
+  await phone(); await it(fresh); await at('make');
+  await seen('#m-song :text("Already have Mr. Postman on your Mac?")');
+  await answer('/api/logins/scan', 200, { found: false, there: '' }); await get('#m-song').click(); await page.waitForTimeout(200); // gone back
+  assert.deepEqual(await asked('/api/logins/keep'), []); assert(await page.isVisible('#m-song'));
+  await answer('/api/logins/scan', 400, { error: 'That is not the code from your computer.' }); await get('#m-song').click(); await seen('#m-song .err:has-text("not the code")');
+  await answer('/api/logins/scan', 200, { found: true, there: '' }); await it(works, false); await get('#m-song').click();
+  await page.waitForSelector('#connections >> visible=true'); await seen('#toast:has-text("Connected: TikTok, Instagram, YouTube")');
+  assert.deepEqual(await asked('/api/logins/keep'), [{ yes: true }]); assert.equal(await page.locator('.err').count(), 0);
+  await seen('#two p:has-text("Your Mac and your phone each have their own videos.")'); assert(!await page.isVisible('button:text-is("Use on my phone")'));
+  await at('make'); assert(!await get('#m-song').isVisible(), 'only a phone with nothing on it asks for that here');
+""")
+
+
+def test_a_question_before_the_phone_changes_its_logins(pretend):  # noqa: F811
+    tell(pretend, ON_PHONE + r"""
+  await phone(); await at('connections'); await answer('/api/logins/scan', 200, { found: true, there: 'YouTube and Facebook' });
+  await get('#two').click(); await seen('#ask-t:has-text("other logins here for YouTube and Facebook. The ones from your Mac")'); await page.click('#ask-no'); await page.waitForTimeout(150);
+  assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }]);
+  await get('#two').click(); await page.click('#ask-yes'); await page.waitForTimeout(300); assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }, { yes: true }]);
+""")
+
+
+def test_what_disconnecting_does_to_the_other_one(pretend):  # noqa: F811
+    look = r"""
+  const says = async (place, route, words) => {
+    await it(s => { s.other = OTHER; s.settings.routes = { ...s.settings.routes, youtube: 'direct', facebook: 'direct', [place]: route }; s.connections[place] = { ...s.connections[place], ok: true, name: '@nova', route }; });
+    await at('connections'); await page.click(`#conn-${place} button:text-is("Disconnect")`); const text = await page.innerText('#ask-t'); await page.click('#ask-no');
+    assert.equal(/The same login on your (phone|Mac) stops too/.exec(text)?.[1], words, place + ' ' + route + ': ' + text);
+  };
+"""
+    tell(pretend, look.replace("OTHER", "true") + r"""
+  await says('tiktok', 'zernio', 'phone'); await says('youtube', 'direct', 'phone'); await says('youtube', 'zernio', 'phone'); await says('facebook', 'direct', undefined);""")
+    tell(pretend, ON_PHONE + look.replace("OTHER", "true") + r"""
+  await phone(); await says('tiktok', 'zernio', 'Mac'); await says('youtube', 'direct', undefined); await says('facebook', 'direct', undefined);""")
+    tell(pretend, look.replace("OTHER", "false") + "await says('tiktok', 'zernio', undefined); await says('youtube', 'direct', undefined);")
+
+
+def test_the_line_about_a_newer_version(pretend):  # noqa: F811
+    tell(pretend, r"""
+  await at('connections'); assert(!await page.isVisible('#connections [data-new]')); // there is none, or no internet
+  const url = 'https://github.com/anymeansai/Mr.-Postman/releases/latest/download/Mr-Postman.apk';
+  await answer('GET /api/news', 200, { version: '9.0.0', url }); await at('make'); await at('connections');
+  await seen('#connections [data-new]:has-text("New version of Mr. Postman: 9.0.0")');
+  assert.equal(await page.getAttribute('#connections [data-new] a', 'href'), url);
+  await page.setViewportSize({ width: 412, height: 860 }); await at('make'); await page.click('#burger'); await seen('#menu [data-new]:has-text("New version")');
+  await page.click('#menu [data-close]'); await answer('GET /api/news', 200, {}); await at('connections'); await page.waitForTimeout(200); assert(!await page.isVisible('#connections [data-new]'));
+""")

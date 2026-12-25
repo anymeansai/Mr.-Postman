@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "scipy>=1.14"]  # scipy: the tests compare postman/dsp.py with it
+dev = ["pytest>=8", "scipy>=1.14", "zxing-cpp>=2.2"]  # scipy: the tests compare postman/dsp.py with it. zxing-cpp reads the code that the page draws for the phone
 # only for building the Mac app
 mac = ["pywebview>=6.2; sys_platform == 'darwin'", "pyinstaller>=6.22; sys_platform == 'darwin'", "dmgbuild>=1.6; sys_platform == 'darwin'"]
 

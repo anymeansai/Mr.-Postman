@@ -324,6 +324,9 @@ details > summary:hover { color: var(--bone); }
 .state { display: flex; align-items: center; gap: 7px; font-weight: 600; } .state svg { width: 1.1em; height: 1.1em; stroke-width: 3; }
 .state[data-ok=yes] { color: var(--good); } .state[data-ok=fix] { color: var(--warn); } .state[data-ok=no] { color: var(--dim); }
 .conn:target, .conn.hi { outline: 3px solid var(--hot); outline-offset: 4px; }
+#two { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; } #two > p { flex: 1 1 16em; }
+#qr { width: fit-content; } #qr canvas { display: block; justify-self: center; border-radius: 10px; image-rendering: pixelated; } #qr p { max-width: 34em; }
+#menu .note { justify-content: space-between; margin-top: 14px; }
 
 /* windows */
 dialog.win { width: min(680px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 0; border-radius: 22px; background: var(--panel); color: var(--bone); box-shadow: 0 30px 90px #000c; overflow: auto; overscroll-behavior: contain; }
@@ -565,6 +568,7 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
 <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></symbol>
 <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.7 2.2c-.9.5-1.2.9-1.2 1.8M12 16.7v.1"/></symbol>
 <symbol id="i-stamp" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM4 7l8 6 8-6"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18.5h2"/></symbol>
 <symbol id="i-photo" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
 <symbol id="p-instagram" viewBox="0 0 24 24"><path d="M7.0301.084c-1.2768.0602-2.1487.264-2.911.5634-.7888.3075-1.4575.72-2.1228 1.3877-.6652.6677-1.075 1.3368-1.3802 2.127-.2954.7638-.4956 1.6365-.552 2.914-.0564 1.2775-.0689 1.6882-.0626 4.947.0062 3.2586.0206 3.6671.0825 4.9473.061 1.2765.264 2.1482.5635 2.9107.308.7889.72 1.4573 1.388 2.1228.6679.6655 1.3365 1.0743 2.1285 1.38.7632.295 1.6361.4961 2.9134.552 1.2773.056 1.6884.069 4.9462.0627 3.2578-.0062 3.668-.0207 4.9478-.0814 1.28-.0607 2.147-.2652 2.9098-.5633.7889-.3086 1.4578-.72 2.1228-1.3881.665-.6682 1.0745-1.3378 1.3795-2.1284.2957-.7632.4966-1.636.552-2.9124.056-1.2809.0692-1.6898.063-4.948-.0063-3.2583-.021-3.6668-.0817-4.9465-.0607-1.2797-.264-2.1487-.5633-2.9117-.3084-.7889-.72-1.4568-1.3876-2.1228C21.2982 1.33 20.628.9208 19.8378.6165 19.074.321 18.2017.1197 16.9244.0645 15.6471.0093 15.236-.005 11.977.0014 8.718.0076 8.31.0215 7.0301.0839m.1402 21.6932c-1.17-.0509-1.8053-.2453-2.2287-.408-.5606-.216-.96-.4771-1.3819-.895-.422-.4178-.6811-.8186-.9-1.378-.1644-.4234-.3624-1.058-.4171-2.228-.0595-1.2645-.072-1.6442-.079-4.848-.007-3.2037.0053-3.583.0607-4.848.05-1.169.2456-1.805.408-2.2282.216-.5613.4762-.96.895-1.3816.4188-.4217.8184-.6814 1.3783-.9003.423-.1651 1.0575-.3614 2.227-.4171 1.2655-.06 1.6447-.072 4.848-.079 3.2033-.007 3.5835.005 4.8495.0608 1.169.0508 1.8053.2445 2.228.408.5608.216.96.4754 1.3816.895.4217.4194.6816.8176.9005 1.3787.1653.4217.3617 1.056.4169 2.2263.0602 1.2655.0739 1.645.0796 4.848.0058 3.203-.0055 3.5834-.061 4.848-.051 1.17-.245 1.8055-.408 2.2294-.216.5604-.4763.96-.8954 1.3814-.419.4215-.8181.6811-1.3783.9-.4224.1649-1.0577.3617-2.2262.4174-1.2656.0595-1.6448.072-4.8493.079-3.2045.007-3.5825-.006-4.848-.0608M16.953 5.5864A1.44 1.44 0 1 0 18.39 4.144a1.44 1.44 0 0 0-1.437 1.4424M5.8385 12.012c.0067 3.4032 2.7706 6.1557 6.173 6.1493 3.4026-.0065 6.157-2.7701 6.1506-6.1733-.0065-3.4032-2.771-6.1565-6.174-6.1498-3.403.0067-6.156 2.771-6.1496 6.1738M8 12.0077a4 4 0 1 1 4.008 3.9921A3.9996 3.9996 0 0 1 8 12.0077"/></symbol>
 <symbol id="p-tiktok" viewBox="0 0 24 24"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></symbol>
@@ -586,6 +590,7 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
 <dialog id="menu" aria-label="Menu">
   <button class="btn icon" style="align-self:flex-end" data-close aria-label="Close menu"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
   <nav aria-label="Main" data-nav></nav>
+  <div class="note" data-new hidden><span>New version</span><a class="btn" target="_blank" rel="noreferrer noopener">Get it</a></div>
 </dialog>
 
 <main id="main">
@@ -943,6 +948,8 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
 
   <section id="connections" aria-labelledby="con-h" hidden>
     <h1 id="con-h" tabindex="-1">Connections</h1>
+    <div class="note" data-new hidden><span></span><a class="btn" target="_blank" rel="noreferrer noopener">Get it</a></div>
+    <div id="two" data-err><p class="dim small"></p></div>
     <div class="cards" id="con-cards"></div>
   </section>
 </main>
@@ -983,6 +990,13 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
   <div class="stack" id="g-body"></div>
   <div class="end"><button type="button" class="btn quiet" id="g-back" style="margin-right:auto">Back</button><button class="btn hot big" id="g-next">Next</button></div>
 </form></dialog>
+
+<dialog class="win" id="qr" aria-labelledby="qr-h"><div class="in" data-err>
+  <div class="headrow"><h2 id="qr-h">Scan this with your phone</h2><button class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <canvas id="qr-code" role="img" aria-label="The code for your phone"></canvas>
+  <p id="qr-t"></p>
+  <div class="end"><p class="label grow" id="qr-n" role="timer"></p><button class="btn hot" id="qr-again" hidden>Show it again</button></div>
+</div></dialog>
 
 <div id="toast" role="status" hidden></div>
 <div id="offline" role="alert" hidden>Mr. Postman is closed. Open it again and this page carries on.</div>
@@ -1233,6 +1247,7 @@ function paint() {
   paintView[view]();
   editor.paint();
   guide.paint();
+  devices.paint();
 }
 on('foot-videos', () => call('POST', '/api/open', { what: 'videos' }));
 on('foot-quit', async () => {
@@ -3487,7 +3502,7 @@ function makeConn(p) {
     h('button', { class: 'btn', onclick: e => connect(p, e.currentTarget) }), h('button', { class: 'btn', 'data-again': true, onclick: e => run(e.currentTarget, async () => { const done = await checkAgain(); if (connected(p)) return; if (!done) return toast(STILL); throw new Error(`${SHORT[p]} is not connected yet. Finish in your browser first.`); }) }, icon('refresh'), 'Check again'),
     h('button', { class: 'btn quiet', 'data-off': true, onclick: e => run(e.currentTarget, async () => {
       const stay = connected(p) || routeOf(p) === 'zernio' ? 0 : S.posts.filter(x => x.platform === p && x.route === 'direct' && x.status === 'scheduled').length, it = stay === 1 ? 'it' : 'them'; // without a login nobody can take these back
-      const text = stay ? `${plural(stay, 'post')} ${stay === 1 ? 'is already at' : 'are already at'} ${SHORT[p]} and still ${stay === 1 ? 'goes' : 'go'} out. To stop ${it}, press Connect again first, then cancel ${it} in the Calendar.` : 'Mr. Postman stops posting there until you connect it again.';
+      const both = !stay && devices.ends(p) ? ` The same login on your ${devices.other} stops too.` : '', text = stay ? `${plural(stay, 'post')} ${stay === 1 ? 'is already at' : 'are already at'} ${SHORT[p]} and still ${stay === 1 ? 'goes' : 'go'} out. To stop ${it}, press Connect again first, then cancel ${it} in the Calendar.` : 'Mr. Postman stops posting there until you connect it again.' + both;
       if (!await ask({ title: `Disconnect ${NAMES[p]}?`, text, yes: 'Disconnect', no: 'Keep it' })) return;
       await call('DELETE', `/api/connections/${p}`); await refresh(); toast(`${SHORT[p]} disconnected`);
     }) }, 'Disconnect')));
@@ -3505,7 +3520,7 @@ function patchConn(el, p) {
   const why = el.querySelector('[data-why]'); const began = fix || S.keys[{ youtube: 'youtube_client', facebook: 'facebook' }[routeOf(p) === 'direct' ? p : ''] || 'zernio']; txt(why, c.detail); show(why, !c.ok && began && c.detail);
   const [main, again, off] = all('[data-acts] > button', el);
   show(main, !c.ok); txt(main, fix ? 'Connect again' : 'Connect'); attr(main, 'aria-label', `${main.textContent}: ${SHORT[p]}`);
-  main.classList.toggle('hot', p === (PLATFORMS.find(x => !connected(x) && S.connections[x]?.name) || PLATFORMS.find(x => !connected(x)))); // one next step at a time
+  main.classList.toggle('hot', p === (PLATFORMS.find(x => !connected(x) && S.connections[x]?.name) || !devices.first() && PLATFORMS.find(x => !connected(x)))); // one next step at a time
   show(off, c.ok || fix); show(again, !c.ok && waitingFor === p);
   if (c.ok && waitingFor === p) { waitingFor = null; toast(`${SHORT[p]} is connected`); if ($('guide').open) $('guide').close(); }
   const sw = el.querySelector('input[type=checkbox]'), key = el.querySelector('[data-key]'), direct = !c.ok && routeOf(p) === 'direct';
@@ -3533,6 +3548,143 @@ async function startConnect(p, btn) {
   if (!tab.opened) { const line = h('p', { class: 'err' }, h('span', { class: 'grow' }, 'Did no page open?'), link(tab.url, 'Open it here')); clearError(btn).append(line); }
   toast('Finish in your browser. I notice when you are done.');
 }
+
+/* ---------- two devices: the logins from the Mac to the phone, and a newer version ---------- */
+// A QR code of a text, error correction M, in the smallest size that holds it: rows of true (dark) and false. The steps, the names
+// and the two tables are the ones of the standard, ISO 18004. The tests let another program read it, in all 40 sizes.
+function qr(text) {
+  const PER_BLOCK = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
+  const BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];
+  const room = v => { const n = v > 1 ? Math.floor(v / 7) + 2 : 0; return (16 * v + 128) * v + 64 - (n ? (25 * n - 10) * n - 55 : 0) - (v > 6 ? 36 : 0) >> 3; };
+  const bytes = new TextEncoder().encode(text), head = v => v < 10 ? 2 : 3;
+  let version = 1; while (version < 41 && room(version) - PER_BLOCK[version] * BLOCKS[version] < bytes.length + head(version)) version++;
+  if (version > 40) throw new Error('That is too long for one code.');
+  const size = 17 + 4 * version, per = PER_BLOCK[version], blocks = BLOCKS[version], data = new Uint8Array(room(version) - per * blocks);
+  // The data: "bytes follow", how many, the bytes, then filling. Everything is half a byte off.
+  let at = 0; const nibble = n => { data[at >> 1] |= at % 2 ? n : n << 4; at++; }, whole = b => { nibble(b >> 4); nibble(b & 15); };
+  nibble(4); if (version > 9) whole(bytes.length >> 8); whole(bytes.length & 255); bytes.forEach(whole); at += 1;
+  for (let i = at >> 1, fill = 0xec; i < data.length; i++, fill ^= 0xec ^ 0x11) data[i] = fill;
+  // Each block gets its spare bytes (Reed-Solomon), and then the blocks are dealt out like cards.
+  const times = (a, b) => { let z = 0; for (let i = 7; i >= 0; i--) z = z << 1 ^ (z >> 7) * 0x11d ^ (b >> i & 1) * a; return z; };
+  const maker = Array(per).fill(0); maker[per - 1] = 1;
+  for (let i = 0, root = 1; i < per; i++, root = times(root, 2)) for (let j = 0; j < per; j++) maker[j] = times(maker[j], root) ^ (maker[j + 1] || 0);
+  const short = Math.floor(data.length / blocks), longer = data.length % blocks, parts = [];
+  for (let b = 0, from = 0; b < blocks; b++) {
+    const own = data.slice(from, from += short + (b >= blocks - longer ? 1 : 0)), spare = Array(per).fill(0);
+    for (const byte of own) { const f = byte ^ spare.shift(); spare.push(0); maker.forEach((m, i) => { spare[i] ^= times(m, f); }); }
+    parts.push([own, spare]);
+  }
+  const stream = [0, 1].flatMap(k => Array.from({ length: k ? per : short + 1 }, (_, i) => parts.map(x => x[k][i])).flat()).filter(x => x !== undefined);
+  // The fixed parts: three corners, small squares, dotted lines, size and mask.
+  const grid = Array.from({ length: size }, () => Array(size).fill(false)), fixed = grid.map(row => row.slice());
+  const put = (x, y, dark) => { if (x >= 0 && y >= 0 && x < size && y < size) { grid[y][x] = !!dark; fixed[y][x] = true; } };
+  const square = (cx, cy, r, light) => { for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) put(cx + x, cy + y, !light.includes(Math.max(Math.abs(x), Math.abs(y)))); };
+  for (let i = 0; i < size; i++) { put(6, i, i % 2 === 0); put(i, 6, i % 2 === 0); }
+  for (const [x, y] of [[3, 3], [size - 4, 3], [3, size - 4]]) square(x, y, 4, [2, 4]);
+  const n = version > 1 ? Math.floor(version / 7) + 2 : 0, gap = version === 32 ? 26 : Math.ceil((size - 13) / (2 * n - 2)) * 2;
+  const places = Array.from({ length: n }, (_, i) => i ? size - 7 - (n - 1 - i) * gap : 6);
+  places.forEach((x, i) => places.forEach((y, j) => { if (!(i === 0 && j === 0 || i === 0 && j === n - 1 || i === n - 1 && j === 0)) square(x, y, 2, [1]); }));
+  if (version > 6) {
+    let r = version; for (let i = 0; i < 12; i++) r = r << 1 ^ (r >> 11) * 0x1f25;
+    for (let i = 0, bits = version << 12 | r; i < 18; i++) { const a = size - 11 + i % 3, b = Math.floor(i / 3); put(a, b, bits >> i & 1); put(b, a, bits >> i & 1); }
+  }
+  const setMask = mask => { // correction M is 0 in here
+    let r = mask; for (let i = 0; i < 10; i++) r = r << 1 ^ (r >> 9) * 0x537;
+    const bits = (mask << 10 | r) ^ 0x5412, bit = i => bits >> i & 1;
+    for (let i = 0; i < 6; i++) { put(8, i, bit(i)); put(5 - i, 8, bit(i + 9)); }
+    put(8, 7, bit(6)); put(8, 8, bit(7)); put(7, 8, bit(8));
+    for (let i = 0; i < 8; i++) put(size - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) put(8, size - 15 + i, bit(i));
+    put(8, size - 8, true);
+  };
+  setMask(0);
+  let next = 0; // up and down in columns of two, from the right, around what is fixed
+  for (let right = size - 1; right > 0; right -= 2) {
+    if (right === 6) right = 5;
+    for (let k = 0; k < size; k++) for (const x of [right, right - 1]) { const y = (right + 1 & 2) === 0 ? size - 1 - k : k; if (!fixed[y][x]) { grid[y][x] = !!(stream[next >> 3] >> 7 - (next & 7) & 1); next++; } }
+  }
+  // Of the eight patterns to lay over it, the one that is easiest to read.
+  const MASKS = [(x, y) => (x + y) % 2, (x, y) => y % 2, x => x % 3, (x, y) => (x + y) % 3, (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2, (x, y) => x * y % 2 + x * y % 3, (x, y) => (x * y % 2 + x * y % 3) % 2, (x, y) => ((x + y) % 2 + x * y % 3) % 2];
+  const lay = mask => { setMask(mask); for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fixed[y][x] && !MASKS[mask](x, y)) grid[y][x] = !grid[y][x]; };
+  const badness = () => {
+    let bad = 0, dark = 0;
+    for (const lines of [grid.map(r => r.map(Number).join('')), grid.map((_, x) => grid.map(r => Number(r[x])).join(''))]) for (const line of lines) {
+      for (const [same] of line.matchAll(/0{5,}|1{5,}/g)) bad += same.length - 2;
+      for (let i = 0; i + 11 <= size; i++) { const some = line.slice(i, i + 11); if (some === '10111010000' || some === '00001011101') bad += 40; }
+    }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { const c = grid[y][x]; dark += c; if (x && y && c === grid[y][x - 1] && c === grid[y - 1][x] && c === grid[y - 1][x - 1]) bad += 3; }
+    return bad + Math.floor(Math.abs(dark * 20 / (size * size) - 10)) * 10;
+  };
+  let best = 0, least = Infinity;
+  for (let mask = 0; mask < 8; mask++) { lay(mask); const bad = badness(); if (bad < least) { least = bad; best = mask; } lay(mask); }
+  lay(best);
+  return grid;
+}
+
+const PHONE = document.documentElement.dataset.on === 'phone', MAC = 'M' + 'ac'; // in two pieces, because on the phone the word in this file becomes "phone"
+const devices = {
+  other: PHONE ? MAC : 'phone', end: 0, timer: 0,
+  first: () => PHONE && nothingConnected() && !Object.values(S.keys).some(Boolean), // a phone with nothing on it yet
+  ends: p => S.other && (routeOf(p) === 'zernio' || p === 'youtube' && !PHONE), // disconnecting it here ends it there too
+  button: () => PHONE ? h('button', { class: 'btn', onclick: e => devices.bring(e.currentTarget) }, icon('phone'), `Get my logins from my ${MAC}`) : h('button', { class: 'btn', onclick: e => run(e.currentTarget, devices.show) }, icon('phone'), 'Use on my phone'),
+  paint() {
+    if (!this.made) {
+      this.made = [$('two').insertBefore(this.button(), $('two').firstChild)];
+      if (PHONE) { this.made.push(this.button()); $('m-song').append(this.start = h('div', { class: 'card tight', 'data-err': true }, h('p', {}, `Already have Mr. Postman on your ${MAC}?`), h('div', { class: 'row' }, this.made[1]))); }
+    }
+    this.made.forEach(b => b.classList.toggle('hot', this.first()));
+    if (PHONE) show(this.start, this.first());
+    show($('two'), PHONE || PLATFORMS.some(connected) || S.keys.pixabay);
+    txt($('two').lastElementChild, S.other ? `Your ${MAC} and your phone each have their own videos. Move or cancel a post on the one that made it.` : '');
+  },
+  // On the computer: the code, for one minute.
+  async show() {
+    if (!await ask({ title: 'Show your logins as a code?', text: 'Whoever scans it can post for you. Only show it to your own phone.', yes: 'Show the code', no: 'Not now', bad: false })) return;
+    const got = await call('POST', '/api/logins'); $('qr').showModal(); devices.draw(got);
+  },
+  draw({ code, left }) {
+    const grid = qr(code), quiet = 4, across = grid.length + 2 * quiet, c = $('qr-code');
+    // Whole dots of the screen for every square, so that all are the same size.
+    const dots = devicePixelRatio || 1, most = Math.min(600, innerWidth - 70, innerHeight - 290), each = Math.max(1, Math.floor(most * dots / across));
+    c.width = c.height = across * each; c.style.width = c.style.height = across * each / dots + 'px'; show(c, true);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+    grid.forEach((row, y) => row.forEach((dark, x) => { if (dark) g.fillRect((x + quiet) * each, (y + quiet) * each, each, each); }));
+    txt($('qr-t'), 'On your phone, open Mr. Postman, then Connections. Press "Get my logins from my Mac".' + (left.length ? ` ${left.join(' and ')} did not fit. Connect that on your phone by hand.` : ''));
+    this.end = Date.now() + 60000; show($('qr-again'), false); clearInterval(this.timer); this.timer = setInterval(() => this.tick(), 250); this.tick(); lastText = ''; refresh();
+  },
+  tick() {
+    const left = Math.ceil((this.end - Date.now()) / 1000);
+    if (left > 0 && left <= 60) return txt($('qr-n'), `Gone in ${plural(left, 'second')}`);
+    this.wipe();
+  },
+  wipe() {
+    if (!this.end) return;
+    clearInterval(this.timer); this.end = 0;
+    const c = $('qr-code'); c.width = c.height = 0; show(c, false);
+    txt($('qr-n'), 'The code is gone.'); show($('qr-again'), true);
+  },
+  // On the phone: the scanner. Nothing of it comes through this page but which logins they are.
+  bring: btn => run(btn, async () => {
+    const { found, there } = await call('POST', '/api/logins/scan');
+    if (!found) return;
+    const yes = !there || await ask({ title: 'Replace the logins on this phone?', text: `You already have other logins here for ${there}. The ones from your ${MAC} take their place.`, yes: 'Replace', no: 'Keep mine' });
+    await call('POST', '/api/logins/keep', { yes });
+    if (!yes) return;
+    lastText = ''; await refresh(); go('connections');
+    const works = PLATFORMS.filter(connected).map(p => SHORT[p]);
+    toast(works.length ? `Connected: ${works.join(', ')}` : 'Your logins are here. Look below what is missing.');
+  }),
+  async news() {
+    const { version, url } = await call('GET', '/api/news');
+    for (const line of all('[data-new]')) { show(line, version); line.lastElementChild.href = url || '#connections'; }
+    txt($('connections').querySelector('[data-new] span'), `New version of Mr. Postman: ${version}`);
+  },
+};
+$('qr').addEventListener('close', () => { devices.wipe(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) devices.wipe(); });
+on('qr-again', async () => { const got = await call('POST', '/api/logins'); if ($('qr').open) devices.draw(got); });
+const askNews = () => devices.news().catch(e => console.info(e.message)); // without internet nobody has to know
+addEventListener('hashchange', () => { if (route().view === 'connections') askNews(); });
 
 /* ---------- step by step guides ---------- */
 const steps = (...li) => h('ol', { class: 'do' }, li.map(x => h('li', {}, h('span', {}, x))));
@@ -3619,6 +3771,7 @@ $('guide').querySelector('form').addEventListener('submit', e => {
 
 arrive();
 refresh();
+askNews();
 
 </script>
 </body>
