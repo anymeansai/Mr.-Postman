@@ -2740,6 +2740,14 @@ def test_a_refusal_goes_back_to_what_is_there(pretend):
 """)
 
 
+def test_a_refusal_without_the_song_goes_back_to_the_film(pretend):
+    """The song cannot be read, so only the film is heard. The program says no to another part: the old film goes on, Play is not left on in silence."""
+    hear(pretend, r"""
+  await page.unroute('**/api/songs/s1/audio'); await page.route('**/api/songs/s1/audio', r => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"gone"}' })); await open('v0'); await page.waitForFunction(() => editor.song?.lost); await ready(); await page.click('#tl-play'); await film();
+  await answer('/api/videos/v0/edit', 409, { error: 'That part of the song is too short.' }); await inSong(0.5); await seen('text=That part of the song is too short.'); await forget(); await film(); assert.equal((await heard()).bar, 0); near(await level(), second(0), 0.15, 'the film and the line'); assert(await page.evaluate(() => editor.playing)); await page.click('#tl-play'); await quiet('stopped');
+""")
+
+
 def test_the_song_goes_on_when_the_film_fails(pretend):
     hear(pretend, r"""
   await open('v0'); await ready(); await has(); await page.evaluate(() => { const get = window.fetch; window.fetch = async (...a) => { const r = await get(...a); if (!/\/edit$/.test(a[0])) return r; const view = await r.json(); return new Response(JSON.stringify({ ...view, film: { ...view.film, state: 'failed', error: 'That clip is broken. Press Undo.' } }), { status: 200 }); }; });

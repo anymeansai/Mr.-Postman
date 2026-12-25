@@ -2537,7 +2537,8 @@ const editor = {
   },
   agree(d) { // Undo, a refusal, or an answer that moved the start as well: what is heard goes along with what is on the screen
     const { on, tune } = this; if (!on || on.d !== d || d.sending || d.start != null || d.long != null) return; const from = this.songAt(d), was = tune ? tune.from : d.sung; if (from == null || was == null) return;
-    if (Math.abs(was - from) < 0.01) return tune && this.shut(); if (on.noSong || !this.piece(d)) return;
+    if (Math.abs(was - from) < 0.01) { if (tune) this.shut(); else if (!on.film && this.fits(d) && $('ed-video').readyState > 1) this.roll(d, d.at); return; } // without the song: the film that is there was the right one after all
+    if (on.noSong || !this.piece(d)) return;
     const { back } = on, t = this.clock(); this.hush(); this.hear(Math.min(t, this.long(d) - 0.1), on); this.on.back = back;
   },
 
