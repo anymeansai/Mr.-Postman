@@ -153,8 +153,7 @@ About 10 minutes, once, on your Mac. Nothing has to be installed.
    Open [a new file](https://github.com/anymeansai/Mr.-Postman/new/claude/keen-goodall-4drj0v?filename=android/fingerprint.txt),
    paste it and press **Commit changes**. From now on every release has the app for the phone too, and only with this key.
 
-6. **Keep the folder `mr-postman-key` in two places that are not GitHub**, a USB stick for example. Nobody can read the key back
-   from there.
+6. **Keep the folder `mr-postman-key` in two places**, on your Mac and on a USB stick for example. GitHub never gives the key back.
 
 To see that it works before a release: [start the workflow
 **android**](https://github.com/anymeansai/Mr.-Postman/actions/workflows/android.yml) with **Run workflow**. After about half an
