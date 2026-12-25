@@ -2626,6 +2626,10 @@ def test_another_part_of_the_song_is_heard_in_the_press(pretend, cover):
 
   // with the arrows as well, and while it plays
   await freeze(true); await page.focus('#ed-song'); await page.keyboard.press('ArrowRight'); await pressed(second(bar + 1), 'keydown', 'with the arrow'); await page.waitForFunction(() => heard().film == null); await sings(); await freeze(false); await film();
+
+  // where the bright piece ends lies the handle for the length. Only pressed, and not pulled, it is a place like any other
+  await inSong(0.1); await film(); await page.evaluate(() => editor.stop()); await freeze(true); await forget(); const b = await page.locator('#sg-grip').boundingBox(), r = await page.locator('#ed-song').boundingBox(), far = b.x + b.width / 2; await page.mouse.click(far, b.y + b.height / 2);
+  const there = await page.evaluate(() => editor.slice(editor.d).bar); near(second(there), (far - r.x) / r.width * 60, 0.75, 'not where it was pressed'); await pressed(second(there), 'pointerup', 'on the handle'); await sings(); await gone(there);
 """, cover=cover)
 
 
@@ -2696,7 +2700,7 @@ def test_a_press_on_the_wave_plays_from_there(pretend, cover):
 def test_nothing_is_heard_after_leaving(pretend):
     """Back, another video, posting, and another sound on the page. Not the song, and not a film that comes later."""
     hear(pretend, r"""
-  const play = async () => { await page.evaluate(() => scrollTo(0, 0)); await freeze(true); await inSong(0.1 + Math.random() * 0.5); await sings(); };
+  let round = 0; const play = async () => { await page.evaluate(() => scrollTo(0, 0)); await freeze(true); await inSong([0.3, 0.55, 0.15, 0.42][round++]); await sings(); };
   await open('v0'); await ready(); await has(); await play(); await page.click('#ed-back'); await quiet('Back'); await freeze(false); await quiet('Back, and the film is ready'); assert(await page.evaluate(() => !editor.playing));
   await open('v0'); await ready(); await has(); await play(); await page.evaluate(() => editor.open('v1')); await quiet('another video'); await freeze(false); await page.waitForFunction(() => editor.d?.id === 'v1' && editor.d.view); await ready(); await quiet('the other one is ready');
   await open('v0'); await ready(); await has(); await play(); await page.evaluate(() => { location.hash = '#review/post'; }); await quiet('posting'); await freeze(false);
