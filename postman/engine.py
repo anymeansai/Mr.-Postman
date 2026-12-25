@@ -78,6 +78,7 @@ LOOK_AGAIN = 4  # seconds between looks at the Clips folder while the screen is 
 MEDIA_LIFE = 7 * DAY  # how long Zernio surely keeps a waiting video
 RENEW_AFTER = 2 * DAY
 KEYS = ("pixabay", "zernio", "youtube_client", "facebook")
+OTHER = "phone" if DEVICE == "Mac" else "Mac"
 STOCK_WORDS = 300  # characters of what the stock clips should show
 MOST_SKIPPED = 500  # stock clips that were left out, remembered
 NO_STOCK_KEY = "Stock clips need your free Pixabay key. Open Connections and paste it in, or choose your own clips."
@@ -2002,10 +2003,14 @@ class Engine:
         settings = self.settings()
         if route:  # a post stays with the route it was approved on, even if the setting changed since
             settings["routes"] = {**settings["routes"], platform: route}
-        # The account whose name is on the screen, not whichever one happens to work.
-        settings["zernio_accounts"] = {p: c["account"] for p, c in self._connections.items()
-                                       if c.get("account") and c["route"] == "zernio"}
+        settings["zernio_accounts"] = self.zernio_accounts()
         return part("publish").get(platform, settings)
+
+    def zernio_accounts(self) -> dict:
+        """The accounts whose names are on the screen, not whichever ones happen to work. Before there is a name: the ones
+        that came along from the Mac."""
+        return {**self.store.setting("_accounts", {}),
+                **{p: c["account"] for p, c in self._connections.items() if c.get("account") and c["route"] == "zernio"}}
 
     def _post(self, post_id: str) -> dict:
         post = self.store.get("posts", post_id)
@@ -2633,7 +2638,15 @@ class Engine:
             raise Refused(f"{many(waiting, 'post')} for {NAMES[platform]} still {'has' if one else 'have'} to go out. " + (
                 "Cancel or wait for that first." if working else
                 f"Press Connect again to keep {'it' if one else 'them'}, or cancel {'it' if one else 'them'} first."), 409)
-        self._ask(self._publisher(platform).disconnect)
+        publisher = self._publisher(platform)
+        if route == "zernio" and self.store.setting("_other"):  # it goes for both devices, with what the other one has planned
+            ours = {post["remote_id"] for post in self.store.rows("posts", "remote_id IS NOT NULL")}
+            theirs = len(set(self._ask(publisher.waiting)) - ours)
+            if theirs:
+                raise Refused(f"{many(theirs, 'post')} for {NAMES[platform]} that {'was' if theirs == 1 else 'were'} not made "
+                              f"here still {'has' if theirs == 1 else 'have'} to go out. First cancel {'it' if theirs == 1 else 'them'} "
+                              f"on your {OTHER}, or at zernio.com.", 409)
+        self._ask(publisher.disconnect)
         self._forget_connection(platform)
         self.check_connections((platform,))
         return {"ok": True}
@@ -2724,6 +2737,28 @@ class Engine:
     def _forget_connection(self, platform: str) -> None:
         with self._checking[platform]:  # a check that is under way still answers for the old one
             self._connections.pop(platform, None)
+
+    # the same logins on the phone, see logins.py
+
+    def show_logins(self) -> dict:
+        return part("logins").show(self)
+
+    def scan_logins(self) -> dict:
+        raise Refused("Only a phone can scan the code.", 404)
+
+    def keep_logins(self, body: dict) -> dict:
+        raise Refused("Only a phone can scan the code.", 404)
+
+    def start_over(self) -> None:
+        """There are new logins for everything."""
+        for platform in PLATFORMS:
+            self._forget_connection(platform)
+        for name in KEYS:
+            self._read_key(name)
+        self.check_connections()
+
+    def news(self) -> dict:
+        return part("news").look(self)
 
     # ------------------------------------------------------------ opening things, and closing
 
@@ -2822,6 +2857,7 @@ class Engine:
                      "message": self._message or ("Looking at your new clips" if reading else None)},
             "connections": {p: self._connection_view(p) for p in PLATFORMS},
             "keys": self.keys(), "settings": self.settings(), "alerts": self._alerts(posts, by_id),
+            "other": self.store.setting("_other", False),  # a second device has the same logins
         }
 
     def _connection_view(self, platform: str) -> dict:

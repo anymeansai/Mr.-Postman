@@ -5,6 +5,7 @@ side of it, `Program` in android/src/main/kotlin.
 """
 import logging
 import os
+import queue
 import secrets
 import threading
 import time
@@ -12,6 +13,7 @@ import webbrowser
 from zoneinfo import ZoneInfo
 
 from postman import __main__ as desk
+from postman import logins
 from postman.engine import Engine, Refused, clean_name
 
 log = logging.getLogger("postman")
@@ -51,6 +53,7 @@ class PhoneEngine(Engine):
     def __init__(self, phone):
         super().__init__()
         self._phone, self.awake = phone, Awake(phone)
+        self.scans, self._brought = queue.Queue(), None
 
     @property
     def tz(self):
@@ -64,6 +67,33 @@ class PhoneEngine(Engine):
         if not file or not os.path.isfile(file):
             raise Refused("The video file is gone. Press New version to make it again.", 404)
         self._phone.save(str(file), clean_name(os.path.basename(file), "video.mp4"))
+        return {"ok": True}
+
+    def show_logins(self) -> dict:
+        raise Refused("Only the Mac shows the code.", 404)
+
+    def scan_logins(self) -> dict:
+        """Opens the scanner and waits until it has seen something. Nothing is saved yet: the page asks first when something
+        that is here already would go. The page never gets to see the logins themselves."""
+        self.scans.put("")  # who still waits for an older one goes home
+        self.scans, self._brought = (mine := queue.Queue()), None
+        self._phone.scan()
+        try:
+            text = mine.get(timeout=600)
+        except queue.Empty:
+            text = ""
+        if text is None:
+            raise Refused("The scanner did not open. The first time it needs the internet and up to a minute. Try again.")
+        self._brought = logins.read(text) if text else None
+        return {"found": bool(text), "there": logins.replaced(self, self._brought) if text else ""}
+
+    def keep_logins(self, body: dict) -> dict:
+        brought, self._brought = self._brought, None  # also after a no: they are not kept around
+        if body.get("yes") is not True:
+            return {"ok": False}
+        if not brought:
+            raise Refused("Scan the code once more.", 409)
+        logins.keep(self, brought)
         return {"ok": True}
 
     def finish_youtube(self, query: dict) -> dict:
@@ -128,6 +158,11 @@ def start(phone, home: str, data: str, ffmpeg: str) -> str:
     threading.Thread(target=run, name="postman").start()
     threading.Thread(target=_tell_parts, name="parts", daemon=True).start()
     return f"{port} {token}"
+
+
+def scanned(text) -> None:
+    """From the scanner: what it read, "" when the person went back, None when it did not open."""
+    _engine.scans.put(None if text is None else str(text))
 
 
 def stop() -> None:

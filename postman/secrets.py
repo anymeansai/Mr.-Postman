@@ -43,23 +43,24 @@ def ask_again() -> None:
 
 
 def set(name: str, value: str) -> None:
-    _save(name, (value or "").strip())
+    put({name: (value or "").strip()})
 
 
 def delete(name: str) -> None:
-    _save(name, "")
+    put({name: ""})
 
 
-def _save(name: str, value: str) -> None:
+def put(new: dict[str, str]) -> None:
+    """Several at once: all of them are saved, or none. An empty one is removed."""
     global _held
     with _lock:
-        changes = {**_read(), name: value}
+        changes = {**_read(), **new}
         known = _ask_keychain(again=True)
         if known is None:  # never write over an entry that could not be read: the other keys are in there
             return _write(changes if _on_mac() else {k: v for k, v in changes.items() if v})
         everything = {k: v for k, v in {**known, **changes}.items() if v}
         if everything != known and not _tell_keychain(everything):
-            return _write({**dict.fromkeys(known, ""), **everything, name: value})
+            return _write({**dict.fromkeys(known, ""), **everything, **new})
         _held = everything
         _write({})
 

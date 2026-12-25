@@ -21,6 +21,7 @@ class Phone:
     def busy(self, now): told.append(["busy", now])
     def zone(self): return "Europe/Lisbon"
     def seen(self): return False
+    def scan(self): androidapp.scanned("no code of ours")
     def browse(self, url): told.append(["browse", url])
     def front(self): told.append(["front"])
     def save(self, path, name): told.append(["save", open(path).read(), name])
@@ -47,6 +48,7 @@ app.post("/api/open", json={"what": "pexels", "term": "fog"})
 saved = app.post("/api/open", json={"what": "save", "id": "v"}).json()
 film.unlink()
 gone = app.post("/api/open", json={"what": "save", "id": "v"})
+scanned = app.post("/api/logins/scan", json={})
 with engine.awake, engine.awake:
     pass
 refused = []
@@ -55,7 +57,7 @@ youtube.base.call = lambda *a, **k: refused.append(a)  # Google would end the lo
 youtube.YouTube().disconnect()
 androidapp.leave()
 print(json.dumps({"page": ['data-on="phone"' in page, " Mac" in page, "your phone" in page], "zone": state["timezone"], "tool": ff.exe(),
-                  "told": told, "saved": saved, "gone": [gone.status_code, gone.json()["error"]], "refused": refused, "strangers": strangers, "over": over.wait(20),
+                  "told": told, "saved": saved, "gone": [gone.status_code, gone.json()["error"]], "refused": refused, "scanned": [scanned.status_code, "code from your computer" in scanned.text], "strangers": strangers, "over": over.wait(20),
                   "scipy": "scipy" in sys.modules or "keyring" in sys.modules or "tzlocal" in sys.modules}))
 """
 
@@ -70,5 +72,6 @@ def test_the_program_inside_the_app(tmp_path):
                                ["busy", True]], got["told"]
     assert ["busy", False] in got["told"] and got["saved"] == {"ok": True}
     assert got["gone"] == [404, "The video file is gone. Press New version to make it again."]
+    assert got["scanned"] == [400, True]
     assert got["strangers"] == [403, 403, 403, 200, 200, 200] * 2  # other apps on the phone
     assert got["refused"] == [] and got["over"] and not got["scipy"]

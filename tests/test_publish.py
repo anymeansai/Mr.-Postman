@@ -249,7 +249,13 @@ class FakeZernio(Fake):
                 self.uploads[id]["done"] = True
                 return 200, {"id": id, "url": self.uploads[id]["url"], "status": "completed"}
             case "GET", "/posts":
-                only(r.query, "limit cursor externalId includeHidden")
+                only(r.query, "limit cursor externalId includeHidden status accountId")
+                assert int(r.query.get("limit", 50)) <= 100
+                if "status" in r.query:  # one a page, so paging is really used
+                    found = [p for p in self.posts.values() if (p["status"], p["account"]) == (r.query["status"], r.query["accountId"])]
+                    at = int(r.query.get("cursor", 0))
+                    return 200, {"data": [self.show(p) for p in found[at:at + 1]], "pagination": {
+                        "hasMore": at + 1 < len(found), "nextCursor": str(at + 1) if at + 1 < len(found) else None}}
                 if self.slow_list:
                     return 200, {"data": [], "pagination": {"hasMore": False}}
                 return 200, {"data": [self.show(p) for p in self.posts.values()
@@ -2414,6 +2420,32 @@ def test_disconnect_while_one_is_being_taken_back(app):
     app.clock.ahead += timedelta(minutes=1)
     app.send()
     app.engine.disconnect("youtube")
+
+
+def test_disconnect_with_posts_of_the_other_device(app):
+    """The Mac and the phone share one account at Zernio, and disconnecting takes it away there, with all that waits on it."""
+    fake = app.fakes["instagram"]
+    app.approve("instagram"), app.approve("instagram", app.video("v2", 2, VIDEO + b"2"), days=3), app.approve("tiktok")
+    app.send(3)
+    assert len(app.live("instagram")) == 2
+    for post in app.store.rows("posts", "platform = 'instagram'"):  # nothing here knows about them any more
+        app.store.update("posts", post["id"], status="cancelled", remote_id=None)
+    app.store.set_setting("_other", True)
+    with pytest.raises(engine.Refused, match="^2 posts for Instagram that were not made here still have to go out. First cancel them on your phone, or"):
+        app.engine.disconnect("instagram")
+    assert len(app.live("instagram")) == 2 and app.engine.state()["connections"]["instagram"]["ok"]
+    next(p for p in fake.live() if p in app.live("instagram"))["status"] = "published"
+    with pytest.raises(engine.Refused, match="^1 post for Instagram that was not made here still has to go out. First cancel it"):
+        app.engine.disconnect("instagram")
+    app.live("instagram")[1]["status"] = "cancelled"
+    app.engine.disconnect("instagram")
+    assert not app.engine.state()["connections"]["instagram"]["ok"] and app.engine.state()["connections"]["tiktok"]["ok"]
+    app.store.set_setting("_other", False)  # nobody took the logins along: it does not even ask
+    app.engine.cancel_post(app.store.rows("posts", "platform = 'tiktok'")[0]["id"])
+    app.send()
+    before = len(fake.calls)
+    app.engine.disconnect("tiktok")
+    assert "GET /v2/posts" not in fake.calls[before:]
 
 
 @pytest.mark.parametrize(("platform", "moment"), [

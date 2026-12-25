@@ -375,6 +375,11 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
     simple("POST", "/api/connect/zernio/{platform}", lambda platform, body: {
         "url": engine.connect_zernio(platform)["url"] or f"http://127.0.0.1:{port}/connected"})
     simple("DELETE", "/api/connections/{platform}", engine.disconnect)
+    # Never with GET: an answer that anybody can post with is only for our own page, which has the token.
+    simple("POST", "/api/logins", lambda body: engine.show_logins())
+    simple("POST", "/api/logins/scan", lambda body: engine.scan_logins())
+    simple("POST", "/api/logins/keep", engine.keep_logins)
+    simple("GET", "/api/news", engine.news)
     simple("POST", "/api/refresh", lambda body: engine.refresh())
     simple("POST", "/api/open", engine.open)
 

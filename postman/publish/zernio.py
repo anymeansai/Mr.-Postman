@@ -145,6 +145,19 @@ class Zernio(Publisher):
         if account:
             _api("DELETE", f"/accounts/{account['id']}", headers={"Idempotency-Key": str(uuid.uuid4())}, errors=(404,))
 
+    def waiting(self) -> list[str]:
+        """What still has to go out on the account that is in use here, also when it was planned on another device."""
+        account, found, cursor = self._pick(), [], None
+        for _ in range(20 if account else 0):
+            page = _api("GET", "/posts", params={"status": "scheduled", "accountId": account["id"], "limit": 100,
+                                                 **({"cursor": cursor} if cursor else {})}).data
+            found += [p["id"] for p in page.get("data") or [] if p.get("status") == "scheduled"
+                      and account["id"] in [leg.get("accountId") for leg in p.get("platforms") or []]]
+            cursor = (page.get("pagination") or {}).get("nextCursor")
+            if not cursor:
+                break
+        return found
+
     def limits(self, account_id: str | None = None) -> dict:
         """What TikTok allows on this account right now."""
         account_id = account_id or self._account()["id"]
