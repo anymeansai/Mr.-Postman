@@ -238,9 +238,15 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     time.sleep(2)
     picture("19 all apps")
     for n in range(8):  # a hint of the phone's own may lie in the way of the first, and a slow emulator misses a quick finger
-        if pid() and find("Mr. Postman"):
-            shell(f"input swipe 540 1300 540 60 {150 + 70 * n}")
-        time.sleep(2)
+        if not pid():
+            break
+        if n and not n % 3:  # what a person does when that list does not listen: leave it and open it again
+            key("HOME")
+            key("APP_SWITCH")
+        if card := find("Mr. Postman.*snapshot"):
+            shell(f"input swipe {card[0][1]} {card[0][2] + 200} {card[0][1]} 60 {150 + 70 * n}")
+        time.sleep(3)
+        print(f"swipe {n + 1}: the app was {'' if card else 'not '}in the list; {'still running' if pid() else 'closed'}")
     until(lambda: not pid(), 40, "closing")
     time.sleep(6)
     assert not pid(), "Android started it again"

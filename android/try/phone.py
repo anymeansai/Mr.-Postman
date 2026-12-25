@@ -243,6 +243,14 @@ class Phone(test_whole.Program):
         key = shell(f"sqlite3 {FILES}/data/postman.db \"SELECT value FROM settings WHERE key = '_token'\"").strip('"')
         self.http = httpx.Client(base_url=self.url, headers={"X-Postman": key, "Cookie": f"key={key}"}, trust_env=False, timeout=180)
 
+    def ask(self, method, path, *what, **how):
+        answer = super().ask(method, path, *what, **how)
+        for _ in range(9):  # after ten seconds it answers that it goes on looking; a slow emulator takes longer
+            if path != "/api/refresh" or answer["done"]:
+                break
+            answer = super().ask(method, path, *what, **how)
+        return answer
+
     def kill(self):
         was = pid()
         shell(f"kill -9 {was}")

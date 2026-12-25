@@ -73,6 +73,7 @@ class Program : Service() {
 
     /** The app was swiped away: that closes it, but not in the middle of something. */
     override fun onTaskRemoved(intent: Intent?) {
+        screen = null  // it may be told a moment later than this
         if (address != null) Python.getInstance().getModule("postman.androidapp").callAttr("leave") else closed()
     }
 
