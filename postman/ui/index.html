@@ -3526,10 +3526,10 @@ function patchConn(el, p) {
   main.classList.toggle('hot', p === (PLATFORMS.find(x => !connected(x) && S.connections[x]?.name) || !devices.first() && PLATFORMS.find(x => !connected(x)))); // one next step at a time
   show(off, c.ok || fix); show(again, !c.ok && waitingFor === p);
   if (c.ok && waitingFor === p) { waitingFor = null; toast(`${SHORT[p]} is connected`); if ($('guide').open) $('guide').close(); }
-  const sw = el.querySelector('input[type=checkbox]'), key = el.querySelector('[data-key]'), direct = !c.ok && routeOf(p) === 'direct';
+  const sw = el.querySelector('input[type=checkbox]'), key = el.querySelector('[data-key]'), direct = !c.ok && !wait && routeOf(p) === 'direct';
   if (p === 'youtube') { show(el.querySelector('[data-off-there]'), direct && isOff()); show(el.querySelector('[data-blocked]'), direct && waitingFor === p && !isOff() && !NEEDS_NEW.test(c.detail)); } // what came back may say it already
   if (sw && sw.getAttribute('aria-busy') !== 'true') sw.checked = routeOf(p) === 'zernio';
-  if (key) show(key, p === 'youtube' ? !c.ok && routeOf(p) === 'direct' && S.keys.youtube_client : S.keys.zernio);
+  if (key) show(key, p === 'youtube' ? direct && S.keys.youtube_client : S.keys.zernio);
 }
 async function saveKey(name, value) {
   value = value.trim(); if (!value) throw new Error('Paste the key first.');

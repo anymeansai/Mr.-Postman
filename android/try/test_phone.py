@@ -304,20 +304,23 @@ def test_the_logins_and_the_moment_once_a_day(world, tmp_path):  # noqa: F811
     picture("20 a new phone")
 
     # Half a code changes nothing, a whole one connects everything.
+    def point_at(text, button):
+        scan(text, tmp_path)
+        page.tap(button)
+        page.wait("$('ask').open && $('ask-t').textContent.includes('Use on my phone')")
+        page.tap("#ask-yes")
+
     get = "document.querySelector('#m-song [data-err] .btn')"
-    scan(code[:200], tmp_path)
-    page.tap(get)
+    point_at(code[:200], get)
     page.wait("document.querySelector('#m-song .err')?.textContent.includes('not the code')")
     assert not any(ask("GET", "/api/state")["keys"].values())
-    scan(code, tmp_path)
-    page.tap(get)
+    point_at(code, get)
     page.wait("route().view === 'connections' && PLATFORMS.every(connected)", 90)
     picture("21 the logins of the Mac")
     page.wait("!document.querySelector('#connections [data-new]').hidden")
     assert page.js("document.querySelector('#connections [data-new] a').href").endswith("/releases/latest/download/Mr-Postman.apk")
     # Other logins only after a question.
-    scan(code.replace(fakes.PAGE_TOKEN, "x" * 60), tmp_path)
-    page.tap("document.querySelector('#two .btn')")
+    point_at(code.replace(fakes.PAGE_TOKEN, "x" * 60), "document.querySelector('#two .btn')")
     page.wait("$('ask').open && $('ask-t').textContent.includes('Facebook')")
     picture("22 the question")
     page.tap("#ask-no")
@@ -352,6 +355,8 @@ def test_the_logins_and_the_moment_once_a_day(world, tmp_path):  # noqa: F811
     until(lambda: not pid(), 40, "closing")
     long_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 86400))
     sql(f"UPDATE posts SET uploaded = '{long_ago}'")
+    slept, look = "INSERT OR REPLACE INTO settings (key, value) VALUES ('_slept', 'true')", "SELECT value FROM settings WHERE key = '_slept'"
+    sql(slept)  # as if the phone had not let it wake up before
     uploads = len(world.zernio.uploads)
     began = time.monotonic()
     print(shell(f"cmd jobscheduler run -f {APP} 1"))
@@ -363,6 +368,7 @@ def test_the_logins_and_the_moment_once_a_day(world, tmp_path):  # noqa: F811
     assert daily(), "and the next day once more"
     time.sleep(6)
     assert not pid(), "Android started it again"
+    assert sql(look).strip() == "false", "this time it did"
 
     # Opened while it is at it: it stays open. Nothing planned any more: then Android forgets about it.
     shell(f"cmd jobscheduler run -f {APP} 1")
@@ -373,6 +379,21 @@ def test_the_logins_and_the_moment_once_a_day(world, tmp_path):  # noqa: F811
     time.sleep(15)
     assert pid() and APP in on_top()
     picture("23 opened again")
+    # The line about a phone that sleeps leads to the page of this app in its settings. Once it is allowed there, the line goes.
+    ask("POST", "/api/quit", {"force": True})
+    until(lambda: not pid(), 40, "closing")
+    sql(slept)
+    phone.launch()
+    phone.open_page()
+    page.there()
+    page.wait("$('alerts').textContent.includes('does not let me wake up')")
+    page.tap("document.querySelector('#alerts button.btn')")
+    until(lambda: "com.android.settings" in on_top(), 20, "opening the settings")
+    picture("24 the settings")
+    shell(f"cmd deviceidle whitelist +{APP}")
+    key("BACK")
+    until(lambda: APP in on_top(), 20, "coming back")
+    page.wait("!$('alerts').textContent.includes('does not let me wake up')")
     ask("POST", f"/api/posts/{ask('GET', '/api/state')['posts'][0]['id']}/cancel")
     until(lambda: not daily(), 30, "forgetting the moment once a day")
     github.close()

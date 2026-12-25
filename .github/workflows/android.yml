@@ -2,9 +2,8 @@ name: android
 on:
   workflow_dispatch:
   workflow_call:  # by check.yml, for a release
-    secrets:
-      ANDROID_KEYSTORE_B64: {required: false}
-      ANDROID_KEYSTORE_PW: {required: false}
+    inputs:
+      release: {type: boolean, default: false}
   push:
     paths: ["android/**", "postman/**", .github/workflows/android.yml]
 permissions:
@@ -38,10 +37,12 @@ jobs:
           pipx install uv > /dev/null
           bash android/pillow.sh arm64_v8a,x86_64
 
+  # No secret in here: this runs code from many places.
   app:
     needs: parts
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs: {to-sign: "${{ steps.build.outputs.to-sign }}"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
@@ -54,25 +55,25 @@ jobs:
         with: {python-version: "3.13"}
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: "9.5.0"}
+      - name: Get the packages, each of them the very file that is written down
+        run: bash android/packages.sh arm64_v8a,x86_64
       - name: Build it for the phone, and for the try on a pretended one
+        id: build
         working-directory: android
         run: |
           java -version 2>&1 | head -1
           mkdir -p build out
           number=$(($(date +%s) / 60))  # minutes since 1970: always more than the last time, whoever builds it
-          echo "number=$number" >> "$GITHUB_ENV"
           # A key for this run only: what comes out here is for trying, never for an update of an app that is in use.
           keytool -genkeypair -keystore build/try.p12 -storetype PKCS12 -alias app -keyalg RSA -keysize 2048 -validity 60 -dname "CN=Mr Postman try" -storepass try-only
           gradle -q assembleRelease -Pabi=x86_64 -Ppretend=yes -Pnumber=$number
           cp build/outputs/apk/release/*.apk out/try-x86_64.apk
           gradle -q assembleRelease -Pabi=arm64-v8a -Pnumber=$number
           cp build/outputs/apk/release/*.apk out/Mr-Postman-dev.apk
-      - name: Build the one for good, when its key is there
-        working-directory: android
-        env:
-          KEY: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          ANDROID_KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PW }}
-        run: bash good.sh
+          # The one for good, with the same key for this run only. "sign" gives it the real one after the try.
+          gradle -q assembleRelease -Pabi=arm64-v8a -Pgood=yes -Pnumber=$number
+          cp build/outputs/apk/release/*.apk out/to-sign.apk; cp build/try.p12 out/
+          echo "to-sign=$(sha256sum < out/to-sign.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Look at what came out
         working-directory: android
         run: |
@@ -82,10 +83,8 @@ jobs:
           unzip -lv out/Mr-Postman-dev.apk | sort -k3 -n -r | head -30
       - uses: actions/upload-artifact@v4
         with: {name: apk, path: android/out/Mr-Postman-dev.apk}
-      - uses: actions/upload-artifact@v4
-        with: {name: apk-for-the-try, path: android/out/try-x86_64.apk}
-      - uses: actions/upload-artifact@v4
-        with: {name: apk-for-good, path: android/out/Mr-Postman.apk, if-no-files-found: ignore}
+      - uses: actions/upload-artifact@v4  # not for a phone: nothing newer could ever go over it
+        with: {name: not-for-a-phone, path: "android/out/try-x86_64.apk\nandroid/out/to-sign.apk\nandroid/out/try.p12", retention-days: 5}
       - uses: actions/cache@v4
         id: sources
         with: {path: android/build/ffmpeg-sources.tar.xz, key: "sources-${{ hashFiles('android/sources.sh', 'android/ffmpeg.sh') }}"}
@@ -111,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: {pattern: "apk*", merge-multiple: true, path: android/out}
+        with: {name: not-for-a-phone, path: android/out}
       - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - run: uv sync --frozen --python 3.12
       - name: Let the emulator use the processor directly
@@ -126,3 +125,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}
+
+  # The one key for good, only here: a job of its own with nothing in it but GitHub's own steps and the two tools that sign. The key
+  # is a secret of the environment "signing", which GitHub gives to one branch only (README.md).
+  sign:
+    needs: [app, try]
+    if: inputs.release || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: signing
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        with: {name: not-for-a-phone, path: android/out}
+      - name: Is it the one that was built?
+        run: echo "${{ needs.app.outputs.to-sign }}  android/out/to-sign.apk" | sha256sum -c
+      - name: Sign it
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PW }}
+        run: bash android/sign.sh android/out/to-sign.apk android/out/Mr-Postman.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: apk-for-good, path: android/out/Mr-Postman.apk, if-no-files-found: "${{ inputs.release && 'error' || 'ignore' }}", retention-days: 5}

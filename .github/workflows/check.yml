@@ -56,26 +56,27 @@ jobs:
             dist/*.dmg
             ~/Library/Application Support/MrPostman/postman.log
   # Puts the app on the repo's download page. Only for a commit that asks for it, and only when every check passed.
-  # A release has the app for the phone too, once there is a key to sign it with. Then it waits for the whole try on a pretended phone.
+  # A release has the app for the phone too, once the fingerprint of its key is written down (android/README.md). Then it waits for
+  # the whole try on a pretended phone.
   key:
     if: contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs: {there: "${{ steps.look.outputs.there }}"}
     steps:
+      - uses: actions/checkout@v4
       - id: look
-        env: {KEY: "${{ secrets.ANDROID_KEYSTORE_B64 }}"}
-        run: if [ -n "$KEY" ]; then echo "there=yes" >> "$GITHUB_OUTPUT"; else echo "No key, so this release is for the Mac only."; fi
+        run: if [ -f android/fingerprint.txt ]; then echo "there=yes" >> "$GITHUB_OUTPUT"; else echo "No key yet, so this release is for the Mac only."; fi
   android:
     needs: key
     if: needs.key.outputs.there == 'yes'
     uses: ./.github/workflows/android.yml
-    secrets:
-      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-      ANDROID_KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PW }}
+    with: {release: true}
+    secrets: inherit  # without it the job "sign" finds its secrets empty
   release:
     needs: [test, app, key, android]
-    if: ${{ !cancelled() && !failure() && contains(github.event.head_commit.message, '[release]') }}  # "android" may have been left out
+    # Each by its name: a job that ran out of time counts as "cancelled", which failure() does not see. "android" may be left out.
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, '[release]') && needs.test.result == 'success' && needs.app.result == 'success' && needs.key.result == 'success' && (needs.android.result == 'success' || needs.key.outputs.there != 'yes') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

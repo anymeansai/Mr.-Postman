@@ -40,20 +40,21 @@ crashed
 
 # The very file for the phone. It is made for another processor, which the emulator can imitate: slowly, but nothing is left out.
 if [[ $abis == *arm64* ]]; then
-  file=android/out/Mr-Postman.apk app=${APP%.dev}.app port=8174
-  if [ -f $file ]; then
-    # The one for good, beside the copy for trying. First the one that people have, then this one over it: everything has to stay.
-    curl -fsSL -o android/out/before.apk https://github.com/anymeansai/Mr.-Postman/releases/latest/download/Mr-Postman.apk && echo "over the last one that is out" || cp $file android/out/before.apk
-    adb shell am start -W -n $APP/io.github.anymeansai.mrpostman.Screen > /dev/null
-    begin android/out/before.apk $app $port || exit 1
-    key=$(its_key $app); adb shell am force-stop $app
-    begin $file $app $port || exit 1
-    [ -n "$key" ] && [ "$(its_key $app)" = "$key" ] || { echo "the update lost what was in the app"; code=1; }
-    adb shell pidof $APP > /dev/null || { echo "the two do not run beside each other"; code=1; }
+  # The one for good, beside the copy for trying. First the one that people have, then this one over it: everything has to stay.
+  # The key for good is not here, so the one that people have gets the key of this run as well.
+  file=android/out/to-sign.apk before=android/out/before.apk app=${APP%.dev}.app port=8174
+  if curl -fsSL -o $before https://github.com/anymeansai/Mr.-Postman/releases/latest/download/Mr-Postman.apk; then
+    echo "over the last one that is out"
+    "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" sign --ks android/out/try.p12 --ks-pass pass:try-only $before || exit 1
   else
-    file=android/out/Mr-Postman-dev.apk app=$APP port=$PORT; adb uninstall $APP
-    begin $file $app $port || exit 1
+    cp $file $before
   fi
+  adb shell am start -W -n $APP/io.github.anymeansai.mrpostman.Screen > /dev/null
+  begin $before $app $port || exit 1
+  key=$(its_key $app); adb shell am force-stop $app
+  begin $file $app $port || exit 1
+  [ -n "$key" ] && [ "$(its_key $app)" = "$key" ] || { echo "the update lost what was in the app"; code=1; }
+  adb shell pidof $APP > /dev/null || { echo "the two do not run beside each other"; code=1; }
   COOKIE="key=$(its_key $app)" uv run --no-sync python packaging/mac/try_it.py http://127.0.0.1:$port || code=1
   echo "it takes, in MB:"; adb shell "du -sm /data/app/*/$app* /data/data/$app/files/* | sort -rn | head"
 fi

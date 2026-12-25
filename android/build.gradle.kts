@@ -1,5 +1,4 @@
 // The Android app around the same program as on the Mac: Python (Chaquopy) in a service, its page in a window. See README.md.
-import java.security.KeyStore
 
 plugins {
     id("com.android.application") version "9.3.1"
@@ -8,7 +7,7 @@ plugins {
 
 val version = Regex("VERSION = \"(.*)\"").find(file("../postman/__init__.py").readText())!!.groupValues[1]
 fun asked(name: String) = providers.gradleProperty(name).orNull
-val key = asked("key")?.let { file(it) }  // the one for good. Without it this makes a copy for trying, which can lie beside the real one
+val good = asked("good") != null  // the real one. Without it this makes a copy for trying, which can lie beside it
 
 android {
     namespace = "io.github.anymeansai.mrpostman"
@@ -16,8 +15,8 @@ android {
     defaultConfig {
         applicationId = "io.github.anymeansai.mrpostman"
         // Never without an ending: the bare name stays unused, so that it can still be registered with Google (README.md).
-        applicationIdSuffix = if (key != null) ".app" else ".dev"
-        manifestPlaceholders["label"] = if (key != null) "Mr. Postman" else "Mr. Postman try"
+        applicationIdSuffix = if (good) ".app" else ".dev"
+        manifestPlaceholders["label"] = if (good) "Mr. Postman" else "Mr. Postman try"
         minSdk = 29
         targetSdk = 36
         versionName = version
@@ -28,11 +27,11 @@ android {
     }
     buildFeatures { resValues = true }
     signingConfigs {
-        create("own") {
-            storeFile = key ?: file("build/try.p12")
-            storePassword = if (key != null) System.getenv("ANDROID_KEYSTORE_PW") else "try-only"
-            keyAlias = if (key != null) KeyStore.getInstance(key, storePassword!!.toCharArray()).aliases().nextElement() else "app"
-            keyPassword = storePassword
+        create("own") {  // for this build only. The key for good never comes near a build, see sign.sh
+            storeFile = file("build/try.p12")
+            storePassword = "try-only"
+            keyAlias = "app"
+            keyPassword = "try-only"
         }
     }
     buildTypes { release { signingConfig = signingConfigs["own"] } }
@@ -52,8 +51,8 @@ chaquopy {
     defaultConfig {
         version = "3.13"
         pip {
-            options("--find-links", "wheels")  // Pillow, built by pillow.sh until there is one for Android to download
-            install("-r", "requirements.txt")
+            options("--no-index", "--find-links", "wheels")  // what packages.sh has checked and pillow.sh has built, and nothing else
+            install("-r", "build/requirements.txt")
         }
     }
     sourceSets.getByName("main") { if (asked("pretend") != null) srcDir("try/python") }
