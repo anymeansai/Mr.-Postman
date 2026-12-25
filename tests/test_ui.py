@@ -637,6 +637,9 @@ def test_a_day_typed_on_the_keyboard_stays_that_day(pretend):
   assert.match(await facts(), /Jan 15/); assert.equal(await page.innerText('#p-month'), `January ${year}`); assert.equal((await days())[1], key(3), 'the other one stays where it was');
   await page.locator(date).blur(); await type(date, '12', '28'); assert.equal(await page.inputValue(date), `${year}-12-28`); assert.equal(await P_day(), `${year}-12-28`);
   assert.equal(await page.getAttribute(date, 'min'), key(0));
+  await page.locator(date).blur(); await type(date, '01', '15', '15' + year); assert.match(await P_day(), /^(\d{4}-\d\d-\d\d)?$/, 'two digits too many'); assert(await page.isHidden('#broke')); // the page fell over that
+  await page.locator(date).evaluate(b => { b.max = ''; b.value = '152027-01-15'; b.dispatchEvent(new Event('change')); }); assert.equal(await P_day(), ''); assert(await page.isHidden('#broke'));
+  await page.fill(date, `${year}-12-28`);
   await type('#p-time', '07', '30', 'PM'); await page.evaluate(() => refresh()); assert.equal(await page.evaluate(() => P.time), '19:30'); assert.match(await facts(), /7:30/);
 """)
 

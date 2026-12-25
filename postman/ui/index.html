@@ -3694,10 +3694,10 @@ function paintDays(list, places) {
   $('p-rows').classList.toggle('many', list.length > 4);
   sync($('p-rows'), list, v => v.id, v => {
     // Safari's engine says "change" only when the box is left, so without "input" a typed day would not count yet.
-    const day = e => change(v, () => { P.month ||= shownMonth(todo()); P.mine = true; P.slots[v.id] = e.target.value ? slotOn(e.target.value) : { day: '' }; const d = fromKey(e.target.value || '0-1-1'); if (Math.abs(d - Date.now()) < 730 * 864e5) P.month = monthsOn(d, 0); });
+    const day = e => change(v, () => { P.month ||= shownMonth(todo()); P.mine = true; const key = /^\d{4}-/.test(e.target.value) ? e.target.value : ''; /* a year with six digits is a slip */ P.slots[v.id] = key ? slotOn(key) : { day: '' }; const d = fromKey(key || '0-1-1'); if (Math.abs(d - Date.now()) < 730 * 864e5) P.month = monthsOn(d, 0); });
     const time = e => change(v, () => { if (todo().length > 1) return e.target.value === P.time && !P.slots[v.id].late ? delete P.times[v.id] : P.times[v.id] = e.target.value; P.time = e.target.value; P.slots[v.id].late = ''; delete P.times[v.id]; keepP(); });
     return h('li', {}, h('span', { class: 'got' }, h('img', { alt: '' }), h('b')), h('div', { class: 'grow' }, h('p', { class: 'cut' }), h('p', { class: 'small', role: 'status' })),
-      h('input', { type: 'date', oninput: day, onchange: day }), h('input', { type: 'time', oninput: time, onchange: time }));
+      h('input', { type: 'date', max: '9999-12-31', oninput: day, onchange: day }), h('input', { type: 'time', oninput: time, onchange: time }));
   }, (li, v) => {
     const i = list.indexOf(v) + 1, [pic, words, date, time] = li.children, at = startOf(v), what = one ? 'the video' : `video ${i}`;
     attr(pic.firstChild, 'src', thumbUrl(v)); txt(pic.lastChild, i); show(pic.lastChild, !one); txt(words.firstChild, nameOf(v)); attr(pic, 'title', nameOf(v));
@@ -3887,7 +3887,7 @@ function onTheWay() { // Make, then the editor and "Where and when" of what was 
 }
 function makeGroup(g) {
   const live = which => groups(C.day).find(x => x.id === g.id).posts.filter(which);
-  const date = h('input', { type: 'date', min: dayKey(new Date()), 'aria-label': 'New day' }), time = h('input', { type: 'time', 'aria-label': 'New time' });
+  const date = h('input', { type: 'date', min: dayKey(new Date()), max: '9999-12-31', 'aria-label': 'New day' }), time = h('input', { type: 'time', 'aria-label': 'New time' });
   const form = h('form', { class: 'tight', hidden: true, novalidate: true, onsubmit: e => { e.preventDefault(); run(form.querySelector('.hot'), () => { if (!date.value || !time.value) throw new Error('Pick a day and a time.'); return moveTo(live(post.stoppable), date.value, time.value); }); } },
     h('div', { class: 'when' }, h('label', { class: 'field' }, h('span', {}, 'Day'), date), h('label', { class: 'field' }, h('span', {}, 'Time'), time)),
     h('div', { class: 'row' }, h('button', { class: 'btn hot' }, 'Move it'), h('button', { class: 'btn quiet', type: 'button', onclick: () => show(form, false) }, 'Never mind')));
