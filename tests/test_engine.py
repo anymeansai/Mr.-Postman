@@ -499,7 +499,7 @@ def parts(tmp_path, monkeypatch):
                           picture=lambda n: Path(p.scan()[0]["thumb"]) if n in p.stock else None),
         "planner": module("planner", plan_batch=p.plan_batch, replan=p.replan, describe=p.describe, words_of=planner.words_of),
         "render": module("render", render=p.render, film=p.film, film_key=p.film_key, picture=p.picture, look=p.look,
-                         SOFT={"blur": .02, "dark": .5}, GRADE_NAMES={"none": "None", "mono": "Black & white", "cold": "Cold"}),
+                         SOFT={"blur": .02, "dark": .5}, FILM=(540, 960), GRADE_NAMES={"none": "None", "mono": "Black & white", "cold": "Cold"}),
         "ff": module("ff", run=lambda args: Path(args[-1]).write_bytes(b"RIFF wav copy"), thumbnail=p.thumbnail),
         "secrets": module("secrets", get=p.secrets.get, set=p.secrets.__setitem__, delete=lambda n: p.secrets.pop(n, None),
                           refused=lambda: False),
@@ -2144,6 +2144,9 @@ def test_a_filter_on_your_own_video(app):
     small = app.http.get(path("mono"))
     assert small.headers["content-type"] == "image/jpeg" and painted(small.content, app.plan(video), 100, top=False)
     assert Image.open(io.BytesIO(small.content)).size == (180, 320)
+    big = app.http.get(path("mono") + "&big=1")  # over the video itself, until its film is there
+    assert Image.open(io.BytesIO(big.content)).size == (540, 960) and painted(big.content, app.plan(video), 100, top=False)
+    del app.parts.drawn[1:]
     view = edit(app, video, text="hook", set={"text": "other words"})
     view = edit(app, video, grade="cold", amount=.3)
     for grade in ("mono", "cold", "none", "mono"):

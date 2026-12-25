@@ -1212,7 +1212,8 @@ class Engine:
         plan = {**self._on_screen(video, top), "amount": 1.0}  # each at its strongest, whatever is chosen now
         frame = _moment(wish.get("at") or _usual_moment(plan), plan)
         bare = hashlib.sha1(_film_key({**plan, "grade": "none"}).encode()).hexdigest()  # other words, same picture
-        return self._kept_picture(f"look-{bare}-{frame}-{grade}.jpg", lambda out: render.look(plan, frame, grade, str(out)))
+        size, name = (render.FILM, "-big") if wish.get("big") else ((), "")  # big: for the one that was chosen, until its film is there
+        return self._kept_picture(f"look-{bare}-{frame}-{grade}{name}.jpg", lambda out: render.look(plan, frame, grade, str(out), *size))
 
     def _kept_picture(self, name: str, draw: Callable[[Path], object]) -> Path:
         """A small picture for the editor. Made once, two at a time, and kept until nobody asked for it for a while."""
@@ -2971,7 +2972,8 @@ def _on_top(plan: dict) -> list[dict]:
 def _placed(thing: dict, plan: dict, kind: str) -> dict:
     """A text or the artwork, with where it is and when."""
     at, end = layers.span(thing, plan["frames"], plan.get("drop_frame"))
-    return {**thing, "at": at, "frames": end - at, **part("textart").placed(thing, plan, kind)}
+    moved = thing.get("x") is not None or thing.get("y") is not None  # by a hand. Otherwise its style or layout says where it is
+    return {**thing, "at": at, "frames": end - at, "moved": moved, **part("textart").placed(thing, plan, kind)}
 
 
 def _moment(frame, plan: dict) -> int:
