@@ -63,7 +63,7 @@ again), under **Artifacts** of the run. The try on the emulator takes 20 minutes
 | Python 3.13 and the packages | [Chaquopy](https://chaquo.com/chaquopy/) in `build.gradle.kts`, versions in `requirements.txt` |
 | ffmpeg 9.1 with x264 and dav1d | `ffmpeg.sh`, exact sources in `sources.sh` |
 | Pillow, until 13.1 is out | `pillow.sh` |
-| The try on an emulator | `try/`: `run.sh` starts it, `test_phone.py` uses the app with real touches |
+| The try on an emulator | `try/`: `run.sh` starts it, `test_phone.py` uses the app with real touches. On Android 16 (memory pages of 4 and of 16 KB) and, as far as its emulator holds out, on Android 17 |
 
 ffmpeg is a program and not a library. It is packed as `libffmpeg.so` because Android only unpacks files with such a name, and
 only lets an app start what Android itself unpacked. With x264 in it, it is under the GPL: wherever the APK is offered, the

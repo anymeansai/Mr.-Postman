@@ -6,6 +6,10 @@ export PYTHONDONTWRITEBYTECODE=1 APP=io.github.anymeansai.mrpostman.dev
 seen=android/out/seen; mkdir -p $seen
 end() {
   code=$?
+  if [ "$(adb shell pidof system_server)" != "$system" ]; then
+    echo "--- Android itself crashed and started again"
+    adb logcat -b all -d | grep -E "Abort message|Cmdline:|FATAL EXCEPTION|init +: Service .*(signal|exited)|Watchdog.*(KILL|GOODBYE)" | cut -c1-260 | tail -40
+  fi
   adb logcat -d > $seen/logcat.txt; adb pull -q /data/data/$APP/files/data/postman.log $seen/ 2>/dev/null
   echo "--- what the phone wrote down"
   grep -E "python|postman|AndroidRuntime|FATAL|DEBUG  " $seen/logcat.txt | grep -vE "avc:|nativeloader|libsigchain|WindowManager|ImsResolver|BackPreview|vulkan|AssetManager2|ImeTracker" | tail -60 | cut -c1-300
@@ -23,6 +27,7 @@ begin() {
 }
 
 adb shell wm size 1080x2412; adb shell wm density 420  # a Nothing Phone (2)
+system=$(adb shell pidof system_server)
 abis=$(adb shell getprop ro.product.cpu.abilist)
 echo "Android $(adb shell getprop ro.build.version.release), pages of $(adb shell getconf PAGE_SIZE), $abis, $(adb shell dumpsys package com.google.android.webview | grep -m1 versionName)"
 begin android/out/try-x86_64.apk || exit 1
