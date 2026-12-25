@@ -567,9 +567,9 @@ SHOW = r"""
   await answer('GET /api/news/phone', 200, { url: APP }); await page.click('#qr button:text-is("Get the app")'); await page.waitForSelector('#qr-code >> visible=true');
   assert.equal(await page.innerText('#qr-h'), "Scan this with your phone's camera"); assert.equal(await page.innerText('#qr-n'), ''); await shot('app');
   // The window of the Mac app: asks by itself, and hands over what came out of it.
-  const app = says => page.evaluate(says => { window.told = []; devices.app = () => ({ postMessage: m => { told.push(JSON.parse(m)); setTimeout(() => devices.got(says)); } }); }, says);
+  const app = says => page.evaluate(says => { window.askedFor = []; devices.app = () => ({ postMessage: m => { askedFor.push(JSON.parse(m)); setTimeout(() => devices.got(says)); } }); }, says);
   await app({}); await page.click(mine); await page.waitForTimeout(100); assert.equal(await page.innerText('#qr-h'), "Scan this with your phone's camera"); // a no
-  assert.deepEqual(await page.evaluate(() => told.map(t => [t.funcName, t.params])), [['_logins', []]]); await page.click('#qr [data-close]');
+  assert.deepEqual(await page.evaluate(() => askedFor.map(t => [t.funcName, t.params])), [['_logins', []]]); await page.click('#qr [data-close]');
   assert.deepEqual(await asked('/api/logins/shown'), []); await app({ code, left: [] });
   const open = async () => { await start(); await page.click(mine); await page.waitForSelector('#qr-code >> visible=true'); };
   const white = () => page.$eval('#qr-code', c => c.width); // 0: there is no picture any more
