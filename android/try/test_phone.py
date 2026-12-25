@@ -238,9 +238,8 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     time.sleep(2)
     picture("19 all apps")
     for n in range(8):  # a hint of the phone's own may lie in the way of the first, and a slow emulator misses a quick finger
-        if not find("Mr. Postman"):
-            break
-        shell(f"input swipe 540 1300 540 60 {150 + 70 * n}")
+        if pid() and find("Mr. Postman"):
+            shell(f"input swipe 540 1300 540 60 {150 + 70 * n}")
         time.sleep(2)
     until(lambda: not pid(), 40, "closing")
     time.sleep(6)

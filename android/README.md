@@ -54,7 +54,7 @@ Everything is as on the Mac, except:
 
 GitHub does it, in `.github/workflows/android.yml`, on every push that changes the program or this folder. Nothing has to be
 installed on a computer. The app is there after about 5 minutes (about 20 when ffmpeg or Pillow has to be built
-again), under **Artifacts** of the run. The try on the emulator takes 15 minutes more.
+again), under **Artifacts** of the run. The try on the emulator takes 20 minutes more.
 
 | What | Where |
 | --- | --- |

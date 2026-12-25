@@ -85,8 +85,9 @@ jobs:
         include:
           - {api: "36", target: google_apis}  # the newest Android that a Nothing Phone (2) gets
           - {api: "36", target: google_apis_ps16k}  # with the big pages of newer phones
-          # The newest there is. Its screen crashes on this emulator when it looks at what lies behind the bar for gestures.
-          - {api: "37.2", target: google_apis_ps16k, buttons: true}
+          # The newest there is, without the test by hand: on this emulator the screen of Android 17 crashes by itself after a
+          # while, with everything that runs (hasReadColorBufferDma, a mistake in the image). To try again with a newer image.
+          - {api: "37.2", target: google_apis_ps16k, buttons: true, only: from_a_song_to_posts}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -103,6 +104,7 @@ jobs:
       - run: bash android/try/emulator.sh "system-images;android-${{ matrix.api }};${{ matrix.target }};x86_64"
         env: {BUTTONS: "${{ matrix.buttons }}"}
       - run: bash android/try/run.sh
+        env: {ONLY: "${{ matrix.only }}"}
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}

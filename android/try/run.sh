@@ -26,7 +26,7 @@ adb shell wm size 1080x2412; adb shell wm density 420  # a Nothing Phone (2)
 abis=$(adb shell getprop ro.product.cpu.abilist)
 echo "Android $(adb shell getprop ro.build.version.release), pages of $(adb shell getconf PAGE_SIZE), $abis, $(adb shell dumpsys package com.google.android.webview | grep -m1 versionName)"
 begin android/out/try-x86_64.apk || exit 1
-PYTHONPATH=.:tests:android/try uv run --no-sync --with websockets==17.4 python -m pytest -p no:cacheprovider -s --tb=short android/try/test_phone.py; code=$?
+PYTHONPATH=.:tests:android/try uv run --no-sync --with websockets==17.4 python -m pytest -p no:cacheprovider -s --tb=short ${ONLY:+-k $ONLY} android/try/test_phone.py; code=$?
 
 # The very file for the phone. It is made for another processor, which the emulator can imitate: slowly, but nothing is left out.
 if [[ $abis == *arm64* ]]; then
