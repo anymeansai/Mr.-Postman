@@ -43,10 +43,12 @@ def test_a_release_only_when_every_check_passed():
 
 def test_the_key_is_only_where_nothing_else_runs():
     every = {(name, job): text for name in ("android", "check") for job, text in jobs(name).items()}
-    assert [who for who, text in every.items() if "secrets." in text] == [("android", "sign")]
+    assert [who for who, text in every.items() if "secrets." in text] == [("android", "key"), ("android", "sign")]
+    key = every["android", "key"]
+    assert re.findall(r"uses: (\S+)", key) == ["actions/checkout@v4"] and re.findall(r"run: (.*)", key) == ["bash android/sign.sh"] and re.findall(r"secrets\.(\w+)", key) == ["ANDROID_KEY"]
     sign = every["android", "sign"]
     assert re.findall(r"secrets\.(\w+)", sign) == ["ANDROID_KEY"] and "    if: inputs.release || github.event_name == 'workflow_dispatch'\n" in sign
-    assert "    needs: [app, try]\n" in sign
+    assert "    needs: [app, try, key]\n" in sign
     assert re.findall(r"uses: (\S+)", sign) == ["actions/checkout@v4", "actions/download-artifact@v4", "actions/upload-artifact@v4"]
     assert "key" not in re.findall(r"asked\(\"(\w+)\"\)", (ROOT / "android/build.gradle.kts").read_text())
 
@@ -93,7 +95,7 @@ FAKE = {  # the two tools of Android, as far as sign.sh needs them
 import os, shutil, sys, zipfile
 ask = dict(zip(sys.argv[2:-1:2], sys.argv[3::2]))
 if sys.argv[1] == "sign":
-    assert ask["--ks-pass"] == "env:PASSWORD" and os.environ["PASSWORD"] == "long one"
+    assert ask["--ks-pass"] == "env:PASSWORD" and os.environ["PASSWORD"] == "longone"
     key = open(ask["--ks"]).read()
     shutil.copy(sys.argv[-1], ask["--out"])
     with zipfile.ZipFile(ask["--out"], "a") as apk:
@@ -103,6 +105,13 @@ if sys.argv[1] == "sign":
 else:
     key = zipfile.ZipFile(sys.argv[-1]).read("META-INF/APP.RSA").decode()
     print("Signer #1 certificate SHA-256 digest: " + key[0] * 64)
+""",
+    "keytool": f"""#!{sys.executable}
+import os, sys
+key = open(sys.argv[sys.argv.index("-keystore") + 1]).read()
+if os.environ["PASSWORD"] != "longone" or not key.endswith(" key"):
+    sys.exit("keytool error: keystore password was incorrect")
+print("Alias name: app\\nCertificate fingerprints:\\n\\t SHA1: 00:11\\n\\t SHA256: " + ":".join([key[0].upper() * 2] * 32) + "\\nWarning: SHA256: no")
 """}
 
 
@@ -122,25 +131,35 @@ def test_signing(tmp_path):
     out, work = tmp_path / "out/Mr-Postman.apk", tmp_path / "work"
     work.mkdir()
 
-    def sign(key="", password=""):
+    def run(key, password, *files):
         out.unlink(missing_ok=True)
-        run = subprocess.run(["bash", "android/sign.sh", "tried.apk", "out/Mr-Postman.apk"], cwd=tmp_path, capture_output=True, text=True, env={
-            **os.environ, "ANDROID_HOME": str(tmp_path / "sdk"), "RUNNER_TEMP": str(work), "KEY": f"{password}:{key}" if password else key})
-        said = run.stdout + run.stderr
+        done = subprocess.run(["bash", "android/sign.sh", *files], cwd=tmp_path, capture_output=True, text=True, env={
+            **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "ANDROID_HOME": str(tmp_path / "sdk"), "RUNNER_TEMP": str(work), "KEY": f"{password}:{key}" if password else key})
+        said = done.stdout + done.stderr
         assert not list(work.iterdir()), "the key is still there"
-        assert not key or key not in said and "long one" not in said
-        assert out.exists() == (run.returncode == 0 and key != ""), said
-        return run.returncode, said
+        assert not key or key not in said and "longone" not in said
+        assert out.exists() == (done.returncode == 0 and key != "" and files != ()), said
+        return done.returncode, said
+
+    def sign(key="", password=""):
+        """What it says about the key right away is what it says when it signs."""
+        done, looked = run(key, password, "tried.apk", "out/Mr-Postman.apk"), run(key, password)
+        assert looked == done or "tried" in done[1], looked
+        return run(key, password, "tried.apk", "out/Mr-Postman.apk")
 
     good, other, odd = (base64.b64encode((letter + " key").encode()).decode() for letter in "abe")
     assert sign()[0] == 0 and not out.exists()  # nobody has made a key yet
-    assert "no fingerprint.txt" in sign(good, "long one")[1]
+    assert "no fingerprint.txt" in sign(good, "longone")[1]
     (here / "fingerprint.txt").write_text("sha256 Fingerprint=" + ":".join(["AA"] * 32) + "\r\n")  # as openssl on a Mac prints it
-    assert sign(good, "long one") == (0, "It has the key for good.\n") and zipfile.ZipFile(out).read("classes.dex") == b"the app"
-    assert "not the key" in sign(other, "long one")[1]
+    assert sign(good, "longone") == (0, "It has the key for good.\n") and zipfile.ZipFile(out).read("classes.dex") == b"the app"
+    assert run(f"{good[:3]}\n {good[3:]} \n", "longone")[0] == 0  # a window broke the line
+    assert "not the key" in sign(other, "longone")[1]
     code, said = sign()
     assert code == 1 and "the key is not" in said
     assert "in one line" in sign(good)[1]
-    assert "not the base64" in sign("%%%", "long one")[1]
+    assert "not the base64 of a file: 3 characters, 3 of them" in sign("%%%", "longone")[1]
+    assert "7 characters, 0 of them" in sign(good[:-1], "longone")[1]
+    code, said = run(good[:4], "longone")  # cut off where it can still be read
+    assert code == 1 and "does not open" in said
     (here / "fingerprint.txt").write_text("e" * 64)
-    assert "not the app that was tried" in sign(odd, "long one")[1]
+    assert "not the app that was tried" in sign(odd, "longone")[1]

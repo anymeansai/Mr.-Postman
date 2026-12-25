@@ -142,8 +142,8 @@ To see that it works before a release: [start the workflow
 **android**](https://github.com/anymeansai/Mr.-Postman/actions/workflows/android.yml) with **Run workflow**. After about half an
 hour its run has **apk-for-good**.
 
-Only the job `sign` ever sees the key. It runs after the try, for a release or when somebody starts the workflow by hand, and does
-nothing but sign. The app is built without it.
+Only the jobs `key` and `sign` ever see the key, for a release or when somebody starts the workflow by hand. `key` says after a few
+seconds whether it is the right one, `sign` signs after the try. Nothing else runs in them, and the app is built without the key.
 
 ## A release
 

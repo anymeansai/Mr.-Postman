@@ -130,10 +130,23 @@ jobs:
         if: always()
         with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}
 
-  # The one key for good, only here: a job of its own with nothing in it but GitHub's own steps and the two tools that sign. The key
+  # So that nobody waits for the try, and then the key was not copied as a whole.
+  key:
+    if: inputs.release || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Is it the right one?
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+        run: bash android/sign.sh
+
+  # The one key for good, only here and in "key": a job of its own with nothing in it but GitHub's own steps and the two tools that sign. The key
   # is the secret ANDROID_KEY of the repo (README.md).
   sign:
-    needs: [app, try]
+    needs: [app, try, key]
     if: inputs.release || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
