@@ -1795,7 +1795,7 @@ def describe(plan, analysis, clips=()):
         at, end = layers.span(thing, p["frames"], p["drop_frame"])
         return {"at": at, "frames": end - at}
     return {
-        "start_bar": min(window["start_bar"], last), "last_start_bar": last,
+        "start": p["start"], "start_bar": min(window["start_bar"], last), "last_start_bar": last,
         "seconds": p["seconds"], "most_seconds": min(LONGEST, math.floor(_room(analysis) / FPS * 10) / 10),
         "frames": p["frames"], "fps": p["fps"], "bpm": p["bpm"], "beat": 60 / p["bpm"], "beats": round(_beats(p), 3),
         "drop_frame": p["drop_frame"],

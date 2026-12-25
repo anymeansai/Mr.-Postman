@@ -11,12 +11,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py}
+          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py, part: 1/2}
+          - {os: ubuntu-latest, browser: chromium, tests: tests/test_ui.py, part: 2/2}
           - {os: ubuntu-latest, browser: chromium, tests: --ignore=tests/test_ui.py}
-          - {os: macos-15, browser: webkit, tests: tests/test_ui.py}  # the engine behind the window of the Mac app
+          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, part: 1/2}  # the engine behind the window of the Mac app
+          - {os: macos-15, browser: webkit, tests: tests/test_ui.py, part: 2/2}
           - {os: macos-15, browser: webkit, tests: --ignore=tests/test_ui.py}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: curl -fsSL https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$RUNNER_TEMP/uv" sh && echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
@@ -34,6 +36,7 @@ jobs:
           sudo cp tests/like-a-mac.conf /etc/fonts/conf.d/56-like-a-mac.conf
           fc-match system-ui | grep Inter
       - run: uv run --frozen pytest -q -rs ${{ matrix.tests }}
+        env: {PART: "${{ matrix.part }}"}
   app:
     runs-on: macos-15
     timeout-minutes: 20

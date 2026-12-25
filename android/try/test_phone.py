@@ -154,11 +154,11 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     page.wait("editor.d?.source && $('ed-video').readyState > 1", 90)
     picture("11 the editor")
     assert page.shown("#ed-video").std() > 8, "the film is loaded, but the screen shows nothing"
-    page.tap("#ed-play")
+    page.tap("#tl-play")
     page.wait("$('ed-video').currentTime > 1 && !$('ed-video').paused", 20)
     assert sounds(), "the film plays without sound"
     picture("12 playing")
-    page.tap("#ed-play")
+    page.tap("#tl-play")
 
     # Turned on its side and back: the same page, nothing lost.
     shell("settings put system user_rotation 1")

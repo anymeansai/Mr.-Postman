@@ -499,7 +499,7 @@ def parts(tmp_path, monkeypatch):
                           picture=lambda n: Path(p.scan()[0]["thumb"]) if n in p.stock else None),
         "planner": module("planner", plan_batch=p.plan_batch, replan=p.replan, describe=p.describe, words_of=planner.words_of),
         "render": module("render", render=p.render, film=p.film, film_key=p.film_key, picture=p.picture, look=p.look,
-                         SOFT={"blur": .02, "dark": .5}, GRADE_NAMES={"none": "None", "mono": "Black & white", "cold": "Cold"}),
+                         SOFT={"blur": .02, "dark": .5}, FILM=(540, 960), GRADE_NAMES={"none": "None", "mono": "Black & white", "cold": "Cold"}),
         "ff": module("ff", run=lambda args: Path(args[-1]).write_bytes(b"RIFF wav copy"), thumbnail=p.thumbnail),
         "secrets": module("secrets", get=p.secrets.get, set=p.secrets.__setitem__, delete=lambda n: p.secrets.pop(n, None),
                           refused=lambda: False),
@@ -694,6 +694,23 @@ def test_the_page_carries_the_token_and_a_strict_policy(app, tmp_path, monkeypat
     assert app.http.get("/art/logo.svg").headers["content-type"] == "image/svg+xml"
     for path in ("/../secret.txt", "/%2e%2e/secret.txt", "/art/..%2f..%2fsecret.txt", "/nope", "/api/nope"):
         assert app.http.get(path).status_code == 404
+
+
+def test_an_error_in_the_page_is_written_down(app, caplog):
+    long, most = server.TROUBLE
+    said = lambda: [r.getMessage() for r in caplog.records if "The page broke" in r.getMessage()]  # noqa: E731
+    app.ok("POST", "/api/trouble", {"what": "TypeError: x is undefined\n  at paint\n  at refresh", "where": "#review/edit/1"})
+    assert said() == ["The page broke at #review/edit/1: TypeError: x is undefined at paint at refresh"]  # one line, so it cannot look like two
+    for nothing in ({}, {"what": ""}, {"what": None, "where": 3}, {"what": "  \n "}):
+        app.ok("POST", "/api/trouble", nothing)
+    assert len(said()) == 1
+    app.ok("POST", "/api/trouble", {"what": "x" * 50000, "where": "y" * 50000})
+    assert long <= len(said()[-1]) < long + 300
+    for n in range(most + 20):  # a page that falls over and over again
+        app.ok("POST", "/api/trouble", {"what": f"again {n}"})
+    assert len(said()) == most
+    raw = httpx.Client(base_url=f"http://127.0.0.1:{app.port}", trust_env=False)
+    assert raw.post("/api/trouble", json={"what": "from somebody else"}).status_code == 403
 
 
 def test_the_real_screen_is_served(app):
@@ -2129,6 +2146,9 @@ def test_a_filter_on_your_own_video(app):
     small = app.http.get(path("mono"))
     assert small.headers["content-type"] == "image/jpeg" and painted(small.content, app.plan(video), 100, top=False)
     assert Image.open(io.BytesIO(small.content)).size == (180, 320)
+    big = app.http.get(path("mono") + "&big=1")  # over the video itself, until its film is there
+    assert Image.open(io.BytesIO(big.content)).size == (540, 960) and painted(big.content, app.plan(video), 100, top=False)
+    del app.parts.drawn[1:]
     view = edit(app, video, text="hook", set={"text": "other words"})
     view = edit(app, video, grade="cold", amount=.3)
     for grade in ("mono", "cold", "none", "mono"):

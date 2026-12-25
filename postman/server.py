@@ -34,6 +34,7 @@ UI = Path(__file__).parent / "ui"
 FONTS = Path(__file__).parent / "fonts"
 JSON_LIMIT = 1 << 20
 FIELD_LIMIT = 64 << 10
+TROUBLE = 2000, 30  # an error in the page: how much of it goes into the log, and how many of them before that is enough
 BACK = "Close this tab and go back to Mr. Postman."
 OOPS = "Something went wrong in here. Try again. If it keeps happening, quit Mr. Postman and open it again."
 
@@ -264,6 +265,19 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
         return {"app": "mr-postman", "version": VERSION}
 
     simple("GET", "/api/state", engine.state)
+
+    told: list[str] = []
+
+    def page_broke(said: dict) -> dict:
+        """The page stumbled over itself. That goes where all other errors go, but a page that keeps falling may not fill the disk."""
+        long, most = TROUBLE
+        words, where = (" ".join(str(said.get(key) or "").split()) for key in ("what", "where"))  # one line, whatever is in it
+        if words and len(told) < most:
+            told.append(words)
+            log.error("The page broke at %s: %s", where[:200] or "?", words[:long])
+        return {}
+
+    simple("POST", "/api/trouble", page_broke)
 
     # songs
 

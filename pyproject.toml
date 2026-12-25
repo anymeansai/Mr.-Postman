@@ -1,6 +1,6 @@
 [project]
 name = "mr-postman"
-version = "1.2.1"
+version = "1.3.0"
 description = "Makes beat-synced promo videos from your song and posts them for you."
 requires-python = ">=3.12,<3.14"
 dependencies = [
