@@ -2551,11 +2551,11 @@ const editor = {
     if (!el.muted) { if (now - tune.since > 250) el.muted = true; return; } // not both: some WebKits turn the sound on again by themselves
     if (!d.source || el.readyState < 2 || el.seeking) return;
     if (t > el.duration - 0.2) return el.paused || el.pause(); // shorter than what is heard: its last picture stays
-    if (off < -0.35 || off > 0.7) { tune.lead = Math.min(1.5, tune.lead * 1.5); el.pause(); el.playbackRate = 1; el.currentTime = Math.min(t + tune.lead, el.duration - 0.05); return; } // too far to catch up
-    if (el.paused) { if (off < this.late) { tune.fresh = off > this.late - 0.05; el.play().catch(() => {}); wait(150); } return; }
-    if (on.noFilm || !this.fits(d) || now < tune.look) return; tune.tries ||= now; // for the old one roughly is enough
+    if (off < -0.35 || off > this.late + 0.7) { if (off < 0 && tune.still >= 0) this.late = Math.min(0.8, this.late + 0.2); tune.still = -1; tune.lead = Math.min(1.5, tune.lead * 1.5); el.pause(); el.playbackRate = 1; el.currentTime = Math.min(t + tune.lead, el.duration - 0.05); return; } // too far to catch up. When it only started so late, it is started earlier the next time
+    if (el.paused) { if (off < this.late) { tune.fresh = off > this.late - 0.05; tune.still = el.currentTime; el.play().catch(() => {}); wait(150); } return; }
+    if (on.noFilm || !this.fits(d) || now < tune.look || el.currentTime < tune.still + 0.02) return; tune.tries ||= now; // for the old one roughly is enough. And as long as the first picture stands, nothing can be said about where the film is
     tune.sum += off; if (++tune.steady < 6 && !(tune.steady > 2 && now - tune.look > 250)) return; const by = tune.sum / tune.steady, tight = between(0.012, (now - tune.tries - 2000) / 40000, 0.08); // on a slow computer better a hair off than never
-    if (tune.fresh) { tune.fresh = false; this.late = between(0, this.late - by, 0.4); }
+    if (tune.fresh) { tune.fresh = false; this.late = between(0, this.late - by, 0.8); }
     if (Math.abs(by) > tight && tune.was && Math.abs(by) > tune.was / 2) { tune.was = 0; el.pause(); el.currentTime = Math.min(t + this.late + 0.25, el.duration - 0.05); return; } // where that does not help (some WebKits lose as much as they win): once more, begun as much earlier as it was late
     if (Math.abs(by) > tight) { // a little faster or slower, for just as long as that needs
       tune.was = Math.abs(by);
@@ -2580,8 +2580,8 @@ const editor = {
     if (poster && !d.at) el.poster = poster; else el.removeAttribute('poster');
     el.src = url;
     el.onloadeddata = () => {
-      if (d !== this.d) return; d.want = null; const { tune } = this, t = tune ? this.clock() + tune.lead : d.at; el.muted = !!tune;
-      if (t) el.currentTime = Math.min(t, el.duration - 0.05); else show(still, false); if (this.on && !tune) this.roll(d, el.currentTime);
+      if (d !== this.d) return; d.want = null; const { tune } = this, t = tune ? this.clock() + tune.lead : d.at, from = this.songAt(d), other = from != null && Math.abs(d.sung - from) > 0.01; el.muted = !!tune; // other: another part was pressed in the meantime, and this is not its film
+      if (t) el.currentTime = Math.min(t, el.duration - 0.05); else show(still, false); if (this.on && !tune && !other) this.roll(d, el.currentTime);
     };
   },
   head() { // the line that shows where you are, and what is on the picture there

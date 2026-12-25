@@ -866,11 +866,11 @@ def test_holding_the_wave_holds_the_sound(pretend):
   await page.evaluate(() => { starts = []; }); await drop(); await page.waitForTimeout(250); assert((await view()).playing);
   near(await page.evaluate(() => starts[0].from), held.at, 0.001, 'it goes on where it was let go');
 
-  // What is heard is what is seen: after dragging the 1, every click sits on the new lines.
-  await page.evaluate(() => { starts = []; }); await dragOne(40, 'Alt'); await page.waitForTimeout(600); const now = await view(); assert(now.playing); near(now.first, first + 40 * now.span / box.width, 0.0002, 'the 1');
+  // What is heard is what is seen: after dragging the 1, every click sits on the new lines. The wave stands while the hand reaches for it, or a slow computer comes too late for the 1.
+  await page.evaluate(() => { starts = []; }); await page.emulateMedia({ reducedMotion: 'reduce' }); await dragOne(40, 'Alt'); await page.emulateMedia({ reducedMotion: null }); await page.waitForTimeout(600); const now = await view(); assert(now.playing); near(now.first, first + 40 * now.span / box.width, 0.0002, 'the 1');
   const off = await page.evaluate(len => { const [song, ...clicks] = starts.slice(starts.map(c => c.from !== undefined).lastIndexOf(true)); return clicks.map(c => { const x = (song.from + c.t - song.t - beat.a.first_downbeat) / len; return Math.abs(x - Math.round(x)) * len; }); }, len);
   assert(off.length > 2 && Math.max(...off) < 1e-4, 'clicks off by ' + off.join());
-  await page.mouse.wheel(50, 0); await page.waitForTimeout(60); assert(!(await view()).playing); await page.waitForTimeout(450); assert((await view()).playing, 'the wheel lets go by itself');
+  await page.evaluate(() => { window.stood = null; $('zoom').addEventListener('wheel', () => { stood = !beat.playing; }, { once: true }); }); await page.mouse.wheel(50, 0); await page.waitForFunction(() => stood !== null); assert(await page.evaluate(() => stood), 'the wheel does not hold it'); await until(async () => (await view()).playing, 'the wheel lets go by itself');
   await page.click('#b-play');
   const small = await page.locator('#over').boundingBox(); // measured now: pressing Play may have scrolled the page
   await drag(small.x + 300, small.y + 30, 200); near((await view()).at, 500 / small.width * 20, 0.1, 'dragging the whole song'); await drop();
@@ -883,7 +883,7 @@ def test_zooming_stays_with_the_pointer(pretend):
   await page.mouse.move(box.x + x * box.width, box.y + 90);
   const wheel = async (dx, dy, key) => { if (key) await page.keyboard.down(key); await page.mouse.wheel(dx, dy); await page.waitForTimeout(60); if (key) await page.keyboard.up(key); return view(); };
   const was = await view(); let now = await wheel(90, 4); near((now.left - was.left) / 3 * box.width, 90, 0.01, 'two fingers sideways'); assert.equal(await page.evaluate(() => scrollY), 0);
-  await page.waitForTimeout(200); const same = await wheel(0, 90); assert.equal(same.left, now.left); assert.equal(same.span, 3); assert(await page.evaluate(() => scrollY) > 50, 'the page does not scroll any more');
+  await page.waitForTimeout(200); const same = await wheel(0, 90); assert.equal(same.left, now.left); assert.equal(same.span, 3); await until(async () => await page.evaluate(() => scrollY) > 50, 'the page does not scroll any more');
   await big();
   for (const [dy, key] of [[-30, 'Meta'], [-30, 'Control'], [30, 'Meta']]) { const old = await view(); now = await wheel(0, dy, key); assert(dy < 0 ? now.span < old.span * 0.8 : now.span > old.span * 1.2, 'no zoom'); near(where(now), where(old), 0.002, 'the place under the pointer'); }
   for (let i = 0; i < 50; i++) await wheel(0, -300, 'Meta'); near((await view()).span, 0.04, 0.0001, 'all the way in'); for (let i = 0; i < 50; i++) await wheel(0, 300, 'Meta'); now = await view(); near(now.span, 20, 0.0001, 'the whole song'); near(now.left, 0, 0.0001, 'from its start');
@@ -1198,7 +1198,7 @@ def test_a_sign_in_that_google_blocks_has_a_way_out(pretend):
     """Google's "Access blocked" page never sends the person back, so all this page can do is to wait. And to say what helps."""
     from postman.publish.youtube import NO_CHANNEL
     tell(pretend, OWN_KEY + "const none = %s;" % json.dumps(NO_CHANNEL) + r"""
-  const connect = async () => { const n = (await asked('/api/connect/youtube')).length, tab = page.context().waitForEvent('page'); await page.click('#conn-youtube button:text-is("Connect")'); await (await tab).close(); await until(async () => (await asked('/api/connect/youtube')).length > n, 'Google did not open'); await page.waitForTimeout(100); assert.equal((await asked('/api/connect/youtube')).length, n + 1, 'it opened twice'); };
+  const connect = async () => { const n = (await asked('/api/connect/youtube')).length, tab = page.context().waitForEvent('page'); await page.click('#conn-youtube button:text-is("Connect")'); await (await tab).close(); await until(async () => (await asked('/api/connect/youtube')).length > n, 'Google did not open'); await page.waitForTimeout(100); assert.equal((await asked('/api/connect/youtube')).length, n + 1, 'it opened twice'); await page.waitForFunction(() => !document.querySelector('#conn-youtube [aria-busy=true]')); };
   await own(true, 'YouTube is not connected yet.'); await at('connections'); assert(!await stuck('#connections'), 'nobody pressed Connect yet');
   await connect(); assert(await stuck('#conn-youtube')); assert.equal(await page.locator('#connections >> text=Access blocked >> visible=true').count(), 1);
   assert.equal(await page.innerText('#conn-youtube [data-blocked]'), 'Google says "Access blocked"? Add your email under Test users, then connect again. Still blocked? Make a new key', 'the usual reason comes first');
@@ -1299,13 +1299,13 @@ def test_a_cancel_that_still_has_to_look_does_not_say_cancelled(pretend):
 def test_dropped_clips_are_told_about_on_every_step(pretend):
     tell(pretend, r"""
   const drop = () => page.evaluate(() => { const d = new DataTransfer(); for (const n of ['a.mp4', 'b.mov']) d.items.add(new File(['x'], n, { type: 'video/mp4' })); document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: d })); });
-  let open; await page.route('**/api/clips', async r => { await new Promise(done => { open = done; }); await r.continue(); });
+  let open; await page.route('**/api/clips', async r => { await new Promise(done => { open = done; }); await r.continue(); }); const letGo = async () => { await until(() => open, 'nothing was sent'); const go = open; open = null; go(); };
   const steps = [['song', () => {}], ['beat', () => page.click('#m-songs button')], ['clips', () => it(s => { s.songs[0].confirmed = true; })]];
   for (const [step, get] of steps) {
     await get(); await seen('#m-' + step);
-    await answer('/api/clips', 400, { error: 'Those two are broken.' }); await drop(); await page.waitForSelector('text=Adding 2 clips'); open();
+    await answer('/api/clips', 400, { error: 'Those two are broken.' }); await drop(); await page.waitForSelector('text=Adding 2 clips'); await letGo();
     await page.waitForSelector('text=Those two are broken.'); assert(!await page.isVisible('#c-up'));
-    await answer('/api/clips', 200, { added: 1, clips: [], problems: [{ name: 'b.mov', why: 'It is empty.' }] }); await drop(); await page.waitForSelector('text=Adding 2 clips'); open();
+    await answer('/api/clips', 200, { added: 1, clips: [], problems: [{ name: 'b.mov', why: 'It is empty.' }] }); await drop(); await page.waitForSelector('text=Adding 2 clips'); await letGo();
     await page.waitForSelector('text=1 file left out. b.mov: It is empty.'); assert.equal(await page.innerText('#toast'), '1 clip added, 1 left out');
     assert.equal(await page.locator('.err').count(), 1); assert(!await page.isVisible('#c-up'));
   }
@@ -1313,7 +1313,7 @@ def test_dropped_clips_are_told_about_on_every_step(pretend):
   // it stays until the person has moved on: with the next song, or with the videos
   const gone = async () => { await page.waitForTimeout(100); assert.equal(await page.locator('#make .err').count(), 0); };
   await page.click('#m-bar >> text=Change'); await seen('#m-song'); await gone();
-  await drop(); await page.waitForSelector('text=Adding 2 clips'); open(); await page.waitForSelector('text=1 file left out.');
+  await drop(); await page.waitForSelector('text=Adding 2 clips'); await letGo(); await page.waitForSelector('text=1 file left out.');
   await page.click('#m-songs button'); await seen('#m-clips'); await seen('text=1 file left out.');
   await answer('/api/batches', 409, { error: 'Not now.' }); await page.click('#go-one'); await page.waitForSelector('text=Not now.'); await seen('text=1 file left out.');
   await answer('/api/batches', 200, { video_ids: ['v0'] }); await page.click('#go-one'); await page.waitForSelector('#review >> visible=true'); await at('make'); await gone();
@@ -1557,7 +1557,7 @@ def test_there_is_a_way_out_when_it_is_not_there_and_not_wanted(pretend):
     assert.deepEqual(await page.$$eval('#panel .pr .acts button', all => all.map(b => b.innerText)), ['It posted', 'Send again', 'Not there, leave it']);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'too wide at ' + width);
   }
-  await page.click('#panel button:text-is("Not there, leave it")'); await page.waitForTimeout(100);
+  await page.click('#panel button:text-is("Not there, leave it")'); await until(async () => (await asked('/api/posts/p1/resolve')).length, 'nothing was sent'); await page.waitForTimeout(100);
   assert.deepEqual(await asked('/api/posts/p1/resolve'), [{ posted: false, leave: true }]);
 """)
 
@@ -2405,15 +2405,15 @@ def test_everything_works_while_it_plays_and_the_artwork_comes_later(pretend):
     """1.2.0: the line stood still and every press was thrown away, as soon as a video with artwork near its end was played."""
     edit(pretend, r"""
   await art(); await open('v0'); await ready(); await page.evaluate(() => editor.change(editor.d, { art: { layout: 'center', from: 200, to: null } })); await ready(); assert.equal((await thing('art')).at, 200); assert.equal(await page.evaluate(() => editor.layers(editor.d).length), 2);
-  const line = () => page.evaluate(() => new DOMMatrix(getComputedStyle($('tl-head')).transform).m41 / $('tl-in').clientWidth * editor.seconds(editor.d)), now = () => page.evaluate(() => $('ed-video').currentTime), playing = on => page.waitForFunction(p => editor.playing === p, on);
-  const runs = async why => { await playing(true); const a = await line(); await page.waitForFunction(a => new DOMMatrix(getComputedStyle($('tl-head')).transform).m41 / $('tl-in').clientWidth * editor.seconds(editor.d) > a + 0.4, a); near(await line(), await now(), 0.25, why); };
+  const line = () => page.evaluate(() => new DOMMatrix(getComputedStyle($('tl-head')).transform).m41 / $('tl-in').clientWidth * editor.seconds(editor.d)), playing = on => page.waitForFunction(p => editor.playing === p, on);
+  const runs = async why => { await playing(true); const a = await line(); await page.waitForFunction(a => new DOMMatrix(getComputedStyle($('tl-head')).transform).m41 / $('tl-in').clientWidth * editor.seconds(editor.d) > a + 0.4, a); const [there, heard] = await page.evaluate(() => new Promise(ok => requestAnimationFrame(() => ok([new DOMMatrix(getComputedStyle($('tl-head')).transform).m41 / $('tl-in').clientWidth * editor.seconds(editor.d), $('ed-video').currentTime])))); near(there, heard, 0.25, why); }; // both in the same moment
   assert.equal(await page.getAttribute('#tl-play', 'aria-label'), 'Play');
   for (const button of ['#tl-play', '#ed-big']) { await seek(3); await page.click(button); await runs(button); assert.deepEqual(await page.$$eval('#tl-play, #ed-big', all => all.map(b => b.getAttribute('aria-label'))), ['Stop', 'Stop']); assert.equal(await page.innerText('#tl-play'), 'Stop'); await page.click(button); await playing(false); assert.equal(await page.innerText('#tl-play'), 'Play'); }
   // while it plays: a second text, a part of the song that was pressed, and another speed for it
   await seek(3); await page.click('#tl-play'); await playing(true); await page.click('#tl-add'); await page.waitForFunction(() => editor.d.view.texts.length === 2);
   await seek(3); if (!await page.evaluate(() => editor.playing)) await page.click('#tl-play'); await playing(true); await page.locator('.tl-part').nth(1).click(); assert.equal(await page.locator('.tl-part[data-sel]').getAttribute('data-i'), '1');
   await page.check('[name=tl-level][value="4"]', { force: true }); await page.waitForFunction(() => editor.d.view.sections[1].level === 4 && !editor.d.sending);
-  await page.click('#ed-done'); if (!await page.evaluate(() => editor.playing)) await page.click('#tl-play'); await playing(true); const was = await page.evaluate(() => editor.d.view.start_bar); await tool('song'); const box = await page.locator('#ed-song').boundingBox();
+  await page.click('#ed-done'); await page.evaluate(() => editor.stop()); await page.click('#tl-play'); await playing(true); const was = await page.evaluate(() => editor.d.view.start_bar); await tool('song'); const box = await page.locator('#ed-song').boundingBox();
   await page.mouse.click(box.x + box.width * 0.8, box.y + 10); await page.waitForFunction(b => editor.d.view.start_bar > b && !editor.d.sending, was);
 """)
 
@@ -2440,7 +2440,7 @@ def test_two_fingers_on_a_text(pretend):
 def test_everything_on_the_video_without_dragging(pretend):
     """Keys, or the buttons under the picture: the same moves in small steps, sent together when they stop."""
     edit(pretend, r"""
-  await art(); await open('v0'); await ready(); await page.focus('.thing'); const was = await thing(); for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight'); await comesUp('#ed-held'); await page.keyboard.press('Shift+ArrowDown');
+  await art(); await open('v0'); await ready(); await page.focus('.thing'); const was = await thing(); for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight'); await page.keyboard.press('Shift+ArrowDown'); await comesUp('#ed-held');
   await page.waitForFunction(() => editor.d.sending || editor.d.view.changed); await ready(); assert.equal(await howMany(), 1, 'sent for every press'); let { set } = await last(); near(set.x, was.x + 0.03, 0.001); near(set.y, was.y + 0.05, 0.001);
   await page.keyboard.press('+'); await page.keyboard.press('+'); await page.keyboard.press('.'); await page.keyboard.press('.'); await page.keyboard.press(','); await page.waitForFunction(() => editor.d.view.texts[0].turn === 1); set = (await last()).set; near(set.size, 1.1025, 0.002); assert.equal(set.turn, 1); await page.keyboard.press('-'); await page.keyboard.press('Shift+<'); await page.waitForFunction(() => editor.d.view.texts[0].turn === -14);
   await page.keyboard.press('Enter'); await page.waitForFunction(() => document.activeElement === $('ed-hook')); await page.keyboard.press('Delete'); assert.equal(await page.inputValue('#ed-hook'), 'words 0', 'the key took off the whole text while typing'); await page.keyboard.press('Escape'); assert(await page.isHidden('#ed-held'));
@@ -2607,24 +2607,28 @@ def test_a_new_film_takes_over_without_a_gap(pretend):
 # window.takes: every stretch of the song that the page starts, with the press that it was started in. window.diary: what is heard and shown, picture by picture.
 HEARD = r"""
   const FIRST = 0.213, BAR = 4 * 60 / 174, HZ = 44100, STEP = 88, song = (() => { const n = HZ * 60, b = Buffer.alloc(44 + 2 * n); b.write('RIFF', 0); b.writeUInt32LE(36 + 2 * n, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(HZ, 24); b.writeUInt32LE(2 * HZ, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(2 * n, 40); for (let i = 0; i < n; i++) b.writeInt16LE(Math.floor(i / STEP), 44 + 2 * i); return b; })();
-  let slow = 0; await page.route('**/api/songs/s1/audio', async r => { await new Promise(ok => setTimeout(ok, slow)); await r.fulfill({ status: 200, contentType: 'audio/wav', body: song }); });
+  await page.route('**/api/songs/s1/audio', r => r.fulfill({ status: 200, contentType: 'audio/wav', body: song }));
   await it(s => { Object.assign(s.songs[0].analysis, { duration: 60, bars: 43 }); });
   await page.evaluate(([HZ, STEP]) => {
     window.takes = []; const { start } = AudioBufferSourceNode.prototype, { stop } = AudioScheduledSourceNode.prototype;
     AudioBufferSourceNode.prototype.start = function (at = 0, from = 0) { const c = this.context, side = this.buffer.getChannelData(0); takes.push(this.take = { c, at: Math.max(at, c.currentTime), end: Infinity, song: side[Math.round(from * this.buffer.sampleRate)] * 32768 * STEP / HZ, press: window.event?.type, late: at - c.currentTime }); return start.apply(this, arguments); };
     AudioScheduledSourceNode.prototype.stop = function (at = 0) { if (this.take) this.take.end = Math.max(at, this.context.currentTime); return stop.apply(this, arguments); };
-    window.starts = {}; window.heard = () => { const f = $('ed-video'), d = editor.d, c = beat.ctx?.currentTime ?? 0; if (d?.view && !d.sending) starts[d.view.film.key] = d.view.start;
-      return { songs: takes.filter(t => t.c.state === 'running' && t.end > c).map(t => t.song + Math.max(0, c - t.at)), film: !f.paused && !f.muted && !f.ended && f.readyState > 1 ? (starts[d?.source] ?? 0) + f.currentTime : null, at: d?.at, bar: d?.view && editor.slice(d).bar, c, ends: takes.map(t => t.end), pill: $('ed-pill').hidden ? '' : $('ed-pill').textContent, still: f.paused }; };
+    const { get, set } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted'); Object.defineProperty(HTMLMediaElement.prototype, 'muted', { get, set(on) { if (this.id === 'ed-video' && !on && get.call(this)) window.aloud = beat.ctx?.currentTime; set.call(this, on); }, configurable: true }); // when the film was turned on, and not when the next picture came
+    window.turned = () => diary.findIndex((x, i) => i && x.film != null && diary[i - 1].film == null && diary[i - 1].songs.length); // the first picture after the hand-over from the song to the film
+    window.ended = []; const { finished } = editor; editor.finished = function () { ended.push(this.clock()); return finished.call(this); };
+    window.starts = {}; window.heard = () => { const f = $('ed-video'), d = editor.d, c = beat.ctx?.currentTime ?? 0, ear = c - (beat.ctx?.outputLatency || beat.ctx?.baseLatency || 0); if (d?.view && !d.sending) starts[d.view.film.key] = d.view.start;
+      return { songs: takes.filter(t => t.c.state === 'running' && t.end > c).map(t => t.song + Math.max(0, ear - t.at)), film: !f.paused && !f.muted && !f.ended && f.readyState > 1 ? (starts[d?.source] ?? 0) + f.currentTime : null, at: d?.at, bar: d?.view && editor.slice(d).bar, c, ends: takes.map(t => t.end), pill: $('ed-pill').hidden ? '' : $('ed-pill').textContent, still: f.paused }; };
     window.diary = []; const look = () => { diary.push(heard()); requestAnimationFrame(look); }; look();
   }, [HZ, STEP]);
-  const heard = () => page.evaluate(() => heard()), takes = () => page.evaluate(() => takes.map(({ c, ...t }) => t)), forget = () => page.evaluate(() => { takes.length = diary.length = 0; }), second = bar => FIRST + bar * BAR;
+  const heard = () => page.evaluate(() => new Promise(ok => requestAnimationFrame(() => ok(heard())))), level = () => page.evaluate(async () => { const all = []; while (all.length < 9) { await new Promise(requestAnimationFrame); const h = heard(); all.push((h.songs[0] ?? h.film) - h.at); } return all.sort((a, b) => a - b)[4]; }), takes = () => page.evaluate(() => takes.map(({ c, ...t }) => t)), forget = () => page.evaluate(() => { takes.length = diary.length = 0; }), second = bar => FIRST + bar * BAR;
   const has = () => page.waitForFunction(() => editor.song?.sides), film = () => page.waitForFunction(() => heard().film != null && !heard().songs.length), sings = () => page.waitForFunction(() => { const h = heard(); return h.songs.length === 1 && h.film == null && h.at > 0.15; });
   const quiet = async why => { await page.waitForFunction(() => !heard().songs.length && heard().film == null).catch(() => { throw new Error('still heard: ' + why); }); await page.waitForTimeout(250); const h = await heard(); assert(!h.songs.length && h.film == null, 'heard again: ' + why); };
   const inSong = async f => { await tool('song'); const r = await page.locator('#ed-song').boundingBox(); await page.mouse.click(r.x + r.width * f, r.y + r.height * 0.6); };
   const pressed = async (from, by, why, far = 0.006) => { const all = await takes(), t = all.at(-1); assert(t, 'nothing is played: ' + why); near(t.song, from, far, why); assert.equal(t.press, by, why + ': not in the press itself'); assert(t.late < 0.05, why + ': late'); }; // the last stretch that was started
   const over = async why => { // from the song to the film: no jump, no gap, not both
-    const { a, b, gap } = await page.evaluate(() => { const i = diary.findIndex((x, i) => i && x.film != null && diary[i - 1].film == null && diary[i - 1].songs.length), a = diary[i - 1], b = diary[i]; return { a, b, gap: b && b.c - Math.max(...b.ends.filter(isFinite)) }; });
-    assert(b, 'no hand-over: ' + why); near(b.film - b.c, a.songs.at(-1) - a.c, 0.12, why + ': another moment of the song'); near(gap, 0, 0.08, why + ': a gap, or both at once'); };
+    await page.waitForFunction(() => { const i = turned(); return i > 0 && diary.slice(i, i + 9).filter(x => x.film != null).length === 9; }).catch(() => { throw new Error('no hand-over: ' + why); });
+    const { song, film, gap } = await page.evaluate(() => { const i = turned(), middle = all => all.sort((a, b) => a - b)[all.length >> 1]; return { song: middle(diary.slice(Math.max(0, i - 9), i).filter(x => x.songs.length).map(x => x.songs.at(-1) - x.c)), film: middle(diary.slice(i, i + 9).map(x => x.film - x.c)), gap: aloud - Math.max(...diary[i].ends.filter(isFinite)) }; }); // one picture alone says little: its clocks jump
+    near(film, song, 0.12, why + ': another moment of the song'); near(gap, 0, 0.08, why + ': a gap, or both at once'); };
   const onwards = async why => assert.deepEqual(await page.evaluate(() => diary.filter((x, i) => i && x.at < diary[i - 1].at - 0.001).map(x => x.at)), [], why || 'the line went back');
 """
 
@@ -2640,7 +2644,7 @@ def test_another_part_of_the_song_is_heard_in_the_press(pretend, cover):
   await open('v0'); await ready(); await has(); await freeze(true); await forget(); await inSong(0.4); const bar = await page.evaluate(() => editor.slice(editor.d).bar); assert(bar > 5);
   await pressed(second(bar), 'pointerup', 'another start'); await sings(); await gone(bar); assert.equal((await heard()).pill, 'Updating'); assert.equal(await page.getAttribute('#tl-play', 'aria-label'), 'Stop');
   async function gone(bar) { await page.waitForFunction(() => !editor.d.sending); assert.deepEqual(await last(), { start_bar: bar }); }
-  const { songs: [now], at } = await heard(); near(now - second(bar), at, 0.15, 'the line is not where the song is'); await page.waitForTimeout(400); assert.equal((await takes()).length, 1); await onwards(); assert(await page.evaluate(() => diary.every(x => x.film == null)), 'the old film is heard');
+  near(await level(), second(bar), 0.15, 'the line is not where the song is'); await page.waitForTimeout(400); assert.equal((await takes()).length, 1); await onwards(); assert(await page.evaluate(() => diary.every(x => x.film == null)), 'the old film is heard');
   await freeze(false); await film(); await over('the new film'); await onwards('the line went back when the film took over'); await page.waitForFunction(at => editor.d.at > at + 0.5, (await heard()).at); assert.equal((await takes()).length, 1); assert.equal((await heard()).pill, '');
 
   // with the arrows as well, and while it plays
@@ -2670,12 +2674,13 @@ def test_every_change_of_the_cuts_is_heard_in_the_press(pretend):
 def test_ten_quick_presses_and_only_the_last_one_counts(pretend, cover):
     """Ten other starts in three seconds, answers and films that come late. What is heard and what is shown is always the last press."""
     hear(pretend, r"""
-  let first = 900; await page.route('**/api/videos/v0/edit', async r => { const wait = r.request().method() === 'POST' ? first : 90; if (wait > 90) first = 260; const res = await r.fetch(); await new Promise(ok => setTimeout(ok, wait)); await r.fulfill({ response: res }).catch(() => {}); });
+  let free, first = new Promise(ok => { free = ok; }); await page.route('**/api/videos/v0/edit', async r => { const post = r.request().method() === 'POST', gate = post && first; if (post) first = null; const res = await r.fetch(); await (gate || new Promise(ok => setTimeout(ok, post ? 260 : 90))); await r.fulfill({ response: res }).catch(() => {}); });
   await page.route('**/edit/film*', async r => { await new Promise(ok => setTimeout(ok, 350)); await r.continue().catch(() => {}); });
   await open('v0'); await ready(); await has(); await forget(); const want = [];
   for (const f of [0.5, 0.001, 0.62, 0.3, 0.001, 0.45, 0.2, 0.6, 0.001, 0.35]) { // three times back to where it began, once while the first press is still under way
-    await inSong(f); const bar = await page.evaluate(() => editor.slice(editor.d).bar); want.push(bar); await pressed(second(bar), 'pointerup', 'press ' + want.length); if (want.length === 1) { await page.waitForTimeout(150); assert(await page.evaluate(() => editor.d.sending)); continue; } await page.waitForTimeout(250); const h = await heard(); assert.equal(h.songs.length + (h.film != null), 1, 'two sounds at once'); near((h.songs[0] ?? h.film) - h.at, second(bar), 0.15, 'the sound of another press'); assert.equal(h.bar, bar, 'back to an earlier press'); }
-  assert.equal(want[1], 0); await film(); await page.waitForTimeout(400); const h = await heard(), end = want.at(-1); assert.equal(await page.evaluate(() => editor.d.view.start_bar), end); near(h.film - h.at, second(end), 0.12, 'the film of another press');
+    await inSong(f); const bar = await page.evaluate(() => editor.slice(editor.d).bar); want.push(bar); await pressed(second(bar), 'pointerup', 'press ' + want.length); if (want.length === 1) { await page.waitForFunction(() => editor.d.at > 0.15); assert(await page.evaluate(() => editor.d.sending)); continue; } if (want.length === 2) free(); await page.waitForTimeout(250); await page.waitForFunction(() => editor.d.at > 0.15); await until(async () => { const h = await heard(); return h.songs.length + (h.film != null) === 1; }, 'two sounds at once'); near(await level(), second(bar), 0.15, 'the sound of another press'); assert.equal((await heard()).bar, bar, 'back to an earlier press'); }
+  assert.equal(want[1], 0); await film(); await page.waitForTimeout(400); const h = await heard(), end = want.at(-1); assert(h.film != null && !h.songs.length, 'the film is not heard'); assert.equal(await page.evaluate(() => editor.d.view.start_bar), end); near(await level(), second(end), 0.12, 'the film of another press');
+  const both = await page.evaluate(() => { let most = 0, from = null; for (const x of diary) { if (x.songs.length + (x.film != null) === 1) from = null; else most = Math.max(most, x.c - (from ??= x.c)); } return most; }); assert(both < 0.25, 'silence, or two sounds at once: ' + both);
   const seen = await page.evaluate(() => diary.map(x => x.bar).filter((b, i, all) => b !== all[i - 1])); assert.deepEqual(seen.slice(seen[0] === want[0] ? 0 : 1), want.filter((b, i) => b !== want[i - 1]), 'something went back');
 """, cover=cover)
 
@@ -2685,7 +2690,7 @@ def test_stop_stops_what_is_still_to_come_as_well(pretend):
   await open('v0'); await ready(); await has(); await freeze(true); for (const [name, stop] of [['the button', () => page.click('#tl-play')], ['space', () => page.locator('body').press(' ')], ['the picture', () => page.click('#ed-big')]]) {
     await page.evaluate(() => editor.stop()); await inSong(0.2 + 0.1 * name.length % 0.4); await sings(); await stop(); await quiet(name); }
   const at = await page.evaluate(() => editor.d.at); assert(at > 0.1, 'the line stays where it was'); await freeze(false); await ready(); await quiet('the film came later'); assert(await page.evaluate(() => $('ed-video').paused && !editor.playing)); near(await page.evaluate(() => editor.d.at), at, 0.01, 'the line'); near(await rests(), at, 0.05, 'the picture');
-  await page.click('#tl-play'); await film(); near((await heard()).at, at, 0.3, 'it goes on from there'); await page.click('#tl-play'); await quiet('the film');
+  await forget(); await page.click('#tl-play'); await film(); await page.waitForFunction(() => diary.some(x => x.film != null)); near(await page.evaluate(() => diary.find(x => x.film != null).at), at, 0.3, 'it goes on from there'); await page.click('#tl-play'); await quiet('the film');
 """)
 
 
@@ -2694,7 +2699,7 @@ def test_a_part_that_is_pressed_plays_alone(pretend, cover):
     """Its first picture to its last one, then the line is back at its start. Another speed plays it again at once."""
     hear(pretend, r"""
   await open('v0'); await ready(); await has(); await freeze(true); const beat = 60 / 174, from = 8 * beat, to = 12 * beat; await forget(); await page.locator('.tl-part').nth(1).click({ position: { x: 40, y: 10 } }); await film(); near(await page.evaluate(() => editor.on.back), from, 0.01, 'from its start, not from where it was pressed');
-  await page.waitForFunction(() => !editor.playing); await quiet('the part is over'); near(await page.evaluate(() => editor.d.at), from, 0.03, 'back at the start of the part'); near(await page.evaluate(() => Math.max(...diary.map(x => x.at))), to, 0.08, 'the end of the part');
+  await page.waitForFunction(() => !editor.playing); await quiet('the part is over'); near(await page.evaluate(() => editor.d.at), from, 0.03, 'back at the start of the part'); const [end, line] = await page.evaluate(() => [ended.at(-1), Math.max(...diary.map(x => x.at))]); assert(end > to - 0.02 && line < to + 0.02, `not the end of the part: it stopped at ${end}, the line went to ${line}, not ${to}`);
   await forget(); await page.check('[name=tl-level][value="4"]', { force: true }); await pressed(FIRST + from, 'change', 'another speed'); const [take] = await takes(); near(take.end - take.at, to - from, 0.03, 'only this part'); await page.waitForFunction(() => !editor.playing); await quiet('the part in another speed'); near(await page.evaluate(() => editor.d.at), from, 0.03, 'back again');
   // the film comes in the middle of the part: it stops at the same place
   await forget(); await page.check('[name=tl-level][value="0"]', { force: true }); await freeze(false); await page.waitForFunction(() => !editor.playing); await quiet('the film took over the part'); assert(await page.evaluate(to => Math.max(...diary.map(x => x.at)) < to + 0.05, to), 'the film went on after the part');
@@ -2712,7 +2717,7 @@ def test_a_press_on_the_wave_plays_from_there(pretend, cover):
   await page.mouse.move(x(3), low); await page.mouse.down(); await page.mouse.move(x(6), low, { steps: 6 }); await page.mouse.up(); assert(await still(), 'sliding is silent'); near(await page.evaluate(() => editor.d.at), 6, 0.05, 'the line goes along'); await quiet('sliding');
   const drop = await page.evaluate(() => editor.d.view.drop_frame / 30); await page.click('#tl-drop'); await page.waitForFunction(() => editor.playing); near(await page.evaluate(() => editor.on.back), drop, 0.01, 'exactly the drop'); await film(); await page.click('#tl-play');
   await freeze(true); await inSong(0.3); await sings(); await page.click('#tl-play'); await quiet('stopped'); await wave(); const bar = await page.evaluate(() => editor.d.view.start_bar); await forget(); await page.mouse.click(x(10), low); await pressed(second(bar) + 10, 'click', 'the film is not there yet', 0.03); await sings();
-  await page.mouse.move(x(4), low); await page.mouse.down(); await page.mouse.move(x(12), low, { steps: 5 }); await page.mouse.up(); await sings(); const h = await heard(); near(h.songs[0], second(bar) + 12, 0.6, 'it goes on from there'); assert.equal(h.songs.length, 1);
+  await page.mouse.move(x(4), low); await page.mouse.down(); await page.mouse.move(x(12), low, { steps: 5 }); await page.mouse.up(); await sings(); near((await takes()).at(-1).song, second(bar) + 12, 0.05, 'it goes on from there'); assert.equal((await heard()).songs.length, 1);
 """, cover=cover)
 
 
@@ -2755,7 +2760,27 @@ def test_browsers_with_their_own_ideas_about_sound(pretend):
   await page.evaluate(() => { const { getOutputTimestamp } = AudioContext.prototype; AudioContext.prototype.getOutputTimestamp = function () { const t = getOutputTimestamp.call(this); return { contextTime: t.contextTime, performanceTime: 2 * performance.now() + 4000 }; }; });
   await open('v0'); await ready(); await has(); await freeze(true); await inSong(0.4); await sings(); const now = await heard(); await page.waitForFunction(at => editor.d.at > at + 0.4, now.at); await freeze(false); await film(); await over('another clock'); await onwards(); await page.click('#tl-play');
   await page.evaluate(() => { const f = $('ed-video'), { set, get } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate'); Object.defineProperty(f, 'playbackRate', { get() { return get.call(f); }, set() { set.call(f, 1); }, configurable: true }); const { play, pause } = HTMLMediaElement.prototype; let timer = 0, going; f.play = () => { if (!timer) going = new Promise(ok => { timer = setTimeout(() => { timer = 0; ok(play.call(f)); }, 250); }); return going; }; f.pause = () => { clearTimeout(timer); timer = 0; pause.call(f); }; const still = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'paused').get; Object.defineProperty(f, 'paused', { get() { return !timer && still.call(f); } }); window.loud = 0; f.addEventListener('playing', () => { if (editor.tune && !loud++) f.muted = false; }); });
-  await freeze(true); await inSong(0.2); await page.waitForFunction(() => loud); await page.waitForTimeout(500); assert(await page.evaluate(() => $('ed-video').muted), 'both are heard'); await sings(); await page.evaluate(() => { diary.length = 0; }); await freeze(false); await film(); await page.waitForTimeout(100); await over('without another speed');
+  await page.check('[name=ed-len][value="30"]', { force: true }); await page.evaluate(() => editor.stop()); await freeze(true); await inSong(0.2); await page.waitForFunction(() => loud); await page.waitForTimeout(500); assert(await page.evaluate(() => $('ed-video').muted), 'both are heard'); await sings(); await page.evaluate(() => { diary.length = 0; }); await freeze(false); await page.waitForFunction(() => heard().film != null && !heard().songs.length, null, { timeout: 28000 }); await over('without another speed');
+""")
+
+
+def test_a_film_that_starts_late_does_not_pull_the_sound_back(pretend):
+    """play() is one thing, the first picture that moves another: up to half a second later. As long as it stands, the film seems to be at the moment of the song for an instant, and took over there. The film and the clock are made up here, so it does not matter how fast this computer is."""
+    edit(pretend, r"""
+  const all = await page.evaluate(() => {
+    const el = $('ed-video'), { setTimeout: later } = window, found = []; let now = 0, timers = [], cur, speed, stands, there, moves; // in seconds
+    window.setTimeout = (f, ms) => timers.push([now + ms / 1000, f]); performance.now = () => now * 1000;
+    for (const [name, is] of Object.entries({ duration: { get: () => 30 }, readyState: { get: () => 4 }, muted: { value: true, writable: true }, seeking: { get: () => now < there }, paused: { get: () => stands }, currentTime: { get: () => cur, set(t) { cur = t; there = now + 0.03; } }, playbackRate: { get: () => speed, set(x) { if (el.obeys) speed = x; } } })) Object.defineProperty(el, name, { ...is, configurable: true });
+    el.play = () => { if (stands) { stands = false; moves = now + el.needs; } return Promise.resolve(); }; el.pause = () => { stands = true; };
+    for (const obeys of [true, false]) for (const needs of [0.05, 0.2, 0.3, 0.4, 0.5]) for (const pictures of [120, 60, 30]) {
+      now = there = moves = 0; timers = []; speed = 1; stands = true; Object.assign(el, { obeys, needs, muted: true }); let over = null;
+      const it = Object.assign(Object.create(editor), { late: 0.03, fits: () => true, hush() { this.tune = null; over = now; }, on: { film: false }, tune: { since: 0, look: 0, sum: 0, steady: 0, lead: 0.13 } }); el.currentTime = 0.13;
+      for (let n = 1; now < 15 && (over == null || now < over + 1); n++) { now = n / 960; if (!stands && now >= moves && now >= there) cur += speed / 960; const due = timers.filter(t => t[0] <= now); timers = timers.filter(t => t[0] > now); for (const [, f] of due) f(); if (over == null && n % (960 / pictures) === 0) it.march({ source: 'a film' }, now); }
+      found.push({ obeys, needs, pictures, over, off: cur - now });
+    }
+    window.setTimeout = later; delete performance.now; for (const name of ['duration', 'readyState', 'muted', 'seeking', 'paused', 'currentTime', 'playbackRate', 'play', 'pause']) delete el[name]; return found;
+  });
+  assert.equal(all.length, 30); for (const x of all) assert(x.over != null && Math.abs(x.off) < 0.04, 'a second after the film took over it is somewhere else in the song: ' + JSON.stringify(x));
 """)
 
 
@@ -2764,18 +2789,21 @@ def test_a_film_that_may_not_be_heard_leaves_the_sound_to_the_song(pretend):
     hear(pretend, r"""
   await open('v0'); await ready(); await has(); await page.evaluate(() => { const f = $('ed-video'), { set, get } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted'); window.later = 0; Object.defineProperty(f, 'muted', { get() { return get.call(f); }, set(on) { set.call(f, on); if (!on && !f.paused && !window.event?.isTrusted) { asked++; if (later) setTimeout(() => f.pause(), later); else f.pause(); } }, configurable: true }); });
   for (const later of [0, 60]) {
-    await page.evaluate(ms => { later = ms; window.asked = 0; takes.length = 0; }, later); await freeze(true); await inSong(later ? 0.2 : 0.4); await sings(); await freeze(false); await page.waitForFunction(() => asked); await page.waitForTimeout(700); const h = await heard(); assert.equal(h.songs.length, 1, 'silence, ' + later); assert(h.film == null); assert(!h.still, 'the pictures stand still, ' + later); assert.equal(await page.evaluate(() => asked), 1, 'it asks again and again'); if (!later) assert.equal((await takes()).length, 1, 'the song began again');
-    near(h.songs[0] - h.at, second(h.bar), 0.15, 'another moment of the song'); await page.click('#tl-play'); await quiet('stopped'); }
+    await page.evaluate(ms => { later = ms; window.asked = 0; takes.length = 0; }, later); await freeze(true); await inSong(later ? 0.2 : 0.4); await sings(); await freeze(false); await page.waitForFunction(() => asked); await page.waitForTimeout(700); const h = await heard(); assert.equal(h.songs.length, 1, 'silence, ' + later); assert(h.film == null); await page.waitForFunction(was => !$('ed-video').paused && Math.abs($('ed-video').currentTime - was) > 0.3, await page.evaluate(() => $('ed-video').currentTime)).catch(() => assert.fail('the pictures stand still, ' + later)); assert.equal(await page.evaluate(() => asked), 1, 'it asks again and again'); if (!later) assert.equal((await takes()).length, 1, 'the song began again');
+    near(await level(), second(h.bar), 0.15, 'another moment of the song'); await page.click('#tl-play'); await quiet('stopped'); }
 """)
 
 
 def test_a_song_that_is_not_there_yet_and_one_that_never_comes(pretend):
     """Pressed while the song is still being read: it is heard as soon as it is there. Without the song, the film plays when it is ready, and Stop still stops that."""
     hear(pretend, r"""
-  slow = 1500; await open('v0'); await ready(); await freeze(true); await inSong(0.4); assert(await page.evaluate(() => editor.playing && !editor.song?.sides)); assert.equal((await takes()).length, 0); assert((await heard()).film == null, 'the old film is heard'); await sings(); const bar = await page.evaluate(() => editor.d.view.start_bar); near((await takes())[0].song, second(bar), 0.01, 'from the start'); await page.click('#tl-play'); await freeze(false); await quiet('stopped');
+  let sing; const held = new Promise(ok => { sing = ok; }); await page.route('**/api/songs/s1/audio', async r => { await held; await r.fallback(); }); await open('v0'); await ready(); await freeze(true); await inSong(0.4); assert(await page.evaluate(() => editor.playing && !editor.song?.sides)); assert.equal((await takes()).length, 0); assert((await heard()).film == null, 'the old film is heard'); sing(); await sings(); const bar = await page.evaluate(() => editor.d.view.start_bar); near((await takes())[0].song, second(bar), 0.01, 'from the start'); await page.click('#tl-play'); await freeze(false); await quiet('stopped');
   await page.unroute('**/api/songs/s1/audio'); await page.route('**/api/songs/s1/audio', r => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"gone"}' })); await page.evaluate(() => { editor.song = null; editor.paint(); }); await page.waitForFunction(() => editor.song?.lost); await forget();
-  await freeze(true); await inSong(0.6); await page.waitForTimeout(300); assert(await page.evaluate(() => editor.playing), 'it gave up'); await until(async () => (await heard()).pill === 'Updating', 'nothing says that it is on its way'); assert.equal((await heard()).at, 0, 'the line waits'); await freeze(false); await film(); near((await heard()).at, 0, 0.4, 'the film from its start'); await page.click('#tl-play'); await quiet('stopped');
+  await freeze(true); await inSong(0.6); await page.waitForTimeout(300); assert(await page.evaluate(() => editor.playing), 'it gave up'); await until(async () => (await heard()).pill === 'Updating', 'nothing says that it is on its way'); assert.equal((await heard()).at, 0, 'the line waits'); await freeze(false); await film(); await page.waitForFunction(() => diary.some(x => x.film != null)); near(await page.evaluate(() => diary.find(x => x.film != null).at), 0, 0.4, 'the film from its start'); await page.click('#tl-play'); await quiet('stopped');
   await freeze(true); await inSong(0.2); await page.waitForTimeout(100); await page.click('#tl-play'); await freeze(false); await ready(); await quiet('stopped while it waited'); assert.equal((await takes()).length, 0);
+  // the film of the part before has its first picture when another part was pressed already: that is not the one to play
+  await page.evaluate(() => { window.come = null; addEventListener('loadeddata', e => { if (come || !e.isTrusted || e.target.id !== 'ed-video') return; e.stopImmediatePropagation(); come = () => e.target.dispatchEvent(new Event('loadeddata')); }, true); }); await inSong(0.35); await page.waitForFunction(() => come); await freeze(true); await forget(); await inSong(0.5); await page.evaluate(() => come()); await page.waitForTimeout(300);
+  assert(await page.evaluate(() => editor.playing && diary.every(x => x.film == null && x.at === 0)), 'the film of the part before is heard'); await freeze(false); await film(); assert(await page.evaluate(() => editor.fits(editor.d)), 'another film'); near(await level(), second((await heard()).bar), 0.15, 'another moment of the song'); await page.click('#tl-play'); await quiet('stopped');
 """)
 
 
@@ -2935,7 +2963,7 @@ def test_the_cover_can_be_chosen(pretend):
     edit(pretend, r"""
   await art(); await open('v0'); await ready(); assert(await page.isHidden('#ed-cover'), 'open by itself'); await tool('cover'); await page.waitForFunction(() => $('cv-strip').children.length === 10); assert.equal(await page.getAttribute('#cv-at', 'aria-valuetext'), '5.7 seconds in'); await page.waitForFunction(() => Math.abs($('ed-video').currentTime - 172 / 30) < 0.05); // the big picture shows it
   assert.equal(await page.inputValue('#cv-at'), '172'); // where the program puts it: just after the drop
-  await page.focus('#cv-at'); await page.locator('#cv-at').fill('300'); await page.waitForFunction(() => Math.abs($('ed-video').currentTime - 10) < 0.05); await comesUp('#cv-now'); await stands('Saved'); assert.deepEqual(await cover(), { kind: 'frame', frame: 300 });
+  await page.focus('#cv-at'); await page.locator('#cv-at').fill('300'); /* the hand stays on it until the picture is there */ await page.waitForFunction(() => { const now = Math.abs($('ed-video').currentTime - 10) < 0.05 && !$('cv-now').hidden; if (!now && performance.now() > (window.moved || 0) + 100) { moved = performance.now(); $('cv-at').dispatchEvent(new Event('input', { bubbles: true })); } return now; }); await stands('Saved'); assert.deepEqual(await cover(), { kind: 'frame', frame: 300 });
   assert.equal(await page.inputValue('#cv-at'), '300'); await page.waitForFunction(() => $('cv-now').hidden && /frame-300/.test($('cv-img').src)); assert.equal(await page.getAttribute('#cv-at', 'aria-valuetext'), '10.0 seconds in');
   await page.check('[name=cv-kind][value=art]', { force: true }); await page.waitForFunction(() => videoOf('v0').cover.kind === 'art'); await stands('Saved'); assert.deepEqual(await cover(), { kind: 'art' }); await comesUp('#cv-big'); assert.match(await page.getAttribute('#cv-big', 'src'), /videos\/v0\/cover/); assert(await page.isHidden('#cv-strip-l')); assert.match(await page.innerText('#cv-say'), /TikTok shows it for a moment at the start of the video\.$/);
   await page.setInputFiles('#cv-file', { name: 'me.png', mimeType: 'image/png', buffer: Buffer.from('not looked at here') }); await page.waitForFunction(() => videoOf('v0').cover.kind === 'picture'); assert.equal(await cover(), 'a file'); assert.notEqual(await page.getAttribute('.cv-own', 'data-on'), null); assert.match(await page.innerText('#cv-say'), /TikTok/);
@@ -3186,7 +3214,7 @@ def test_when_something_on_the_page_breaks(pretend):
   // a plain no of the program, and a press that came too early for the sound, are not that
   await page.click('#broke-x'); await page.evaluate(() => { Promise.reject(Object.assign(new Error('That song is gone.'), { status: 404 })); Promise.reject(new DOMException('play() was interrupted', 'AbortError')); }); await page.waitForTimeout(200); await said(3); assert(await page.isHidden('#broke'));
   for (const [width, height] of [[1100, 692], [412, 732], [360, 740]]) { await page.setViewportSize({ width, height }); await page.evaluate(() => { $('broke').hidden = false; }); await page.waitForFunction(() => $('ed-bar').getBoundingClientRect().bottom <= $('broke').getBoundingClientRect().top + 1 && $('broke').getBoundingClientRect().bottom <= innerHeight).catch(() => { throw new Error(`it lies on the tools at ${width}`); }); }
-  await page.evaluate(() => { window.before = true; }); await page.click('#broke-go'); await page.waitForFunction(() => !window.before && S && editor.d?.view); assert(await page.isHidden('#broke')); await tool('text'); assert.equal(await page.inputValue('#ed-hook'), 'it goes on');
+  await page.evaluate(() => { window.before = true; }); await page.click('#broke-go'); await page.waitForLoadState(); await page.waitForFunction(() => typeof S !== 'undefined' && S && !window.before && editor.d?.view); assert(await page.isHidden('#broke')); await tool('text'); assert.equal(await page.inputValue('#ed-hook'), 'it goes on');
   assert.equal(wrong.filter(w => /^the page says that it broke/.test(w)).length, 3, 'the other stories would not hear of it'); wrong.length = 0; // these were on purpose
 """)
 
@@ -3200,7 +3228,7 @@ def test_every_row_can_be_seen_on_a_low_window(pretend):
   }
   // the letters of a Mac are a little wider than the ones here
   await page.setViewportSize({ width: 961, height: 700 }); await page.addStyleTag({ content: '.ed * { letter-spacing: .3px; }' }); await page.waitForTimeout(100); assert.deepEqual(await page.evaluate(() => [$('ed-panel').scrollHeight <= $('ed-panel').clientHeight + 1, new Set(all('#ed-words .ed-chips button').map(b => b.getBoundingClientRect().top)).size, all('#ed-words .ed-chips button').every(b => b.scrollWidth <= b.clientWidth)]), [true, 1, true], 'the buttons for when it shows do not fit');
-  await ready(); assert.equal(await page.evaluate(async () => { const nap = ms => new Promise(ok => setTimeout(ok, ms)); await nap(300); let times = 0; const fit = editor.fit; editor.fit = function (d) { times++; return fit.call(this, d); }; $('r-edit').style.paddingRight = '40px'; await nap(300); const some = times; await nap(400); delete editor.fit; editor.fit = fit; return some > 0 && times === some; }), true, 'the sizes never come to rest');
+  await ready(); await page.evaluate(() => refresh()); assert.equal(await page.evaluate(async () => { const nap = ms => new Promise(ok => setTimeout(ok, ms)); await nap(300); let times = 0; const fit = editor.fit; editor.fit = function (d) { times++; return fit.call(this, d); }; $('r-edit').style.paddingRight = '40px'; await nap(300); const some = times; await nap(400); delete editor.fit; editor.fit = fit; return some > 0 && times === some; }), true, 'the sizes never come to rest');
 """)
 
 
@@ -3405,7 +3433,7 @@ def test_a_video_on_the_calendar_says_where_to_go(pretend):
   await it(s => { s.posts = [{ id: 'q1', video_id: 'v0', platform: 'tiktok', status: 'scheduled', when: noon(3), route: 'zernio', url: null, detail: null, hook: '', created: noon(-1) }]; }); await open('v0'); await comesUp('#ed-lock'); assert.match(await page.innerText('#ed-lock'), /It's on the calendar\. To change it, cancel its posts first\./);
   await page.click('#ed-day'); await comes('#calendar'); await page.waitForFunction(k => [document.activeElement, ...all('#calendar [data-day], #calendar [data-key]')].some(e => (e.dataset?.day || e.dataset?.key) === k) || C.day === k, key(3));
   // one from an older version has no cuts to change. The way on is one press
-  await it(s => { s.posts = []; }); await page.route('**/edit', r => r.request().method() === 'GET' ? r.fulfill({ status: 409, json: { error: 'This video was made before the cuts could be changed.' } }) : r.continue()); await page.evaluate(() => { editor.desks.clear(); editor.d = null; }); await at('review'); await page.evaluate(() => { location.hash = '#review/edit/v1'; }); await page.waitForTimeout(600); if (await page.isVisible('#ed-nocuts')) { await page.click('#ed-remake'); await comes('#make'); assert.equal(await page.evaluate(() => M.song), 's1'); } else throw new Error('nothing says why it can not be changed');
+  await it(s => { s.posts = []; }); await page.route('**/edit', r => r.request().method() === 'GET' ? r.fulfill({ status: 409, json: { error: 'This video was made before the cuts could be changed.' } }) : r.continue()); await page.evaluate(() => { editor.desks.clear(); editor.d = null; }); await at('review'); await page.evaluate(() => { location.hash = '#review/edit/v1'; }); await comesUp('#ed-nocuts').catch(() => { throw new Error('nothing says why it can not be changed'); }); await page.click('#ed-remake'); await comes('#make'); assert.equal(await page.evaluate(() => M.song), 's1');
 """)
 
 
@@ -3413,7 +3441,7 @@ def test_a_lost_answer_is_asked_for_again(pretend):
     """One request that got lost left a page without cuts and without a way on. The same for the song: it stayed silent."""
     edit(pretend, HEARD + r"""
   await art(); let lose = 1; await page.route('**/v1/edit', r => r.request().method() === 'GET' && lose-- > 0 ? r.abort() : r.continue()); await page.evaluate(() => editor.open('v1')); await page.waitForFunction(() => editor.d?.id === 'v1' && editor.d.view, null, { timeout: 6000 }); await comesUp('.tl-pic');
-  let songs = 0; await page.route('**/api/songs/s1/audio', r => songs++ ? r.fallback() : r.abort()); await page.evaluate(() => { tune.sound = null; }).catch(() => {}); await reload(); await open('v0'); await ready(); await page.click('#tl-play'); await page.waitForTimeout(3400); await page.evaluate(() => editor.stop()); await page.click('#tl-play'); await page.waitForTimeout(700); assert(songs > 1, 'the song was asked for only once: ' + songs); await page.evaluate(() => editor.stop());
+  let songs = 0; await page.route('**/api/songs/s1/audio', r => songs++ ? r.fallback() : r.abort()); await page.evaluate(() => { tune.sound = null; }).catch(() => {}); await reload(); await open('v0'); await ready(); await page.click('#tl-play'); await page.waitForTimeout(3400); await page.evaluate(() => editor.stop()); await page.click('#tl-play'); await until(() => songs > 1, 'the song was asked for only once'); await page.evaluate(() => editor.stop());
 """)
 
 
@@ -3425,7 +3453,7 @@ def test_what_is_pressed_in_the_meantime_counts(pretend):
   await tool('cover'); await page.waitForTimeout(300); await page.evaluate(() => editor.choose(1)); await page.waitForTimeout(200); near(await line(), await page.evaluate(() => editor.d.view.segments[1].at), 2, 'the line jumped back');
 
   // "Choose" answers late: by then the next video is open, and it keeps its clip
-  await page.route('**/api/clips', async r => { await new Promise(ok => setTimeout(ok, 700)); await r.continue(); }); await tool('clips', 'clip'); await page.click('#tl-choose'); await page.click('#ed-next'); await comes('#review/edit/v1'); await page.waitForTimeout(1000); assert.equal(await page.locator('dialog[open]').count(), 0, 'a window for the video before'); assert.deepEqual([await sent('v0'), await sent('v1')], [[], []]);
+  let letGo; const late = new Promise(ok => { letGo = ok; }); await page.route('**/api/clips', async r => { await late; await r.continue(); }); await tool('clips', 'clip'); await page.click('#tl-choose'); await page.click('#ed-next'); await comes('#review/edit/v1'); letGo(); await page.waitForTimeout(1000); assert.equal(await page.locator('dialog[open]').count(), 0, 'a window for the video before'); assert.deepEqual([await sent('v0'), await sent('v1')], [[], []]);
 
   // it goes on by itself when everything is saved, but never away from somebody who types
   await page.unroute('**/api/clips'); await open('v0'); await ready(); await tool('text'); await page.fill('#ed-hook', 'other words'); await freeze(true); await page.waitForFunction(() => !editor.d.sending && editor.d.view.texts[0].text === 'other words'); await page.click('#ed-go'); await page.waitForFunction(() => $('ed-go').getAttribute('aria-busy') === 'true'); await page.click('#ed-hook'); await page.keyboard.type(' and'); await freeze(false); await page.evaluate(() => refresh()); await page.waitForTimeout(2500); assert.equal(await where(), '#review/edit/v0', 'the page went away under the hands'); await page.keyboard.type(' more'); assert.match(await page.inputValue('#ed-hook'), / and more/); assert.equal(await page.evaluate(() => $('ed-go').getAttribute('aria-busy')), null);
@@ -3444,8 +3472,8 @@ def test_small_things_that_hands_do(pretend):
   const bar = await page.locator('.tl-bar[data-id=hook]').boundingBox(); await page.mouse.move(bar.x + 100, bar.y + bar.height / 2); await page.mouse.down(); await page.mouse.move(bar.x + 140, bar.y + bar.height / 2, { steps: 3 }); await page.evaluate(() => { dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 0, clientX: 900, clientY: 300, bubbles: true })); }); assert.equal(await page.evaluate(() => !!pull), false, 'it still hangs on the mouse'); await page.mouse.up(); await page.waitForTimeout(200); assert.deepEqual(await sent(), []);
   // Space that is held down does not make it stutter
   await page.evaluate(() => document.activeElement.blur()); const was = await plays(); await page.keyboard.down(' '); for (let i = 0; i < 5; i++) await page.keyboard.down(' '); await page.keyboard.up(' '); assert.equal(await plays(), !was, 'every repeat counted'); await page.evaluate(() => editor.stop());
-  // a part that plays stops with the same key
-  await page.focus('.tl-part >> nth=1'); await page.keyboard.press('Enter'); await page.waitForFunction(() => editor.playing); await page.focus('.tl-part >> nth=1'); await page.keyboard.press('Enter'); await page.waitForTimeout(150); assert(!await plays(), 'the same key plays it again and again');
+  // a part that plays stops with the same key. The first one, because it plays for almost three seconds
+  await page.focus('.tl-part >> nth=0'); await page.keyboard.press('Enter'); await page.waitForFunction(() => editor.playing); await page.focus('.tl-part >> nth=0'); await page.keyboard.press('Enter'); await page.waitForTimeout(150); assert(!await plays(), 'the same key plays it again and again');
   // the handle for the length lies on top of the flag of a drop
   await tool('song'); assert(await page.evaluate(() => Number(getComputedStyle($('sg-grip')).zIndex) > (Number(getComputedStyle(document.querySelector('#sg-drops button')).zIndex) || 0)));
   // Stop looks like Stop
