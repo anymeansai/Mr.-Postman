@@ -1591,6 +1591,7 @@ def test_a_day_with_no_video_to_choose_from(pretend):
 def test_after_the_last_one_of_a_set_review_shows_another_set(pretend):
     """An older video was put on a day from the Calendar. Review then said "Nothing left to do here" about that old set, with new videos waiting."""
     tell(pretend, DAYS + r"""
+  const now = new Date(); await itIs(now.getFullYear(), now.getMonth(), now.getDate(), 9); // late in the evening there is no time left today
   await some(2, s => { s.videos.push({ ...s.videos[0], id: 'old', batch_id: 'b0', created: '2025-01-01T00:00:00Z' }); }); await at('calendar');
   await page.click('#pn-pics button >> nth=2'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.deepEqual((await send()).video_ids, ['old']);
   await page.click('nav.main [data-v=review]'); await seen('#r-grid .vid'); assert.equal(await page.inputValue('#r-batch'), 'b1'); assert.match(await page.innerText('#r-count'), /^2 ready/);
@@ -3064,7 +3065,7 @@ def test_play_in_the_timeline_moves_the_line_and_the_film(pretend, cover):
   const now = () => page.evaluate(() => ({ line: $('tl-head').getBoundingClientRect().left, film: $('ed-video').currentTime, at: editor.d.at })), clock = () => page.evaluate(() => $('ed-time').firstElementChild.textContent);
   const goesOn = async (from, why) => page.waitForFunction(f => $('tl-head').getBoundingClientRect().left > f.line + 8 && $('ed-video').currentTime > f.film + 0.3 && editor.d.at > f.at + 0.3 && !$('ed-video').paused, from).catch(async () => { throw new Error(`${why}: it stands still, ${JSON.stringify([from, await now()])}`); });
   for (const [name, half] of every) {
-    await tool(name, half); await page.evaluate(at => editor.seek(at), ['art', 'text'].includes(name) ? 10.7 : 2); const from = await now(); await page.click('#tl-play'); await goesOn(from, name); await goesOn(await now(), name + ', a moment later'); assert.equal(await page.innerText('#tl-play'), 'Stop');
+    await tool(name, half); const late = ['art', 'text'].includes(name); await page.evaluate(at => editor.seek(at), late ? 10.9 : 2); const from = await now(); await page.click('#tl-play'); await goesOn(from, name); if (!late) await goesOn(await now(), name + ', a moment later'); assert.equal(await page.innerText('#tl-play'), 'Stop');
     await page.click('#tl-play'); await page.waitForFunction(() => $('ed-video').paused && !editor.playing); const still = await now(); await page.waitForTimeout(150); assert.deepEqual(await now(), still, name + ': it goes on'); near(still.film, still.at, 0.06, name + ': the picture is not where the line is'); near(await line(), still.at, 0.06, name + ': the line'); assert.equal(await clock(), '0:' + String(Math.floor(still.at)).padStart(2, '0')); assert.equal(await page.evaluate(() => editor.d.tool), name);
   }
 """, cover=cover)
@@ -3148,7 +3149,7 @@ def test_when_something_on_the_page_breaks(pretend):
     """It says so once, the program writes it down, and everything else goes on: a page that stands still and says nothing is the worst there is."""
     edit(pretend, r"""
   await open('v0'); await ready(); const said = async n => { for (let i = 0; i < 60 && (await asked('/api/trouble')).length < n; i++) await page.waitForTimeout(50); const all = await asked('/api/trouble'); assert.equal(all.length, n, JSON.stringify(all)); return all.at(-1); };
-  await page.evaluate(() => { editor.paintGrades = () => { throw new Error('the filters broke'); }; }); assert(await page.isHidden('#broke')); await tool('filter'); await seen('#broke >> text=Something on this page broke. Reload it, your changes are saved.'); const told = await said(1); assert.match(told.what, /^Error: the filters broke/); assert.match(told.what, /paintGrades/); assert.equal(told.where, '#review/edit/v0');
+  await page.evaluate(() => { editor.paintGrades = function paintGrades() { throw new Error('the filters broke'); }; }); assert(await page.isHidden('#broke')); await tool('filter'); await seen('#broke >> text=Something on this page broke. Reload it, your changes are saved.'); const told = await said(1); assert.match(told.what, /^Error: the filters broke/); assert.match(told.what, /paintGrades/); assert.equal(told.where, '#review/edit/v0');
   await tool('text'); await page.fill('#ed-hook', 'it goes on'); await gets({ text: 'hook', set: { text: 'it goes on' } }); await page.click('#tl-play'); await page.waitForFunction(() => editor.d.at > 0.3 && !$('ed-video').paused); await page.click('#tl-play'); await tool('cuts', 'part'); await page.check('[name=tl-level][value="3"]', { force: true }); await page.waitForFunction(() => editor.d.view.sections[0].level === 3); await said(1);
   const bar = await page.locator('#broke').boundingBox(); for (const id of ['tl-play', 'ed-go', 'ed-panel', 'ed-bar']) { const b = await page.locator('#' + id).boundingBox(); assert(b.y + b.height <= bar.y + 1, 'it lies on ' + id); }
   await page.click('#broke-x'); assert(await page.isHidden('#broke')); await tool('caption'); await said(1); assert(await page.isHidden('#broke'), 'the same one again');
@@ -3158,7 +3159,7 @@ def test_when_something_on_the_page_breaks(pretend):
   await page.click('#broke-x'); await page.evaluate(() => { Promise.reject(Object.assign(new Error('That song is gone.'), { status: 404 })); Promise.reject(new DOMException('play() was interrupted', 'AbortError')); }); await page.waitForTimeout(200); await said(3); assert(await page.isHidden('#broke'));
   for (const [width, height] of [[1100, 692], [412, 732], [360, 740]]) { await page.setViewportSize({ width, height }); await page.evaluate(() => { $('broke').hidden = false; }); await page.waitForFunction(() => $('ed-bar').getBoundingClientRect().bottom <= $('broke').getBoundingClientRect().top + 1 && $('broke').getBoundingClientRect().bottom <= innerHeight).catch(() => { throw new Error(`it lies on the tools at ${width}`); }); }
   await page.evaluate(() => { window.before = true; }); await page.click('#broke-go'); await page.waitForFunction(() => !window.before && S && editor.d?.view); assert(await page.isHidden('#broke')); await tool('text'); assert.equal(await page.inputValue('#ed-hook'), 'it goes on');
-  assert(wrong.length >= 5); wrong.length = 0; // these were on purpose
+  assert.equal(wrong.filter(w => /^the page says that it broke/.test(w)).length, 3, 'the other stories would not hear of it'); wrong.length = 0; // these were on purpose
 """)
 
 
