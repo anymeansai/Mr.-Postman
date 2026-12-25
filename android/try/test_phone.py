@@ -1,5 +1,6 @@
 """The app on an emulator. First by hand: real touches, the phone's own windows for files, a real browser for the login. Then
 the whole scenario of tests/test_whole.py, against the app instead of the program on this computer. run.sh starts this."""
+import json
 import re
 import time
 
@@ -10,7 +11,7 @@ import test_whole
 from phone import APP, AT_HOME, FILES, Google, Page, Phone, adb, find, key, on_top, picture, pid, press, shell, until
 from test_whole import pixabay, world  # noqa: F401  the pretended services
 
-from postman import ff
+from postman import ff, logins
 
 
 @pytest.fixture(autouse=True)
@@ -263,3 +264,115 @@ def test_from_a_song_to_posts(world, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(Phone, "window", False)
     shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
     test_whole.test_from_a_song_to_posts(world, tmp_path)
+
+
+class GitHub(fakes.Fake):
+    """It has a newer one."""
+
+    def handle(self, r):
+        return 200, {"tag_name": "v99.0.0", "assets": [{"name": "Mr-Postman.apk"}]}
+
+
+def sql(line) -> str:
+    return shell(f'sqlite3 {FILES}/data/postman.db "{line}"')
+
+
+def daily() -> str:
+    """What Android knows of the moment once a day."""
+    return shell(f"dumpsys jobscheduler {APP} | grep -A25 -E 'JOB #u0a?[0-9/]+.*{APP}/[a-zA-Z.]*Daily' || true")
+
+
+def scan(text, folder):
+    (folder / "code.txt").write_text(text)
+    adb("push", folder / "code.txt", "/data/local/tmp/code.txt")
+    shell("chmod 644 /data/local/tmp/code.txt")
+
+
+def test_the_logins_and_the_moment_once_a_day(world, tmp_path):  # noqa: F811
+    phone, page, github = world.program, Page(), GitHub()
+    phone.add_address("news:LATEST", github.url + "/latest")
+    shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    code = logins.MARK + json.dumps({
+        "zernio": fakes.ZERNIO_KEY, "youtube_client": {"client_id": fakes.CLIENT_ID, "client_secret": fakes.CLIENT_SECRET},
+        "youtube_token": {"refresh_token": fakes.REFRESH}, "facebook": {"page_id": "555000111", "name": "Nova Beats", "token": fakes.PAGE_TOKEN},
+        "routes": {"youtube": "direct", "facebook": "direct"}, "accounts": {}}, separators=(",", ":"))
+    logins.read(code)  # as the Mac would show it
+    phone.launch()
+    phone.open_page()
+    page.there()
+    ask = phone.ask
+    picture("20 a new phone")
+
+    # Half a code changes nothing, a whole one connects everything.
+    get = "document.querySelector('#m-song [data-err] .btn')"
+    scan(code[:200], tmp_path)
+    page.tap(get)
+    page.wait("document.querySelector('#m-song .err')?.textContent.includes('not the code')")
+    assert not any(ask("GET", "/api/state")["keys"].values())
+    scan(code, tmp_path)
+    page.tap(get)
+    page.wait("route().view === 'connections' && PLATFORMS.every(connected)", 90)
+    picture("21 the logins of the Mac")
+    page.wait("!document.querySelector('#connections [data-new]').hidden")
+    assert page.js("document.querySelector('#connections [data-new] a').href").endswith("/releases/latest/download/Mr-Postman.apk")
+    # Other logins only after a question.
+    scan(code.replace(fakes.PAGE_TOKEN, "x" * 60), tmp_path)
+    page.tap("document.querySelector('#two .btn')")
+    page.wait("$('ask').open && $('ask-t').textContent.includes('Facebook')")
+    picture("22 the question")
+    page.tap("#ask-no")
+    page.wait("!$('ask').open")
+    time.sleep(1)
+    assert ask("POST", "/api/refresh")["done"] and ask("GET", "/api/state")["connections"]["facebook"]["ok"]
+    print(log := adb("shell", f"cat {FILES}/data/postman.log").decode()[-1500:])
+    assert not [key for key in (fakes.ZERNIO_KEY, fakes.REFRESH, fakes.PAGE_TOKEN) if key in log + adb("logcat", "-d").decode(errors="replace")]
+
+    # Nothing is planned, so Android has nothing to do. Then a video for in 20 days, which is longer than Zernio keeps it.
+    assert not daily()
+    clip = tmp_path / "download.mp4"
+    ff.run(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1080x1920:r=30", "-t", "8", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", clip])
+    sound, _, _, _ = test_beats.track(174., lead=.31, plan=(8, 8, 0, 0))
+    song = ask("POST", "/api/songs", files={"file": ("Nova - Night Bus.wav", test_beats.save(tmp_path / "song.wav", sound).read_bytes())})["id"]
+    until(lambda: ask("GET", "/api/state")["songs"][0]["status"] == "ready", 120, "listening")
+    ask("POST", f"/api/songs/{song}/beat", {"confirm": True})
+    ask("POST", "/api/clips", files=[("files", (clip.name, clip.read_bytes()))])
+    video = ask("POST", "/api/batches", {"song_id": song, "count": 1, "mode": "folder", "hooks": ["for later"], "seconds": 5})["video_ids"][0]
+    phone.finished([video])
+    day = time.strftime("%Y-%m-%d", time.localtime(time.time() + 20 * 86400))
+    ask("POST", "/api/approve", {"video_ids": [video], "platforms": ["tiktok"], "when": "schedule", "times": {video: f"{day}T18:00"}, "vary": 0,
+                                 "tiktok": fakes.TIKTOK, "previewed": True, "consent": True})
+    phone.settled()
+    assert ask("GET", "/api/state")["posts"][0]["status"] == "scheduled"
+    until(daily, 20, "planning the moment once a day")
+    print(daily())
+    assert "PERIODIC" in daily() and "PERSISTED" in daily() and "open-weekly" not in [a["id"] for a in ask("GET", "/api/state")["alerts"]]
+
+    # Three days later, with the app closed: Android wakes it up, it uploads the video again, and it is gone again. Nobody sees it.
+    ask("POST", "/api/quit", {"force": True})
+    until(lambda: not pid(), 40, "closing")
+    long_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 86400))
+    sql(f"UPDATE posts SET uploaded = '{long_ago}'")
+    uploads = len(world.zernio.uploads)
+    began = time.monotonic()
+    print(shell(f"cmd jobscheduler run -f {APP} 1"))
+    until(lambda: len(world.zernio.uploads) > uploads, 90, "uploading it again")
+    assert APP not in on_top() and f"pkg={APP}" not in shell("dumpsys notification | grep NotificationRecord || true")
+    until(lambda: not pid(), 90, "closing by itself")
+    print(f"the moment took {time.monotonic() - began:.0f} s")
+    assert sql("SELECT uploaded FROM posts") > long_ago and len(world.zernio.live()) == 1
+    assert daily(), "and the next day once more"
+    time.sleep(6)
+    assert not pid(), "Android started it again"
+
+    # Opened while it is at it: it stays open. Nothing planned any more: then Android forgets about it.
+    shell(f"cmd jobscheduler run -f {APP} 1")
+    until(pid, 20, "waking up", .05)
+    phone.launch()
+    phone.open_page()
+    page.there()
+    time.sleep(15)
+    assert pid() and APP in on_top()
+    picture("23 opened again")
+    ask("POST", f"/api/posts/{ask('GET', '/api/state')['posts'][0]['id']}/cancel")
+    until(lambda: not daily(), 30, "forgetting the moment once a day")
+    github.close()

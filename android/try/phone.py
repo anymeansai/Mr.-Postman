@@ -18,7 +18,7 @@ import test_whole
 from PIL import Image
 from websockets.sync.client import connect
 
-APP = os.environ["APP"]
+APP, PORT = os.environ["APP"], os.environ["PORT"]
 FILES = f"/data/data/{APP}/files"
 SEEN = Path(__file__).parents[1] / "out/seen"
 AT_HOME = "10.0.2.2"  # what the emulator calls the computer it runs on: reached over its network like any other address
@@ -130,7 +130,7 @@ class Page:
     def js(self, code):
         adb("forward", "tcp:9333", f"localabstract:webview_devtools_remote_{pid()}")
         pages = httpx.get("http://127.0.0.1:9333/json", trust_env=False, timeout=20).json()
-        page = next(p for p in pages if p["type"] == "page" and ":8174" in p["url"])
+        page = next(p for p in pages if p["type"] == "page" and f":{PORT}" in p["url"])
         with connect(f"ws://127.0.0.1:9333/devtools/page/{page['id']}", max_size=None, proxy=None, origin=None) as line:
             line.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
                 "expression": code, "returnByValue": True, "awaitPromise": True, "replMode": True, "userGesture": True}}))
@@ -214,10 +214,10 @@ class Phone(test_whole.Program):
     window = True  # False: only the service, and no page that saves changes by itself
 
     def __init__(self, folder, addresses):
-        self.home, self.data, self.url, self.process = folder / "home", folder / "data", "http://127.0.0.1:8174", None
+        self.home, self.data, self.url, self.process = folder / "home", folder / "data", f"http://127.0.0.1:{PORT}", None
         self.log = open(folder / "printed.txt", "ab")
         shell(f"pm clear {APP}")
-        adb("forward", "tcp:8174", "tcp:8174")
+        adb("forward", f"tcp:{PORT}", f"tcp:{PORT}")
         self.note, self.addresses = folder / "addresses.json", addresses
         self.add_address()
 
