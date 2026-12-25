@@ -21,7 +21,7 @@ fi
 sleep 3
 same=0 system=
 for _ in $(seq 100); do
-  now=$(adb shell 'getprop sys.boot_completed; pidof system_server; input keyevent KEYCODE_MENU > /dev/null 2>&1; service check window; ls -d /sdcard/Download 2>&1' 2> /dev/null | tr '\r\n' '  ') || true
+  now=$(adb shell 'getprop sys.boot_completed; pidof system_server; service check window; ls -d /sdcard/Download 2>&1' 2> /dev/null | tr '\r\n' '  ') || true
   if [ "$now" = "$system" ] && [[ $now == "1 "*"window: found /sdcard/Download"* ]]; then same=$((same + 1)); else same=0; fi
   system=$now
   [ $same = 8 ] && break
@@ -35,5 +35,6 @@ if [ $same != 8 ]; then
 fi
 # Then it is busy with itself for a while, and says "isn't responding" when it is asked for more.
 for _ in $(seq 40); do [ "$(adb shell cut -d. -f1 /proc/loadavg)" -lt 3 ] && break; sleep 5; done
+adb shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"
 echo "rested after $SECONDS s, busy: $(adb shell cat /proc/loadavg)"
 for what in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $what 0; done

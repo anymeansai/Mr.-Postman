@@ -6,6 +6,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -37,11 +38,24 @@ def pid() -> str:
     return shell(f"pidof {APP} || true")
 
 
+def screen() -> bytes:
+    """What is to be seen now, as a PNG. Where the phone cannot take it (Android 17 on this emulator), the emulator does."""
+    said, png, taken = adb("exec-out", "screencap -p 2>&1 || true").partition(b"\x89PNG")
+    if png:
+        return png + taken
+    with tempfile.TemporaryDirectory() as folder:
+        adb("emu", "screenrecord", "screenshot", folder)
+        time.sleep(1)
+        files = list(Path(folder).iterdir())
+        assert files, f"no picture of the screen: {said[-300:]}"
+        return files[0].read_bytes()
+
+
 def picture(name):
     """Into the log of the workflow and into its files."""
     time.sleep(.7)  # what moves has come to rest
     file = SEEN / f"{name}.png"
-    file.write_bytes(adb("exec-out", "screencap", "-p"))
+    file.write_bytes(screen())
     subprocess.run(["python", Path(__file__).with_name("picture.py"), file], check=True)
 
 
@@ -83,8 +97,8 @@ def calm():
     said = shell("dumpsys window windows | grep -m1 'Not Responding' || true")
     if said and APP not in said:
         print("the emulator:", said)
-        for wait in find("aerr_wait"):
-            shell(f"input tap {wait[1]} {wait[2]}")
+        for button in find("aerr_wait" if "Responding: system" in said else "aerr_close"):
+            shell(f"input tap {button[1]} {button[2]}")
             time.sleep(1)
 
 
@@ -161,8 +175,8 @@ class Page:
         """The lower part of something, as it really looks on the screen."""
         x, y, right, bottom, much = self.js(f"(() => {{ const r = document.querySelector({json.dumps(what)}).getBoundingClientRect(); return [r.x, r.y + r.height / 2, r.right, r.bottom, devicePixelRatio] }})()")
         left, top = self.place()
-        screen = Image.open(io.BytesIO(adb("exec-out", "screencap", "-p"))).convert("L")
-        return np.asarray(screen.crop([round(v) for v in (left + x * much, top + y * much, left + right * much, top + bottom * much)]), float)
+        whole = Image.open(io.BytesIO(screen())).convert("L")
+        return np.asarray(whole.crop([round(v) for v in (left + x * much, top + y * much, left + right * much, top + bottom * much)]), float)
 
     def wait(self, code, seconds=30):
         return until(lambda: self.js(code), seconds, code)
