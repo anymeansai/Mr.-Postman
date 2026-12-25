@@ -248,6 +248,9 @@ def test_by_hand(world, tmp_path):  # noqa: F811
             shell(f"input swipe {card[0][1]} {card[0][2] + 200} {card[0][1]} 60 {150 + 70 * n}")
         time.sleep(3)
         print(f"swipe {n + 1}: the app was {'' if card else 'not '}in the list; {'still running' if pid() else 'closed'}")
+    if pid():  # some emulators do not feel the finger in that list. Android itself takes the app off it then, in the way the list does
+        task = re.search(rf"Task\{{\S+ #(\d+) [^\n]*:{re.escape(APP)}\b", shell("dumpsys activity recents | grep Task{"))
+        print("taken off the list by Android itself:", task and task[0], shell(f"am stack remove {task[1]}") if task else "")
     until(lambda: not pid(), 40, "closing")
     time.sleep(6)
     assert not pid(), "Android started it again"

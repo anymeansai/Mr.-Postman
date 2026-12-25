@@ -116,44 +116,27 @@ APK, and the bare name is kept as the second way. It would be a different app to
 ## The key for good
 
 Without it everything works as before: a release has the Mac app only. **Whoever loses this key can never update the app on
-anybody's phone again.**
+anybody's phone again.** The app then has to be deleted and installed anew, and the logins scanned again.
 
-About 10 minutes, once, on your Mac. Nothing has to be installed.
+A few minutes, once, on a Mac or Linux. Nothing has to be installed.
 
-1. **Make the key.** Open **Terminal**, paste this and press Return. It asks for a new password twice. You see nothing while you
-   type. Take a long one and save it in your password manager.
+1. **Make the key.** Paste this into Terminal. It makes a folder with the key, its password and `paste-this.txt`.
 
    ```
-   mkdir -p ~/mr-postman-key && cd ~/mr-postman-key
+   mkdir -p ~/mr-postman-key && cd ~/mr-postman-key && umask 077
+   openssl rand -hex 24 > password.txt
    openssl req -x509 -newkey rsa:4096 -nodes -sha256 -days 10950 -subj "/CN=Mr Postman" -keyout key.pem -out cert.pem
-   openssl pkcs12 -export -name app -inkey key.pem -in cert.pem -out mr-postman.p12
+   openssl pkcs12 -export -name app -inkey key.pem -in cert.pem -passout file:password.txt -out mr-postman.p12 && rm key.pem
+   echo "$(cat password.txt):$(base64 < mr-postman.p12 | tr -d '\n')" > paste-this.txt
    ```
 
-2. **Make a safe place for it on GitHub.** Open [the environments of this
-   repo](https://github.com/anymeansai/Mr.-Postman/settings/environments), press **New environment**, name it `signing`. Under
-   **Deployment branches and tags** choose **Selected branches and tags** and add the branch that releases come from. Now that is
-   `claude/keen-goodall-4drj0v`.
+2. **Put it on GitHub.** Open [a new secret of this repo](https://github.com/anymeansai/Mr.-Postman/settings/secrets/actions/new).
+   The name is `ANDROID_KEY`, the value is everything in `paste-this.txt`. Press **Add secret**.
 
-3. **Put the key there.** Paste this into Terminal. It copies the key.
+3. **Say which key it is.** `openssl x509 -in cert.pem -noout -fingerprint -sha256` prints its fingerprint, which is no secret.
+   Commit that line as `android/fingerprint.txt`. From then on every release has the app for the phone too, and only with this key.
 
-   ```
-   test -s mr-postman.p12 && rm -f key.pem && base64 < mr-postman.p12 | pbcopy
-   ```
-
-   On the page of `signing` press **Add environment secret**. The name is `ANDROID_KEYSTORE_B64`, the value is what you copied.
-
-4. **Put the password there too**, the same way. The name is `ANDROID_KEYSTORE_PW`.
-
-5. **Say which key it is.** This copies its fingerprint, which is no secret:
-
-   ```
-   openssl x509 -in cert.pem -noout -fingerprint -sha256 | pbcopy
-   ```
-
-   Open [a new file](https://github.com/anymeansai/Mr.-Postman/new/claude/keen-goodall-4drj0v?filename=android/fingerprint.txt),
-   paste it and press **Commit changes**. From now on every release has the app for the phone too, and only with this key.
-
-6. **Keep the folder `mr-postman-key` in two places**, on your Mac and on a USB stick for example. GitHub never gives the key back.
+4. **Keep the folder in a second place**, a USB stick for example. GitHub never gives the key back.
 
 To see that it works before a release: [start the workflow
 **android**](https://github.com/anymeansai/Mr.-Postman/actions/workflows/android.yml) with **Run workflow**. After about half an

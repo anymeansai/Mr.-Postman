@@ -45,7 +45,7 @@ def test_the_key_is_only_where_nothing_else_runs():
     every = {(name, job): text for name in ("android", "check") for job, text in jobs(name).items()}
     assert [who for who, text in every.items() if "secrets." in text] == [("android", "sign")]
     sign = every["android", "sign"]
-    assert "    environment: signing\n" in sign and "    if: inputs.release || github.event_name == 'workflow_dispatch'\n" in sign
+    assert re.findall(r"secrets\.(\w+)", sign) == ["ANDROID_KEY"] and "    if: inputs.release || github.event_name == 'workflow_dispatch'\n" in sign
     assert "    needs: [app, try]\n" in sign
     assert re.findall(r"uses: (\S+)", sign) == ["actions/checkout@v4", "actions/download-artifact@v4", "actions/upload-artifact@v4"]
     assert "key" not in re.findall(r"asked\(\"(\w+)\"\)", (ROOT / "android/build.gradle.kts").read_text())
@@ -71,7 +71,7 @@ FAKE = {  # the two tools of Android, as far as sign.sh needs them
 import os, shutil, sys, zipfile
 ask = dict(zip(sys.argv[2:-1:2], sys.argv[3::2]))
 if sys.argv[1] == "sign":
-    assert ask["--ks-pass"] == "env:ANDROID_KEYSTORE_PW" and os.environ["ANDROID_KEYSTORE_PW"] == "long one"
+    assert ask["--ks-pass"] == "env:PASSWORD" and os.environ["PASSWORD"] == "long one"
     key = open(ask["--ks"]).read()
     shutil.copy(sys.argv[-1], ask["--out"])
     with zipfile.ZipFile(ask["--out"], "a") as apk:
@@ -103,7 +103,7 @@ def test_signing(tmp_path):
     def sign(key="", password=""):
         out.unlink(missing_ok=True)
         run = subprocess.run(["bash", "android/sign.sh", "tried.apk", "out/Mr-Postman.apk"], cwd=tmp_path, capture_output=True, text=True, env={
-            **os.environ, "ANDROID_HOME": str(tmp_path / "sdk"), "RUNNER_TEMP": str(work), "KEY": key, "ANDROID_KEYSTORE_PW": password})
+            **os.environ, "ANDROID_HOME": str(tmp_path / "sdk"), "RUNNER_TEMP": str(work), "KEY": f"{password}:{key}" if password else key})
         said = run.stdout + run.stderr
         assert not list(work.iterdir()), "the key is still there"
         assert not key or key not in said and "long one" not in said
@@ -118,7 +118,7 @@ def test_signing(tmp_path):
     assert "not the key" in sign(other, "long one")[1]
     code, said = sign()
     assert code == 1 and "the key is not" in said
-    assert "ANDROID_KEYSTORE_PW is not" in sign(good)[1]
+    assert "in one line" in sign(good)[1]
     assert "not the base64" in sign("%%%", "long one")[1]
     (here / "fingerprint.txt").write_text("e" * 64)
     assert "not the app that was tried" in sign(odd, "long one")[1]

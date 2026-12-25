@@ -127,13 +127,12 @@ jobs:
         with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}
 
   # The one key for good, only here: a job of its own with nothing in it but GitHub's own steps and the two tools that sign. The key
-  # is a secret of the environment "signing", which GitHub gives to one branch only (README.md).
+  # is the secret ANDROID_KEY of the repo (README.md).
   sign:
     needs: [app, try]
     if: inputs.release || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: signing
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -143,8 +142,7 @@ jobs:
         run: echo "${{ needs.app.outputs.to-sign }}  android/out/to-sign.apk" | sha256sum -c
       - name: Sign it
         env:
-          KEY: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          ANDROID_KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PW }}
+          KEY: ${{ secrets.ANDROID_KEY }}
         run: bash android/sign.sh android/out/to-sign.apk android/out/Mr-Postman.apk
       - uses: actions/upload-artifact@v4
         with: {name: apk-for-good, path: android/out/Mr-Postman.apk, if-no-files-found: "${{ inputs.release && 'error' || 'ignore' }}", retention-days: 5}
