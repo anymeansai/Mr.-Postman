@@ -120,21 +120,21 @@ anybody's phone again.** The app then has to be deleted and installed anew, and 
 
 A few minutes, once, on a Mac or Linux. Nothing has to be installed.
 
-1. **Make the key.** Paste this into Terminal. It makes a folder with the key, its password and `paste-this.txt`.
+1. **Make the key.** Paste this into Terminal, in this folder (`android`). The key is one word of 64 letters and digits, in
+   `~/mr-postman-key/mr-postman-key.txt`. What everybody may see of it, `cert.crt` and its fingerprint, comes here.
 
    ```
-   mkdir -p ~/mr-postman-key && cd ~/mr-postman-key && umask 077
-   openssl rand -hex 24 > password.txt
-   openssl req -x509 -newkey rsa:4096 -nodes -sha256 -days 10950 -subj "/CN=Mr Postman" -keyout key.pem -out cert.pem
-   openssl pkcs12 -export -name app -inkey key.pem -in cert.pem -passout file:password.txt -out mr-postman.p12 && rm key.pem
-   echo "$(cat password.txt):$(base64 < mr-postman.p12 | tr -d '\n')" > paste-this.txt
+   new=~/mr-postman-key; mkdir -p $new && (umask 077; openssl ecparam -name prime256v1 -genkey -noout -out $new/key.pem)
+   openssl req -x509 -new -key $new/key.pem -sha256 -days 10950 -subj "/CN=Mr Postman" -out cert.crt
+   (umask 077; openssl ec -in $new/key.pem -outform DER | od -An -v -tx1 -j7 -N32 | tr -d ' \n' > $new/mr-postman-key.txt)
+   openssl x509 -in cert.crt -noout -fingerprint -sha256 > fingerprint.txt
    ```
 
 2. **Put it on GitHub.** Open [a new secret of this repo](https://github.com/anymeansai/Mr.-Postman/settings/secrets/actions/new).
-   The name is `ANDROID_KEY`, the value is everything in `paste-this.txt`. Press **Add secret**.
+   The name is `ANDROID_KEY`, the value is the word in `mr-postman-key.txt`. Press **Add secret**.
 
-3. **Say which key it is.** `openssl x509 -in cert.pem -noout -fingerprint -sha256` prints its fingerprint, which is no secret.
-   Commit that line as `android/fingerprint.txt`. From then on every release has the app for the phone too, and only with this key.
+3. **Say which key it is.** Commit `cert.crt` and `fingerprint.txt`. From then on every release has the app for the phone too, and
+   only with this key.
 
 4. **Keep the folder in a second place**, a USB stick for example. GitHub never gives the key back.
 
