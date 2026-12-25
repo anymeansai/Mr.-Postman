@@ -3,7 +3,11 @@ import json
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from postman import androidapp, engine
+from postman.store import iso
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,6 +25,7 @@ class Phone:
     def busy(self, now): told.append(["busy", now])
     def zone(self): return "Europe/Lisbon"
     def seen(self): return False
+    def daily(self, on): told.append(["daily", on])
     def scan(self): androidapp.scanned("no code of ours")
     def browse(self, url): told.append(["browse", url])
     def front(self): told.append(["front"])
@@ -68,10 +73,109 @@ def test_the_program_inside_the_app(tmp_path):
     assert done.returncode == 0, done.stderr
     got = json.loads(done.stdout.splitlines()[-1])
     assert got["page"] == [True, False, True] and got["zone"] == "Europe/Lisbon" and got["tool"] == "/bin/echo"
-    assert got["told"][:3] == [["browse", "https://www.pexels.com/search/videos/fog/?orientation=portrait"], ["save", "a film", "Nova - Night Bus 01.mp4"],
-                               ["busy", True]], got["told"]
+    told = [x for x in got["told"] if x[0] != "daily"]
+    assert ["daily", False] in got["told"] and ["daily", True] not in got["told"]  # nothing is planned
+    assert told[:3] == [["browse", "https://www.pexels.com/search/videos/fog/?orientation=portrait"], ["save", "a film", "Nova - Night Bus 01.mp4"],
+                               ["busy", True]], told
     assert ["busy", False] in got["told"] and got["saved"] == {"ok": True}
     assert got["gone"] == [404, "The video file is gone. Press New version to make it again."]
     assert got["scanned"] == [400, True]
     assert got["strangers"] == [403, 403, 403, 200, 200, 200] * 2  # other apps on the phone
     assert got["refused"] == [] and got["over"] and not got["scipy"]
+
+
+def test_the_moment_once_a_day(tmp_path):
+    """Nobody looks: it uploads the waiting video again, and closes by itself."""
+    script = """
+import json, sys, threading, time
+import postman
+postman.DEVICE = "phone"
+from datetime import timedelta
+from postman import androidapp, publish
+from postman.store import iso
+
+told, over = [], threading.Event()
+class Phone:
+    def busy(self, now): told.append(["busy", now])
+    def zone(self): return "Europe/Lisbon"
+    def seen(self): return False
+    def daily(self, on): told.append(["daily", on])
+    def closed(self): over.set()
+
+class Zernio:
+    def __init__(self, platform): self.platform = platform
+    def check(self): return {"ok": self.platform == "tiktok", "name": "@nova", "detail": ""}
+    def limits(self): return {"privacy": []}
+    def status(self, remote_id, extra): return publish.Result(state="scheduled", remote_id=remote_id)
+    def refresh_media(self, remote_id, extra, path):
+        time.sleep(1)
+        told.append(["again", remote_id, open(path).read()])
+        return publish.Result(state="scheduled", remote_id=remote_id)
+publish.get = lambda platform, settings: Zernio(platform)
+
+home, data = sys.argv[1:]
+androidapp.PhoneEngine.start = lambda self, start=androidapp.PhoneEngine.start: (fill(self), start(self))
+def fill(engine):
+    now = engine.now()
+    film = engine.paths.videos_dir() / "one.mp4"
+    film.write_text("a film")
+    engine.store.insert("songs", id="s", title="Night Bus", audio="x", status="ready", created=iso(now))
+    for id, days in (("old", 3), ("new", 1)):
+        engine.store.insert("videos", id=id, song_id="s", batch_id="b", n=1, status="ready", path=str(film), created=iso(now))
+        engine.store.insert("posts", id=id, video_id=id, platform="tiktok", route="zernio", status="scheduled", options={}, idem_key=id, resume={}, tries=0,
+                            cancel=False, seq=1, created=iso(now), at=iso(now + timedelta(days=20)), uploaded=iso(now - timedelta(days=days)), remote_id="post_" + id, extra={"media_kept": False})
+androidapp.start(Phone(), home, data, "/bin/echo")
+androidapp.visit()
+done = over.wait(40)
+print(json.dumps({"told": told, "over": done}))
+"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MRPOSTMAN")} | {"PYTHONPATH": str(ROOT)}
+    done = subprocess.run([sys.executable, "-c", script, tmp_path / "home", tmp_path / "data"], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout.splitlines()[-1])
+    assert got == {"told": [["daily", True], ["busy", True], ["again", "post_old", "a film"], ["busy", False]], "over": True}, done.stderr
+
+
+def test_when_the_phone_wakes_it_up(monkeypatch, tmp_path):
+    monkeypatch.setenv("MRPOSTMAN_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MRPOSTMAN_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(engine.Engine, "_tend", lambda self: False)
+    told, ahead = [], [timedelta()]
+
+    class Phone:
+        def daily(self, on): told.append(on)
+        def zone(self): return "Europe/Lisbon"
+        def busy(self, now): pass
+
+    def look():
+        phone = androidapp.PhoneEngine(Phone(), now=lambda: datetime(2026, 5, 1, 12, tzinfo=UTC) + ahead[0])
+        phone._tend(), phone._tend()
+        return phone, [a for a in phone.state()["alerts"] if a["id"] == "open-weekly"]
+
+    phone, _ = look()
+    assert told == [False]
+    now = phone.now()
+    film = phone.paths.videos_dir() / "one.mp4"
+    film.write_text("a film")
+    phone._connections["tiktok"] = {"route": "zernio", "ok": True, "name": "", "detail": "", "account": "a"}
+    phone.store.set_setting("_connections", phone._connections)
+    phone.store.insert("songs", id="s", title="Night Bus", audio="x", status="ready", created=iso(now))
+    phone.store.insert("videos", id="v", song_id="s", batch_id="b", n=1, status="ready", path=str(film), created=iso(now))
+    phone.store.insert("posts", id="p", video_id="v", platform="tiktok", route="zernio", status="scheduled", options={}, idem_key="k", resume={}, tries=0,
+                       cancel=False, seq=1, created=iso(now), at=iso(now + timedelta(days=20)), uploaded=iso(now), remote_id="r", extra={"media_kept": False})
+    phone.stop()  # approved, and swiped away at once
+    assert told == [False, True] and [a["id"] for a in engine.Engine._alerts(phone, phone.store.rows("posts"), {"v": phone.store.get("videos", "v")})
+                                      if a["id"] == "open-weekly"], "on a Mac it has to be opened once a week"
+    phone.store.close()
+    for days, shown in ((1, False), (2, False), (7, True), (8, False)):  # nobody woke it up for 5 days
+        ahead[0] = timedelta(days=days)
+        phone, _ = look()
+        phone.store.update("posts", "p", uploaded=iso(phone.now()))
+        alerts = [a for a in phone.state()["alerts"] if a["id"] == "open-weekly"]
+        assert bool(alerts) is shown and (not shown or "choose Unrestricted" in alerts[0]["text"]), days
+        phone.store.close()
+    told.clear()
+    phone, _ = look()
+    phone.store.update("posts", "p", status="cancelled")
+    phone._tend()
+    assert told == [True, False]

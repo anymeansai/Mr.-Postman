@@ -38,6 +38,9 @@ android {
     lint { checkReleaseBuilds = false }
 }
 
+// The scanner is a part of Google Play services on the phone. This is only what asks for it, no account needed.
+dependencies { implementation("com.google.android.gms:play-services-code-scanner:16.1.0") }
+
 chaquopy {
     defaultConfig {
         version = "3.13"

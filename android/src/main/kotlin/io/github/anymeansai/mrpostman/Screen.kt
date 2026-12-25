@@ -11,8 +11,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.SystemClock
+import android.util.Log
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -21,6 +24,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 /** The one window: the program's own page, and what a page alone cannot do on a phone. */
 class Screen : Activity() {
@@ -83,11 +89,30 @@ class Screen : Activity() {
     /** Opens the page as soon as the program is there, or says why it is not. */
     fun show() {
         val address = Program.address
-        if (address != null) web.loadUrl(address + at)
-        else if (Program.trouble != null) web.loadData(
+        if (address != null) {
+            CookieManager.getInstance().setCookie(address, Program.cookie)
+            web.loadUrl(address + at)
+        } else if (Program.trouble != null) web.loadData(
             "<body style='font:20px system-ui;background:%230f1014;color:%23fff;padding:40px 24px'><h2>Mr. Postman could not start.</h2>" +
                 "<p>Swipe it away and open it again. If it still happens, restart your phone.</p><p style='font-size:14px;opacity:.7'>" +
                 Uri.encode(Program.trouble), "text/html", null)
+    }
+
+    /** The code with the logins on the Mac's screen. Google's own scanner reads it, so this app never gets to use the camera.
+     *  Google fetches that scanner to the phone the first time an app asks, and says no at once until it is there. */
+    fun scan(until: Long = SystemClock.elapsedRealtime() + 60_000, again: Boolean = false) {
+        val asked = SystemClock.elapsedRealtime()
+        val only = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
+        GmsBarcodeScanning.getClient(this, only).startScan()
+            .addOnSuccessListener { Program.scanned(it.rawValue ?: "") }
+            .addOnCanceledListener { Program.scanned("") }
+            .addOnFailureListener {
+                Log.w("postman", "the scanner did not open", it)
+                val now = SystemClock.elapsedRealtime()
+                if (now - asked > 3000 || now > until || isDestroyed) return@addOnFailureListener Program.scanned(null)
+                if (!again) Toast.makeText(this, "Getting the scanner ready. Only the first time, up to a minute.", Toast.LENGTH_LONG).show()
+                web.postDelayed({ scan(until, true) }, 2000)
+            }
     }
 
     override fun onSaveInstanceState(out: Bundle) {

@@ -7,12 +7,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Intent
+import android.os.Binder
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Log
-import android.webkit.CookieManager
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
@@ -24,16 +25,30 @@ import kotlin.system.exitProcess
  * Keeps the program running: the same Python as on the Mac, with its page on http://127.0.0.1. As a service in the foreground,
  * so that Android leaves it alone while it makes or sends something and nobody looks, and while Google asks for the login in
  * the browser. postman/androidapp.py calls the functions at the bottom, on threads of its own.
+ *
+ * Once a day it can also be here for a moment without anybody opening it, see Daily.kt.
  */
 class Program : Service() {
     companion object {
+        var running = false
+        var open = false  // somebody has opened the app, and not swiped it away since
         var address: String? = null  // of the page, once it is there
+        var cookie = ""  // what lets our own window in, and no other app
         var trouble: String? = null
         var screen: Screen? = null  // the window, while there is one
         var tell = {}  // shows the notification, once that is allowed
+
+        private fun python(what: String) = Python.getInstance().getModule("postman.androidapp").callAttr(what)
+
+        /** Closes it, also in the middle of something: that goes on the next time. */
+        fun stop() { if (address != null) python("stop") else exitProcess(0) }
+
+        /** From the scanner: what it read, "" when the person went back, null when it did not open. */
+        fun scanned(text: String?) { Python.getInstance().getModule("postman.androidapp").callAttr("scanned", text) }
     }
 
     private var working = false
+    private var noted = false  // there is a notification
     private val main = Handler(Looper.getMainLooper())
     private val notes by lazy { getSystemService(NotificationManager::class.java) }
     private val awake by lazy {
@@ -41,19 +56,35 @@ class Program : Service() {
             .apply { setReferenceCounted(false) }
     }
 
-    override fun onBind(intent: Intent?) = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, id: Int) = START_STICKY
-
-    override fun onCreate() {
+    override fun onCreate() =
         notes.createNotificationChannel(NotificationChannel("open", "While it is open", NotificationManager.IMPORTANCE_LOW))
+
+    /** For Daily. */
+    override fun onBind(intent: Intent?): IBinder {
+        begin()
+        return Binder()
+    }
+
+    /** Somebody opens the app. */
+    override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
         try {
             startForeground(1, note())
         } catch (e: IllegalStateException) {  // brought back by Android while nobody looks, and not allowed to stay
             Log.w("postman", e)
-            return stopSelf()
+            stopSelf()
+            return START_NOT_STICKY
         }
+        open = true
+        noted = true
         tell = { startForeground(1, note()) }
+        Daily.now?.done()
+        begin()
+        return START_STICKY
+    }
+
+    private fun begin() {
+        if (running) return
+        running = true
         thread(name = "start") {
             try {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(this))
@@ -61,20 +92,21 @@ class Program : Service() {
                     "start", this, "$filesDir/home", "$filesDir/data", applicationInfo.nativeLibraryDir + "/libffmpeg.so").toString().split(" ")
                 main.post {
                     address = "http://127.0.0.1:$port/"
-                    CookieManager.getInstance().setCookie(address, "key=$key; HttpOnly; SameSite=Strict")
-                    screen?.show()
+                    cookie = "key=$key; HttpOnly; SameSite=Strict"
+                    if (open) screen?.show() else python("visit")
                 }
             } catch (e: Throwable) {
                 Log.e("postman", "could not start", e)
-                main.post { trouble = e.toString(); screen?.show() }
+                main.post { trouble = e.toString(); if (open) screen?.show() else closed() }
             }
         }
     }
 
     /** The app was swiped away: that closes it, but not in the middle of something. */
     override fun onTaskRemoved(intent: Intent?) {
+        open = false
         screen = null  // it may be told a moment later than this
-        if (address != null) Python.getInstance().getModule("postman.androidapp").callAttr("leave") else closed()
+        if (address != null) python("leave") else closed()
     }
 
     private fun note(): Notification = Notification.Builder(this, "open")
@@ -91,13 +123,18 @@ class Program : Service() {
     fun busy(now: Boolean) {
         if (now) awake.acquire() else awake.release()
         working = now
-        notes.notify(1, note())
+        if (noted) notes.notify(1, note())
         if (now) main.post { screen?.askToTell() }
     }
 
     fun zone(): String = TimeZone.getDefault().id
 
-    fun seen() = screen != null
+    fun seen() = open
+
+    /** Something still has to go out, or nothing any more. */
+    fun daily(on: Boolean) = Daily.plan(this, on)
+
+    fun scan() { main.post { screen?.scan() ?: scanned(null) } }
 
     fun browse(url: String) { main.post { screen?.browse(url) } }
 
@@ -126,6 +163,7 @@ class Program : Service() {
     /** The program has ended. Python can only start once in a process, so that ends too. */
     fun closed() {
         main.post {
+            Daily.now?.done()
             screen?.finishAndRemoveTask()
             stopSelf()
             main.postDelayed({ exitProcess(0) }, 500)

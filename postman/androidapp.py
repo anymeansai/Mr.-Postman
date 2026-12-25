@@ -14,10 +14,12 @@ from zoneinfo import ZoneInfo
 
 from postman import __main__ as desk
 from postman import logins
-from postman.engine import Engine, Refused, clean_name
+from postman.engine import DAY, Engine, Refused, clean_name
+from postman.store import iso, parse_iso
 
 log = logging.getLogger("postman")
 _engine = _server = None
+VISIT = 8 * 60  # seconds. After 10 minutes Android ends it, and lets an app that needs that long come less often
 
 
 class Awake:
@@ -50,14 +52,45 @@ class Browser(webbrowser.BaseBrowser):
 
 
 class PhoneEngine(Engine):
-    def __init__(self, phone):
-        super().__init__()
+    def __init__(self, phone, **more):
+        super().__init__(**more)
         self._phone, self.awake = phone, Awake(phone)
         self.scans, self._brought = queue.Queue(), None
+        self._daily, last = None, self.store.setting("_alive")
+        # The phone should have woken it up every day since then (visit). When it did not, the person has to know.
+        self._slept = bool(last) and self.now() - parse_iso(last) > 3 * DAY and self._posts_wait()
 
     @property
     def tz(self):
         return ZoneInfo(self._phone.zone())  # asked each time: a phone travels
+
+    def _posts_wait(self) -> bool:
+        return self.store.count("posts", "status IN ('approved', 'sending', 'scheduled', 'processing')") > 0
+
+    def _tend(self) -> bool:
+        self._plan_visits()
+        return super()._tend()
+
+    def stop(self, timeout: float = 8) -> None:
+        super().stop(timeout)
+        self._plan_visits()  # something may have been approved a moment ago
+
+    def _plan_visits(self) -> None:
+        """While something still has to go out, Android wakes the app up once a day (Daily.kt), so that nobody has to open it."""
+        last = self.store.setting("_alive")
+        if not last or not 0 <= (self.now() - parse_iso(last)).total_seconds() < 3600:
+            self.store.set_setting("_alive", iso(self.now()))
+        if (waits := self._posts_wait()) is not self._daily:
+            self._daily = waits
+            self._phone.daily(waits)
+
+    def _alerts(self, posts: list[dict], videos: dict[str, dict]) -> list[dict]:
+        """It does not have to be opened once a week here, unless this phone does not let it wake up."""
+        found = super()._alerts(posts, videos)
+        if not self._slept:
+            return [a for a in found if a["id"] != "open-weekly"]
+        return [{**a, "text": a["text"] + " Or let your phone do it: in its settings, under Apps, Mr. Postman, App battery "
+                 "usage, choose Unrestricted."} if a["id"] == "open-weekly" else a for a in found]
 
     def open(self, body: dict) -> dict:
         """There are no folders to look into on a phone. A finished video goes where its other films are instead."""
@@ -172,14 +205,26 @@ def stop() -> None:
 
 def leave() -> None:
     """The person has swiped the app away. What is being made or sent is finished first, then it closes."""
-    def wait() -> None:
-        while not _engine._phone.seen():
-            jobs = _engine.state()["jobs"]
-            if not (jobs["rendering"] or jobs["queued"] or jobs["sending"]):
-                return stop()
-            time.sleep(5)
+    threading.Thread(target=_close_when_done, name="leave", daemon=True).start()
 
-    threading.Thread(target=wait, name="leave", daemon=True).start()
+
+def visit() -> None:
+    """Android has woken it up for a moment, and nobody looks. It looks at everything that waits, sends what is due, and closes."""
+    def look() -> None:
+        end = time.monotonic() + VISIT
+        while not _engine._phone.seen() and time.monotonic() < end and not _engine.refresh()["done"]:
+            pass
+        _close_when_done(end)
+
+    threading.Thread(target=look, name="visit", daemon=True).start()
+
+
+def _close_when_done(end: float = float("inf")) -> None:
+    while not _engine._phone.seen():
+        jobs = _engine.state()["jobs"]
+        if time.monotonic() > end or not (jobs["rendering"] or jobs["queued"] or jobs["sending"]):
+            return stop()
+        time.sleep(5)
 
 
 def _tell_parts() -> None:
