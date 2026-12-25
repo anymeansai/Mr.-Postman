@@ -118,9 +118,13 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      # These two take 5 and 10 minutes. One that hangs ends as a step that failed, before the whole job runs out of time. A job that
+      # did counts as "cancelled", and a release may not get past that, also when it was only the shaky one.
       - run: bash android/try/emulator.sh "system-images;android-${{ matrix.api }};${{ matrix.target }};x86_64"
+        timeout-minutes: 20
         env: {BUTTONS: "${{ matrix.buttons }}"}
       - run: bash android/try/run.sh
+        timeout-minutes: 30
         env: {ONLY: "${{ matrix.only }}"}
       - uses: actions/upload-artifact@v4
         if: always()

@@ -306,6 +306,8 @@ def test_only_a_whole_code_from_our_mac_counts(pair):
         assert got.keys() <= good.keys() and all(logins._fits(k, v) for k, v in got.items())
     with pytest.raises(Refused, match="newer Mr. Postman"):
         logins.read("MRP2" + code[4:])
+    with pytest.raises(Refused, match='for getting the app. On your Mac, press "I have it, show my logins"'):  # the first of the two codes there
+        logins.read(news.GET + news.APP)
     # Through the scanner nothing changes either, and the next code still works.
     with pytest.raises(Refused, match="not the code"):
         pair.scan(code[:300])
@@ -565,7 +567,7 @@ SHOW = r"""
   await start(); assert.equal(await page.innerText('#qr-h'), 'Use it on your phone'); await shot('start');
   await page.click(mine); await seen('#qr .err:has-text("Open the Mr. Postman app for this.")'); // a tab of a browser
   await answer('GET /api/news/phone', 200, { url: APP }); await page.click('#qr button:text-is("Get the app")'); await page.waitForSelector('#qr-code >> visible=true');
-  assert.equal(await page.innerText('#qr-h'), "Scan this with your phone's camera"); assert.equal(await page.innerText('#qr-n'), ''); await shot('app');
+  assert.equal(await page.innerText('#qr-h'), "Scan this with your phone's camera"); assert.equal(await page.innerText('#qr-n'), ''); assert.match(await page.innerText('#qr-t'), /^Tap the link. A file downloads. Open it/); await shot('app');
   // The window of the Mac app: asks by itself, and hands over what came out of it.
   const app = says => page.evaluate(says => { window.askedFor = []; devices.app = () => ({ postMessage: m => { askedFor.push(JSON.parse(m)); setTimeout(() => devices.got(says)); } }); }, says);
   await app({}); await page.click(mine); await page.waitForTimeout(100); assert.equal(await page.innerText('#qr-h'), "Scan this with your phone's camera"); // a no
@@ -581,8 +583,8 @@ SHOW = r"""
   assert(!await page.evaluate(code => document.documentElement.outerHTML.includes('sk_') || JSON.stringify(localStorage).includes('sk_'), code), 'only the picture has it');
   const empty = () => page.waitForFunction(() => !$('qr-code').width); await page.keyboard.press('Escape'); await empty(); assert(!await page.isVisible('#qr'));
   await open(); await page.clock.setFixedTime(Date.now() + 40000); await page.waitForFunction(() => /in (20|19|18) seconds/.test($('qr-n').textContent)); assert(await white());
-  await page.clock.setFixedTime(Date.now() + 62000); await page.waitForFunction(() => $('qr-n').textContent === 'The code is gone.');
-  assert.equal(await white(), 0); assert(!await page.isVisible('#qr-code')); await shot('gone');
+  await page.clock.setFixedTime(Date.now() + 62000); await page.waitForFunction(() => $('qr-h').textContent === 'The code is gone');
+  assert.equal((await page.innerText('#qr')).trim().replace(/\s+/g, ' '), 'The code is gone Show it again', 'nothing to scan, so nothing says to'); assert.equal(await white(), 0); assert(!await page.isVisible('#qr-code')); await shot('gone');
   await app({ code, left: ['Facebook'] }); await page.click('#qr button:text-is("Show it again")'); await page.waitForSelector('#qr-code >> visible=true');
   assert.match(await page.innerText('#qr-t'), /Facebook did not fit/); await page.evaluate(() => go('calendar')); await empty();
   await app({ error: 'There is nothing to take along yet.' }); await at('connections');
@@ -627,7 +629,7 @@ def test_a_new_phone_gets_the_logins(pretend):  # noqa: F811
     tell(pretend, ON_PHONE + r"""
   await phone(); await it(fresh); await at('make');
   await seen('#m-song :text("Already have Mr. Postman on your Mac?")');
-  await get('#m-song').click(); assert.equal(await page.innerText('#ask-t'), 'Open Mr. Postman there, then Connections, then Use on my phone.');
+  await get('#m-song').click(); assert.equal(await page.innerText('#ask-t'), 'Open Mr. Postman there, then Connections. Press Use on my phone, then "I have it, show my logins".');
   await page.click('#ask button:text-is("Not now")'); assert.deepEqual(await asked('/api/logins/scan'), []); // no camera before that
   await answer('/api/logins/scan', 200, { found: false, there: '' }); await scan('#m-song'); await seen('#ask-h:has-text("On your Mac first")'); // gone back: the same words again
   assert.equal((await asked('/api/logins/scan')).length, 1); await page.click('#ask-no'); await page.waitForTimeout(150);
@@ -637,7 +639,7 @@ def test_a_new_phone_gets_the_logins(pretend):  # noqa: F811
   await answer('/api/logins/scan', 200, { found: true, there: '' }); await it(s => { for (const k in s.keys) s.keys[k] = true; for (const p in s.connections) s.connections[p] = { route: 'zernio', ok: false, name: '', detail: 'Checking...', checking: true }; }, false);
   await scan('#m-song'); await page.waitForSelector('#connections >> visible=true'); await page.waitForTimeout(150);
   assert.deepEqual(await page.$$eval('.conn .state', s => s.slice(0, 4).map(x => x.textContent)), Array(4).fill('Checking your login')); assert(!await page.isVisible('#toast')); assert(!await page.isVisible('#conn-tiktok .btn:text-is("Connect")'));
-  await it(works); await seen('#toast:has-text("Connected: TikTok, Instagram, YouTube")');
+  await it(works); await seen('#toast:text-is("Connected: TikTok, Instagram, YouTube. Not yet: Facebook")');
   assert.deepEqual(await asked('/api/logins/keep'), [{ yes: true }]); assert.equal(await page.locator('.err').count(), 0);
   await seen('#two p:has-text("Your Mac and your phone each have their own videos.")'); assert(!await page.isVisible('button:text-is("Use on my phone")'));
   await at('make'); assert(!await get('#m-song').isVisible(), 'only a phone with nothing on it asks for that here');
@@ -647,19 +649,57 @@ def test_a_new_phone_gets_the_logins(pretend):  # noqa: F811
 def test_a_question_before_the_phone_changes_its_logins(pretend):  # noqa: F811
     tell(pretend, ON_PHONE + r"""
   await phone(); await at('connections'); await answer('/api/logins/scan', 200, { found: true, there: 'YouTube and Facebook' });
-  await scan('#two'); await seen('#ask-t:has-text("other logins here for YouTube and Facebook. The ones from your Mac")'); assert.doesNotMatch(await page.innerText('#ask-t'), /planned/);
+  await scan('#two'); await seen('#ask-t:text-is("New logins for YouTube and Facebook.")'); assert.doesNotMatch(await page.innerText('#ask-t'), /planned/);
   await page.click('#ask-no'); await page.waitForTimeout(150); assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }]);
   await answer('/api/logins/scan', 200, { found: true, there: 'YouTube', posts: 4 });
-  await scan('#two'); await seen('#ask-t:has-text("4 planned posts still go out, but you may not be able to stop them here any more.")'); await page.click('#ask-yes'); await page.waitForTimeout(300); assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }, { yes: true }]);
+  await scan('#two'); await seen('#ask-t:text-is("New logins for YouTube. 4 planned posts still go out, but you may not be able to stop them here.")'); await page.click('#ask-yes'); await page.waitForTimeout(300); assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }, { yes: true }]);
 """)
 
 
 def test_the_line_that_opens_the_settings_of_the_phone(pretend):  # noqa: F811
     tell(pretend, ON_PHONE + r"""
-  await phone(); await it(s => { s.alerts = [{ id: 'asleep', level: 'warn', text: 'Your phone does not let me wake up, so waiting posts may not go out.\nBattery: choose Unrestricted.', action: { label: 'Fix it', open: 'settings' } }]; }); await at('make');
+  await phone(); await it(s => { s.alerts = [{ id: 'asleep', level: 'warn', text: 'Your phone keeps me asleep. Posts may not go out.\nBattery: choose Unrestricted.', action: { label: 'Fix it', open: 'settings' } }]; }); await at('make');
   const words = page.locator('#alerts .note > span'), one = await words.evaluate(e => parseFloat(getComputedStyle(e).lineHeight)); assert((await words.innerText()).split('\n').length === 2 && (await words.boundingBox()).height > 1.9 * one);
   await page.click('#alerts button:text-is("Fix it")'); await page.waitForTimeout(150); assert.deepEqual(await asked('/api/open'), [{ what: 'settings' }]); assert(await page.isVisible('#make'));
   await answer('/api/open', 500, { error: 'That did not work.' }); await page.click('#alerts button:text-is("Fix it")'); await seen('#toast:has-text("That did not work.")');
+""")
+
+
+def test_the_lines_above_the_editor_of_the_phone(pretend):  # noqa: F811
+    """They took 200 of its 915 dots and more, and the video shrank to a stamp."""
+    tell(pretend, ON_PHONE + r"""
+  await phone(); const lines = () => page.$$eval('#alerts .note > span', all => all.map(e => e.textContent)), edit = async () => { await page.evaluate(() => editor.open('v0')); await page.waitForSelector('#r-edit >> visible=true'); await page.waitForTimeout(150); };
+  const asleep = { id: 'asleep', level: 'warn', text: 'Your phone keeps me asleep.', action: { label: 'Fix it', open: 'settings' } }, bad = n => ({ id: 'stuck-' + n, level: 'error', text: `${n} posts did not go out.`, action: { label: 'Show', view: 'calendar' } });
+  const tells = (...all) => it(s => { s.alerts = all; }); await tells(asleep); await at('make'); assert.equal((await lines()).length, 1);
+  await edit(); assert.deepEqual(await lines(), [], 'the one about the phone can wait for the next page');
+  await tells(bad(2), bad(3), asleep); assert.deepEqual(await lines(), ['2 posts did not go out.']);
+  const line = await page.locator('#alerts .note').boundingBox(), x = await page.locator('#alerts .btn.icon').boundingBox(), go_ = await page.locator('#alerts a.btn').boundingBox(); assert(Math.abs(x.y + x.height / 2 - go_.y - go_.height / 2) < 2, 'its X fell onto a row of its own'); assert(line.height < 110, 'it is ' + line.height + ' high');
+  await page.click('#alerts .btn.icon'); assert.deepEqual(await lines(), ['3 posts did not go out.']); await at('make'); assert.equal((await lines()).length, 2);
+""")
+
+
+@pytest.mark.parametrize("width", [412, 393, 360])
+def test_two_videos_side_by_side_fit_on_the_phone(pretend, width):  # noqa: F811
+    """With the arrow that only the phone has, the row under a video was wider than the video: the second one ran off the screen."""
+    tell(pretend, ON_PHONE + r"""
+  await phone(); await page.setViewportSize({ width: WIDTH, height: 860 }); await it(s => { s.posts = []; }); await at('review');
+  const cards = await page.$$eval('.vid', all => { const box = e => e.getBoundingClientRect().toJSON(); return all.map(v => ({ card: box(v), film: box(v.querySelector('.stamp')), row: [...v.querySelectorAll('.foot > *')].filter(e => e.offsetWidth).map(box) })); }); assert.equal(cards.length, 3);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), WIDTH, 'the page slides sideways'); assert(cards[1].card.top === cards[0].card.top && cards[1].film.left - cards[0].film.right >= 12, 'they are not side by side, with room between them');
+  for (const { card, film, row } of cards) {
+    assert(film.right <= card.right + 0.5 && card.right <= WIDTH - 12); assert.equal(row.length, 5);
+    for (const [i, a] of row.entries()) { assert(a.left >= card.left - 0.5 && a.right <= card.right + 0.5, 'button ' + i + ' sticks out: ' + JSON.stringify([a, card])); if (i) assert(a.right - a.left >= 30 && a.bottom - a.top >= 43, 'too small for a thumb: ' + JSON.stringify(a)); for (const b of row.slice(i + 1)) assert(a.right <= b.left + 0.5 || a.bottom <= b.top + 0.5, 'one lies on the other'); }
+  }
+  await page.click('.vid:nth-child(2) [aria-label="Save to my phone"]'); await seen('#toast:has-text("Saved.")'); assert.deepEqual(await asked('/api/open'), [{ what: 'save', id: 'v1' }]); assert.equal(await page.evaluate(() => scrollX), 0);
+""".replace("WIDTH", str(width)))
+
+
+def test_a_zernio_key_that_does_not_work(pretend):  # noqa: F811
+    """The card said "in Connections" there, and its yellow button only said the same once more."""
+    tell(pretend, ON_PHONE + r"""
+  await phone(); await it(s => { s.connections.tiktok = { route: 'zernio', ok: false, name: '', detail: 'Zernio did not accept your key. Paste a new one in Connections.' }; }); await at('connections');
+  assert.equal(await page.innerText('#conn-tiktok [data-why]'), 'Zernio did not accept your key. Paste a new one.');
+  await page.click('#conn-tiktok button:text-is("Connect")'); await seen('#guide h2:text-is("Bring back the key")'); assert(await page.isVisible('#guide input')); assert.deepEqual(await asked('/api/connect/zernio/tiktok'), []);
+  await page.click('#guide [data-close]'); await page.click('#conn-instagram button:text-is("Connect")'); await page.waitForTimeout(200); assert.equal((await asked('/api/connect/zernio/instagram')).length, 1, 'with a good key it goes on at Zernio');
 """)
 
 

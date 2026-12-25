@@ -15,7 +15,7 @@ Left out on purpose:
 import json
 import re
 
-from postman import secrets
+from postman import news, secrets
 from postman.engine import NAMES, PLATFORMS, Engine, Refused, join
 
 MARK = "MRP1"
@@ -34,7 +34,9 @@ LOGINS = {
 CHOICES = {"routes": {"youtube": _WAY, "facebook": _WAY}, "accounts": dict.fromkeys(PLATFORMS, r"[\w.\-]{1,100}")}
 CALLED = {"zernio": ["TikTok", "Instagram"], "youtube_client": ["YouTube"], "youtube_token": ["YouTube"], "facebook": ["Facebook"],
           "pixabay": ["Stock clips"]}
-NOT_OURS = "That is not the code from your computer. On your Mac, open Connections and press Use on my phone."
+NOT_OURS = ('That is not the code from your computer. On your Mac, open Connections, press Use on my phone, then '
+            '"I have it, show my logins".')
+THE_APP = 'That code is for getting the app. On your Mac, press "I have it, show my logins".'
 
 
 def _fits(name: str, value) -> bool:
@@ -87,6 +89,8 @@ def read(text) -> dict:
     """On the phone: what was scanned, checked to the last letter before anything is done with it."""
     if isinstance(text, str) and not text.startswith(MARK) and re.match(r"MRP\d", text):
         raise Refused("Your Mac has a newer Mr. Postman than this phone. Get the new one here too, then scan again.")
+    if isinstance(text, str) and text.startswith(news.GET):  # the first of the two codes that the Mac shows
+        raise Refused(THE_APP)
     bundle = None
     if isinstance(text, str) and text.startswith(MARK) and len(text) <= MOST:
         try:

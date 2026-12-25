@@ -51,6 +51,28 @@ def test_the_key_is_only_where_nothing_else_runs():
     assert "key" not in re.findall(r"asked\(\"(\w+)\"\)", (ROOT / "android/build.gradle.kts").read_text())
 
 
+def test_a_phone_that_dies_does_not_hold_up_a_release(tmp_path):
+    """The emulator with the newest Android crashes by itself. Whatever waits for it has to give up some time."""
+    tools, bin_ = tmp_path / "sdk/cmdline-tools/latest/bin", tmp_path / "bin"
+    # It answers twice, and then there is no phone any more. "sleep" and "timeout" cost no time here.
+    dead = """#!/bin/bash
+case "$1" in wait-for-device|root) [ ! -f "$HOME/gone" ];; *) touch "$HOME/gone"; exit 1;; esac
+"""
+    for where, text in {tools / "sdkmanager": "#!/bin/bash\n", tools / "avdmanager": "#!/bin/bash\nmkdir -p $ANDROID_AVD_HOME/try.avd\n",
+                        tmp_path / "sdk/emulator/emulator": "#!/bin/bash\n", bin_ / "adb": dead, bin_ / "sleep": "#!/bin/bash\n",
+                        bin_ / "timeout": '#!/bin/bash\nshift; "$@"\n'}.items():
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(text)
+        where.chmod(0o755)
+    done = subprocess.run(["bash", ROOT / "android/try/emulator.sh", "an image"], capture_output=True, text=True, timeout=60, env={
+        "PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(tmp_path), "ANDROID_HOME": str(tmp_path / "sdk"), "RUNNER_TEMP": str(tmp_path), "BUTTONS": "true"})
+    assert done.returncode and (tmp_path / "gone").exists(), done.stderr
+    # And when something hangs in another way, the step ends before the job does: a job that ran out of time counts as "cancelled".
+    job = jobs("android")["try"]
+    whole, *steps = [int(n) for n in re.findall(r"timeout-minutes: (\d+)", job)]
+    assert len(steps) == len(re.findall(r"- run: bash android/try/", job)) == 2 and sum(steps) < whole
+
+
 def test_the_packages_for_the_phone_are_written_down_to_the_last():
     lock = {package["name"]: package for package in tomllib.loads((ROOT / "uv.lock").read_text())["package"]}
     lines = [line for line in (ROOT / "android/requirements.txt").read_text().splitlines() if not line.startswith("#")]

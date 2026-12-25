@@ -14,7 +14,7 @@ nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -gpu swiftshader_ind
 timeout 240 adb wait-for-device || { tail -40 "$log"; exit 1; }
 for _ in $(seq 40); do adb root > /dev/null 2>&1 && break; sleep 3; done
 if [ -n "${BUTTONS:-}" ]; then  # and once more from the start, because what crashed before that does not come back whole
-  until adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton > /dev/null 2>&1; do sleep 2; done
+  for _ in $(seq 60); do adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton > /dev/null 2>&1 && break; sleep 2; done
   sleep 5; adb reboot; sleep 15
   timeout 240 adb wait-for-device; for _ in $(seq 40); do adb root > /dev/null 2>&1 && break; sleep 3; done
 fi

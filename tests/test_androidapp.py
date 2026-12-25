@@ -205,7 +205,7 @@ def test_when_the_phone_wakes_it_up(monkeypatch, tmp_path):
         if shown:
             assert alerts()["asleep"]["action"] == {"label": "Fix it", "open": "settings"}
             assert alerts()["asleep"]["text"].splitlines() == [
-                "Your phone does not let me wake up, so waiting posts may not go out.", "Battery: choose Unrestricted."]
+                "Your phone keeps me asleep. Posts may not go out.", "Battery: choose Unrestricted."]
             free[0] = True  # done there. But whether that helps is not known before the next day
             assert list(alerts()) == ["open-weekly"]
             free[0] = False

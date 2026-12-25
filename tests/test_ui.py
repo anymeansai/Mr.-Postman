@@ -3244,6 +3244,16 @@ def test_texts_that_are_added_never_lie_on_each_other(pretend, style):
 """.replace("STYLE", style))
 
 
+def test_a_text_that_is_added_has_the_middle_of_the_first_one(pretend):
+    """It stood a little to the left of it. Wide words go to the left, but only as far as it takes to clear the buttons of the apps."""
+    edit(pretend, r"""
+  await page.route('**/edit', async r => { const a = await r.fetch(), v = await a.json(); for (const t of v.texts || []) if (t.id === 'hook' && !t.moved) t.x = 0.5; await r.fulfill({ response: a, json: v }); }); // as in the program: narrow words are in the middle of the picture
+  await art(); await open('v0'); await ready(); await tool('text'); await page.click('#ed-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); near((await sent()).at(-1).set.x, 0.5, 0.001, 'not under the first one');
+  const id = await page.evaluate(() => editor.d.words), right = () => page.evaluate(id => { const { x, w } = editor.onTop(id).box, t = editor.thing(editor.d, id); return x + w / 2 - GLOW[t.style][0] * t.size / 1080; }, id), type = async words => { await page.fill('#ed-hook', words); await page.waitForFunction(w => editor.thing(editor.d, editor.d.words).text === w && !editor.d.lodging, words); await page.waitForTimeout(900); await ready(); };
+  await type('out now'); near((await thing(id)).x, 0.5, 0.001); await type('see you friday'); assert((await thing(id)).x < 0.498, 'it does not go to the left'); near(await right(), 890 / 1080, 0.002, 'it is under the buttons, or too far to the left'); await type('now'); near((await thing(id)).x, 0.5, 0.001, 'it does not come back');
+""")
+
+
 def test_the_last_text_that_is_added_is_the_lowest_one(pretend):
     """The first text got smaller once more for the third one, and the free place was between the first and the second: they were read in the wrong order."""
     edit(pretend, r"""

@@ -147,7 +147,8 @@ nothing but sign. The app is built without it.
 
 ## A release
 
-A commit with `[release]` in its message, as for the Mac. When `fingerprint.txt` is there, `check.yml` also runs all of
+A commit with `[release]` in its message, as for the Mac. It has to be the one that raises `VERSION` in `postman/__init__.py`: a
+commit that only touches `android/` starts no release. When `fingerprint.txt` is there, `check.yml` also runs all of
 `android.yml`, with the try on the emulator, and the release waits for it. It then has `Mr-Postman.dmg`, `Mr-Postman.apk` and
 `ffmpeg-sources.tar.xz`, so the link at the top always gives the newest. If the try fails, nothing is released, for the Mac either.
 

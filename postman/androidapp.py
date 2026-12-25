@@ -95,7 +95,7 @@ class PhoneEngine(Engine):
         found = [a for a in found if a["id"] != "open-weekly"]
         if slept and self._posts_wait():
             found.insert(0, {"id": "asleep", "level": "warn", "action": {"label": "Fix it", "open": "settings"},
-                             "text": "Your phone does not let me wake up, so waiting posts may not go out.\nBattery: choose Unrestricted."})
+                             "text": "Your phone keeps me asleep. Posts may not go out.\nBattery: choose Unrestricted."})
         return found
 
     def woke_up(self) -> None:
