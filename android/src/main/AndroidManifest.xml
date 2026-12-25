@@ -11,7 +11,7 @@
 
     <!-- allowBackup: the keys and logins stay on this phone. -->
     <application
-        android:label="Mr. Postman"
+        android:label="${label}"
         android:icon="@mipmap/icon"
         android:theme="@style/App"
         android:allowBackup="false"

@@ -62,7 +62,7 @@ youtube.base.call = lambda *a, **k: refused.append(a)  # Google would end the lo
 youtube.YouTube().disconnect()
 androidapp.leave()
 print(json.dumps({"page": ['data-on="phone"' in page, " Mac" in page, "your phone" in page], "zone": state["timezone"], "tool": ff.exe(),
-                  "told": told, "saved": saved, "gone": [gone.status_code, gone.json()["error"]], "refused": refused, "scanned": [scanned.status_code, "code from your computer" in scanned.text], "strangers": strangers, "over": over.wait(20),
+                  "told": told, "saved": saved, "gone": [gone.status_code, gone.json()["error"]], "refused": refused, "scanned": [scanned.status_code, "code from your computer" in scanned.text], "strangers": strangers, "over": over.wait(20), "port": int(port),
                   "scipy": "scipy" in sys.modules or "keyring" in sys.modules or "tzlocal" in sys.modules}))
 """
 
@@ -82,6 +82,7 @@ def test_the_program_inside_the_app(tmp_path):
     assert got["scanned"] == [400, True]
     assert got["strangers"] == [403, 403, 403, 200, 200, 200] * 2  # other apps on the phone
     assert got["refused"] == [] and got["over"] and not got["scipy"]
+    assert 8174 <= got["port"] < 8224
 
 
 def test_the_moment_once_a_day(tmp_path):
@@ -124,16 +125,17 @@ def fill(engine):
         engine.store.insert("videos", id=id, song_id="s", batch_id="b", n=1, status="ready", path=str(film), created=iso(now))
         engine.store.insert("posts", id=id, video_id=id, platform="tiktok", route="zernio", status="scheduled", options={}, idem_key=id, resume={}, tries=0,
                             cancel=False, seq=1, created=iso(now), at=iso(now + timedelta(days=20)), uploaded=iso(now - timedelta(days=days)), remote_id="post_" + id, extra={"media_kept": False})
-androidapp.start(Phone(), home, data, "/bin/echo")
+port = androidapp.start(Phone(), home, data, "/bin/echo").split()[0]
 androidapp.visit()
 done = over.wait(40)
-print(json.dumps({"told": told, "over": done}))
+print(json.dumps({"told": told, "over": done, "beside": 8274 <= int(port) < 8324}))
 """
     env = {k: v for k, v in os.environ.items() if not k.startswith("MRPOSTMAN")} | {"PYTHONPATH": str(ROOT)}
-    done = subprocess.run([sys.executable, "-c", script, tmp_path / "home", tmp_path / "data"], env=env, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-c", script, tmp_path / "home", tmp_path / "a.name.dev" / "data"], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     got = json.loads(done.stdout.splitlines()[-1])
-    assert got == {"told": [["daily", True], ["busy", True], ["again", "post_old", "a film"], ["busy", False]], "over": True}, done.stderr
+    assert got == {"told": [["daily", True], ["busy", True], ["again", "post_old", "a film"], ["busy", False]], "over": True,
+                   "beside": True}, done.stderr  # the copy for trying never takes the place of the real one
 
 
 def test_when_the_phone_wakes_it_up(monkeypatch, tmp_path):

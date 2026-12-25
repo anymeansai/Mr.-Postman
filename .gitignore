@@ -6,6 +6,9 @@ __pycache__/
 # never commit keys, songs, clips or finished videos: this repo is public
 *.key
 *.pem
+*.p12
+*.jks
+*.keystore
 .env*
 client_secret*.json
 *.mp3

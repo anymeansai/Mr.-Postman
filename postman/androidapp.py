@@ -171,7 +171,7 @@ def start(phone, home: str, data: str, ffmpeg: str) -> str:
     if not token:
         token = secrets.token_urlsafe(32)
         engine.store.set_setting("_token", token)
-    sock = desk._open_port(desk.PORT)
+    sock = desk._open_port(desk.PORT + (100 if ".dev/" in data else 0))  # the copy for trying can be open at the same time
     port = sock.getsockname()[1]
     server = _server = uvicorn.Server(uvicorn.Config(
         Ours(create_app(engine, port, token, stop), token), log_config=None, access_log=False, server_header=False, lifespan="off",

@@ -1,4 +1,6 @@
 // The Android app around the same program as on the Mac: Python (Chaquopy) in a service, its page in a window. See README.md.
+import java.security.KeyStore
+
 plugins {
     id("com.android.application") version "9.3.1"
     id("com.chaquo.python") version "17.2.0"
@@ -6,14 +8,16 @@ plugins {
 
 val version = Regex("VERSION = \"(.*)\"").find(file("../postman/__init__.py").readText())!!.groupValues[1]
 fun asked(name: String) = providers.gradleProperty(name).orNull
+val key = asked("key")?.let { file(it) }  // the one for good. Without it this makes a copy for trying, which can lie beside the real one
 
 android {
     namespace = "io.github.anymeansai.mrpostman"
     compileSdk = 36
     defaultConfig {
         applicationId = "io.github.anymeansai.mrpostman"
-        // Until the real name is registered with Google it must not be seen on any phone (README.md), so everything is ".dev".
-        applicationIdSuffix = ".dev"
+        // Never without an ending: the bare name stays unused, so that it can still be registered with Google (README.md).
+        applicationIdSuffix = if (key != null) ".app" else ".dev"
+        manifestPlaceholders["label"] = if (key != null) "Mr. Postman" else "Mr. Postman try"
         minSdk = 29
         targetSdk = 36
         versionName = version
@@ -25,9 +29,9 @@ android {
     buildFeatures { resValues = true }
     signingConfigs {
         create("own") {
-            storeFile = file(asked("key") ?: "build/try.p12")
-            storePassword = System.getenv("ANDROID_KEYSTORE_PW") ?: "try-only"
-            keyAlias = "app"
+            storeFile = key ?: file("build/try.p12")
+            storePassword = if (key != null) System.getenv("ANDROID_KEYSTORE_PW") else "try-only"
+            keyAlias = if (key != null) KeyStore.getInstance(key, storePassword!!.toCharArray()).aliases().nextElement() else "app"
             keyPassword = storePassword
         }
     }

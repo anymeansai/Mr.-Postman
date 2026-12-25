@@ -56,9 +56,26 @@ jobs:
             dist/*.dmg
             ~/Library/Application Support/MrPostman/postman.log
   # Puts the app on the repo's download page. Only for a commit that asks for it, and only when every check passed.
-  release:
+  # A release has the app for the phone too, once there is a key to sign it with. Then it waits for the whole try on a pretended phone.
+  key:
     if: contains(github.event.head_commit.message, '[release]')
-    needs: [test, app]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: {there: "${{ steps.look.outputs.there }}"}
+    steps:
+      - id: look
+        env: {KEY: "${{ secrets.ANDROID_KEYSTORE_B64 }}"}
+        run: if [ -n "$KEY" ]; then echo "there=yes" >> "$GITHUB_OUTPUT"; else echo "No key, so this release is for the Mac only."; fi
+  android:
+    needs: key
+    if: needs.key.outputs.there == 'yes'
+    uses: ./.github/workflows/android.yml
+    secrets:
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      ANDROID_KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PW }}
+  release:
+    needs: [test, app, key, android]
+    if: ${{ !cancelled() && !failure() && contains(github.event.head_commit.message, '[release]') }}  # "android" may have been left out
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -69,12 +86,23 @@ jobs:
         with:
           name: Mr-Postman
           path: got
+      - if: needs.android.result == 'success'
+        uses: actions/download-artifact@v4
+        with: {name: apk-for-good, path: got}
+      - if: needs.android.result == 'success'
+        uses: actions/download-artifact@v4
+        with: {name: ffmpeg-sources, path: got}
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' postman/__init__.py)
           app=$(find got -name "*.dmg")
           mv "$app" Mr-Postman.dmg
-          gh release create "v$version" Mr-Postman.dmg --target "$GITHUB_SHA" --title "Mr. Postman $version" --notes-file packaging/mac/notes.md
+          files=(Mr-Postman.dmg); cp packaging/mac/notes.md notes.md
+          if [ -f got/Mr-Postman.apk ]; then
+            mv got/Mr-Postman.apk got/ffmpeg-sources.tar.xz .
+            files+=(Mr-Postman.apk ffmpeg-sources.tar.xz); cat android/notes.md >> notes.md
+          fi
+          gh release create "v$version" "${files[@]}" --target "$GITHUB_SHA" --title "Mr. Postman $version" --notes-file notes.md
           gh release view "v$version" --json assets,url --jq '.url, (.assets[] | "\(.name) \(.size)")'
-          sha256sum Mr-Postman.dmg
+          sha256sum "${files[@]}"

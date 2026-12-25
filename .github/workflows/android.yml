@@ -1,13 +1,17 @@
 name: android
 on:
   workflow_dispatch:
+  workflow_call:  # by check.yml, for a release
+    secrets:
+      ANDROID_KEYSTORE_B64: {required: false}
+      ANDROID_KEYSTORE_PW: {required: false}
   push:
     paths: ["android/**", "postman/**", .github/workflows/android.yml]
 permissions:
   contents: read
 concurrency:  # a newer push makes the older try worthless
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-${{ github.workflow }}-${{ github.ref }}  # a release is "check" here, and nothing stops it
+  cancel-in-progress: ${{ github.workflow == 'android' }}
 jobs:
   # What does not exist ready-made for Android. Built once, then kept until its script changes.
   parts:
@@ -55,12 +59,23 @@ jobs:
         run: |
           java -version 2>&1 | head -1
           mkdir -p build out
+          number=$(($(date +%s) / 60))  # minutes since 1970: always more than the last time, whoever builds it
+          echo "number=$number" >> "$GITHUB_ENV"
           # A key for this run only: what comes out here is for trying, never for an update of an app that is in use.
           keytool -genkeypair -keystore build/try.p12 -storetype PKCS12 -alias app -keyalg RSA -keysize 2048 -validity 60 -dname "CN=Mr Postman try" -storepass try-only
-          gradle -q assembleRelease -Pabi=x86_64 -Ppretend=yes -Pnumber=$GITHUB_RUN_NUMBER
+          gradle -q assembleRelease -Pabi=x86_64 -Ppretend=yes -Pnumber=$number
           cp build/outputs/apk/release/*.apk out/try-x86_64.apk
-          gradle -q assembleRelease -Pabi=arm64-v8a -Pnumber=$GITHUB_RUN_NUMBER
+          gradle -q assembleRelease -Pabi=arm64-v8a -Pnumber=$number
           cp build/outputs/apk/release/*.apk out/Mr-Postman-dev.apk
+      - name: Build the one for good, when its key is there
+        working-directory: android
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PW }}
+        run: bash good.sh
+      - name: Look at what came out
+        working-directory: android
+        run: |
           ls -l out
           tools=$(ls -d $ANDROID_HOME/build-tools/36* | tail -1)
           for apk in out/*.apk; do $tools/zipalign -c -P 16 4 $apk && echo "$apk is aligned for pages of 16 KB"; $tools/aapt2 dump badging $apk | grep -E "^(package|native-code|uses-permission|sdkVersion|targetSdk)"; done
@@ -69,6 +84,8 @@ jobs:
         with: {name: apk, path: android/out/Mr-Postman-dev.apk}
       - uses: actions/upload-artifact@v4
         with: {name: apk-for-the-try, path: android/out/try-x86_64.apk}
+      - uses: actions/upload-artifact@v4
+        with: {name: apk-for-good, path: android/out/Mr-Postman.apk, if-no-files-found: ignore}
       - uses: actions/cache@v4
         id: sources
         with: {path: android/build/ffmpeg-sources.tar.xz, key: "sources-${{ hashFiles('android/sources.sh', 'android/ffmpeg.sh') }}"}
@@ -89,7 +106,7 @@ jobs:
           # the app is there (hasReadColorBufferDma). It is not what decides here. To try again with a newer image.
           - {api: "37.2", target: google_apis_ps16k, buttons: true, only: from_a_song_to_posts, shaky: true}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     continue-on-error: ${{ matrix.shaky == true }}
     steps:
       - uses: actions/checkout@v4
