@@ -1458,16 +1458,15 @@ function openInfo() {
   $('info').showModal();
 }
 $('info').querySelector('form').addEventListener('submit', e => {
-  e.preventDefault();
+  let after; e.preventDefault();
   run($('info').querySelector('.end .hot'), async () => {
     const web = $('s-link').value.trim();
     if (web && !/^https?:\/\/\S+\.\S+/.test(web)) throw new Error('The link should start with https://');
     const words = s => JSON.stringify([s.title, s.artist, s.link, s.hashtags]), before = words(songOf(M.song)), waiting = waitingOf(M.song).length;
     const song = await call('PATCH', `/api/songs/${M.song}`, { title: $('s-title').value.trim(), artist: $('s-artist').value.trim(), link: web, hashtags: $('s-tags').value.split(/[\s,]+/).map(t => t.replace(/^#+/, '')).filter(Boolean) });
-    $('info').close(); toast('Saved'); await refresh();
-    if (waiting && words(song) !== before && await ask({ title: 'Saved for new videos', bad: false, yes: 'Open the Calendar', no: 'OK',
-      text: `${plural(waiting, 'post')} on the calendar ${waiting === 1 ? 'keeps' : 'keep'} the old words. To change them, cancel the posts of a video in the Calendar, save the details again, then schedule that video again.` })) go('calendar');
-  });
+    $('info').close(); toast('Saved'); after = async () => { await refresh(); if (waiting && words(song) !== before && await ask({ title: 'Saved for new videos', bad: false, yes: 'Open the Calendar', no: 'OK',
+      text: `${plural(waiting, 'post')} on the calendar ${waiting === 1 ? 'keeps' : 'keep'} the old words. To change them, cancel the posts of a video in the Calendar, save the details again, then schedule that video again.` })) go('calendar'); };
+  }).then(() => after?.()); // the button is free by then: whoever opens the window again at once can save again
 });
 $('s-beat').onclick = () => { recheck = true; $('info').close(); paint(); };
 on('s-del', async () => {
@@ -2168,9 +2167,9 @@ const editor = {
 
   open(id) { this.back = route().view === 'calendar' ? 'calendar' : 'review'; go('review/edit/' + encodeURIComponent(id)); },
   // tool: what is open, or null. along: what was open on the video before, until this one is there and it opens here as well. words, part, clip: which text, which part of the cuts and which clip it is about. mine: what the hand changed and the program does not know yet, or has not answered.
-  // start, long: the same for where the video starts in the song and how long it is. films: what was fetched, by its key. soon: what is sent when the hand rests. lodging: the text that was typed on and has no place yet. stood: how high it was before that. finding: how many waits for a place there are. What is asked again and again sends nothing then. fresh: the texts that were added and never moved by hand. before: where the line was when the cover was opened.
+  // start, long: the same for where the video starts in the song and how long it is. films: what was fetched, by its key. soon: what is sent when the hand rests. lodging: the text that was typed on and has no place yet. stood: which text is being changed, and how high it was when that began. talls: how high the words of a text are by themselves, from when they were last drawn. finding: how many waits for a place there are. What is asked again and again sends nothing then. fresh: the texts that were added and never moved by hand. before: where the line was when the cover was opened.
   desk(id) {
-    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, tool: null, along: null, words: 'hook', part: 0, clip: 0, zoom: 1, at: 0, turn: 0, sending: 0, finding: 0, played: 0, retry: 0, start: null, long: null, mine: {}, films: new Map(), soon: {}, touched: new Set(), shared: new Set(), dirty: new Set(), caps: {}, same: true, title: '', tags: [], kept: false, saved: false, fresh: new Set(), before: null });
+    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, tool: null, along: null, words: 'hook', part: 0, clip: 0, zoom: 1, at: 0, turn: 0, sending: 0, finding: 0, talls: new Map(), played: 0, retry: 0, start: null, long: null, mine: {}, films: new Map(), soon: {}, touched: new Set(), shared: new Set(), dirty: new Set(), caps: {}, same: true, title: '', tags: [], kept: false, saved: false, fresh: new Set(), before: null });
     return this.desks.get(id);
   },
   enter(v) {
@@ -2597,7 +2596,7 @@ const editor = {
     el.want = url; el.next = { url, k, size: look.size, key: this.shape(t) }; if (el.wait) return;
     el.wait = setTimeout(() => {
       el.wait = null; const it = el.next, img = h('img', { alt: '', draggable: 'false' }), no = el.asked = (el.asked || 0) + 1;
-      img.onload = () => { if (no < (el.got || 0)) return; el.got = no; el.pic = { w: img.naturalWidth / it.k / 1080 / it.size, h: img.naturalHeight / it.k / 1920 / it.size, size: it.size, key: it.key }; el.img.replaceWith(img); el.img = img; this.place(el); this.live(); if (this.d?.lodging === el.t.id && it.key === this.shape(el.t)) this.lodge(this.d, el.t.id, el.pic.h, this.d.stood); };
+      img.onload = () => { if (no < (el.got || 0)) return; el.got = no; el.pic = { w: img.naturalWidth / it.k / 1080 / it.size, h: img.naturalHeight / it.k / 1920 / it.size, size: it.size, key: it.key }; el.img.replaceWith(img); el.img = img; this.place(el); this.live(); if (this.d?.lodging === el.t.id && it.key === this.shape(el.t)) this.lodge(this.d, el.t.id, el.pic.h); };
       img.onerror = () => { if (el.want === it.url) el.want = ''; }; // asked again the next time something is painted
       img.src = it.url;
     }, el.pic ? 90 : 0);
@@ -2633,8 +2632,13 @@ const editor = {
   },
   // A text that was added lies under the others, and is no bigger than there is room for. How high its words are is known when they were drawn, so this looks again
   // each time they change, until the hand has moved it: from then on it stays where it was put.
-  highOf: t => t.base.h / t.base.size * t.size,
-  berth(d, id, tall, anew = !id, was) { // tall: how high it is by itself, as a share of the picture. Says where it goes and how big it gets. anew: not where it is now. was: how high it was before somebody typed, when the program has the new words already
+  stand(d, id) { // before the words or the look change: from now until somebody goes to a box the next time, the text may be as high as it is now. Or it gets small for good when its words are taken out to write others
+    const t = this.thing(d, id); if (t && d.stood?.id !== id) d.stood = { id, high: this.highOf(d, t) };
+  },
+  highOf(d, t) { // how high it is now. What the program says is about the words it knows, and that size does not go with the words that were typed since
+    const same = it => it?.shape === this.shape(t), it = d.talls.get(t.id); return same(it) ? it.tall * t.size : this.shape(t.base) === this.shape(t) ? t.base.h / t.base.size * t.size : t.base.h;
+  },
+  berth(d, id, tall, anew = !id) { // tall: how high it is by itself, as a share of the picture. Says where it goes and how big it gets. anew: not where it is now
     const LEAST = 0.06, now = id && this.thing(d, id), x = Math.round((SAFE.left + SAFE.right) / 2 * 1e4) / 1e4, round = y => Math.round(y * 1e4) / 1e4, start = now?.at ?? this.frame(d);
     const taken = (art, close) => this.layers(d).filter(t => t.id !== id && (t.id !== 'art' || art && start < t.at + t.frames)).map(t => { // close: a shadow lies on a shadow
       const box = d === this.d && this.onTop(t.id)?.box || t, hh = reach(box).hh - (close ? (GLOW[t.style]?.[1] || 0) * t.size / 1920 : 0); return { id: t.id, from: box.y - hh, to: box.y + hh }; }).sort((a, b) => a.from - b.from);
@@ -2652,12 +2656,12 @@ const editor = {
       if (!free.length) free = rooms(texts, 0.94).slice(-1); // or else lower than is good. It says so then
     }
     const here = !anew && now && free.find(([from, to]) => now.y > from && now.y < to), low = free.at(-1)?.[1] === SAFE.bottom && free.at(-1), [from, to] = here || low || free.sort((a, b) => b[1] - b[0] - a[1] + a[0])[0] || [SAFE.bottom - 0.1, SAFE.bottom];
-    const more = moves.length ? 1 : Math.max(1, MORE_TEXTS + 1 - texts.length), room = to - from, high = Math.min(tall, id === 'hook' ? 1 : 0.14, Math.max(LEAST, room / more, Math.min(0.1, room - (more - 1) * LEAST), here ? was ?? this.highOf(now) : 0 /* as high as it was */)), size = between(0.2, Math.floor(high / tall * 1000) / 1000, 1); // there may come some more
+    const more = moves.length ? 1 : Math.max(1, MORE_TEXTS + 1 - texts.length), room = to - from, high = Math.min(tall, id === 'hook' ? 1 : 0.14, Math.max(LEAST, room / more, Math.min(0.1, room - (more - 1) * LEAST), here && d.stood?.id === id ? d.stood.high : 0 /* as high as it was */)), size = between(0.2, Math.floor(high / tall * 1000) / 1000, 1); // there may come some more
     return { set: { x, y: round(from + tall * size / 2), size }, moves }; // moves: what makes room for it, [id, set] each
   },
   home(d, t) { const { x, y } = d.mine[t.id] || {}; return x || y ? x?.value == null && y?.value == null : t.base.moved === false; }, // nobody moved it: its style or the layout says where it is
-  lodge(d, id, tall, was) { // with the words, as one change
-    d.lodging = null; if (!d.fresh.has(id) || !tall) return; const t = this.thing(d, id), { set } = this.berth(d, id, tall, false, was); if (!t || Math.abs(set.y - t.y) < 0.002 && Math.abs(set.size - t.size) < 0.01) return;
+  lodge(d, id, tall) { // with the words, as one change
+    d.lodging = null; const t = this.thing(d, id); if (!d.fresh.has(id) || !tall || !t) return; d.talls.set(id, { shape: this.shape(t), tall }); const { set } = this.berth(d, id, tall); if ( Math.abs(set.y - t.y) < 0.002 && Math.abs(set.size - t.size) < 0.01) return;
     this.put(d, id, set, true); if (!d.soon['text ' + id]) this.later(d, 'text ' + id, 'ed-hook', 700, () => this.send(d, id));
   },
   tallOf: t => new Promise(ok => { const img = new Image(); img.onload = () => ok(img.naturalHeight / 0.35 / 1920); img.onerror = () => ok(0.1); img.src = textUrl({ ...t, size: 1 }, 0.35); }), // drawn small, only to measure it
@@ -3125,9 +3129,9 @@ for (const r of all('#r-edit input[type=range]')) r.addEventListener('input', ()
 /* text and artwork */
 let inBox = 'hook'; // the text that is in the box: a press on another one changes that before the box hears that it was left
 $('ed-hook').oninput = e => {
-  const { d } = editor, id = inBox = d.words; d.retry = 0; if (d.fresh.has(id)) { if (d.lodging !== id) { const t = editor.thing(d, id); d.stood = t && editor.highOf(t); } d.lodging = id; } editor.touch(d, 'words'); editor.put(d, id, { text: e.target.value }); editor.later(d, 'text ' + id, 'ed-hook', 700, () => editor.sendText(d, id)); editor.say();
+  const { d } = editor, id = inBox = d.words; d.retry = 0; if (d.fresh.has(id)) { editor.stand(d, id); d.lodging = id; } editor.touch(d, 'words'); editor.put(d, id, { text: e.target.value }); editor.later(d, 'text ' + id, 'ed-hook', 700, () => editor.sendText(d, id)); editor.say();
 };
-$('ed-hook').onfocus = () => { const { d } = editor; inBox = d.words; editor.bring(d, d.words); };
+$('ed-hook').onfocus = () => { const { d } = editor; inBox = d.words; d.stood = null; editor.bring(d, d.words); };
 // Leaving a box is as good as a pause in typing.
 $('ed-hook').onblur = () => {
   const { d } = editor; if (!d) return; d.soon['text ' + inBox]?.send().catch(e => editor.tell(d, 'ed-hook', e));
@@ -3137,7 +3141,7 @@ radios($('ed-ink'), 'ed-ink', [['', 'Auto'], ...Object.entries(INKS).map(([k, na
 for (const r of all('#ed-style input')) attr(r.parentElement, 'title', LOOKS[r.value]);
 for (const r of all('#ed-ink input')) { attr(r.parentElement, 'title', INKS[r.value] || 'The colour of the style'); if (r.value) r.nextElementSibling.style.background = r.value; }
 editor.restyle = async set => {
-  const { d } = editor, id = d.words; editor.touch(d, 'words'); editor.bring(d, id); editor.put(d, id, set);
+  const { d } = editor, id = d.words; editor.stand(d, id); editor.touch(d, 'words'); editor.bring(d, id); editor.put(d, id, set);
   if ('style' in set && d.fresh.has(id) && editor.wordsOf(d, id).trim()) { // another look can be five times as high
     const look = editor.thing(d, id); d.finding++; const tall = await editor.tallOf(look); d.finding--;
     const now = editor.thing(d, id); if (now && editor.shape(now) === editor.shape(look)) { editor.lodge(d, id, tall); clearTimeout(d.soon['text ' + id]?.timer); delete d.soon['text ' + id]; } // typed on in the meantime: then it is measured again anyway

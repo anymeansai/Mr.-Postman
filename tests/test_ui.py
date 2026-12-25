@@ -496,6 +496,7 @@ const chosen = require('playwright')[process.argv[3]], assert = require('assert'
   const it = async (how, look = true) => { const s = await (await fetch(base + 'api/state')).json(); how(s); await put('state', s); if (look) await page.evaluate(() => refresh()); };
   const answer = (path, status, body) => put('answers', { [path]: [status, body] });
   const asked = async path => (await (await fetch(base + 'log')).json()).filter(x => x.path === path).map(x => x.body);
+  const until = async (is, why) => { for (let n = 0; !await is(); n++) { assert(n < 100, why); await page.waitForTimeout(50); } }; // what the page does when an answer comes, on a computer that has a lot to do as well
   const at = async where => { await page.evaluate(n => go(n), where); await page.waitForTimeout(100); };
   const next = async () => { await page.click('#r-next'); await page.waitForSelector('#p-go >> visible=true'); };
   const seen = sel => page.locator(sel).first().waitFor({ timeout: 10000 }).catch(() => { throw new Error(sel + ' is not on the screen'); }); // a busy computer paints late
@@ -942,7 +943,7 @@ def test_how_many_how_fast_and_which_transitions(pretend):
   await page.check('[name=pace][value=calm]'); await page.uncheck('#m-ways [value=hits]'); await page.uncheck('#m-ways [value=whip]');
   await reload(); await says(/^Make 5 videos/); // all of it is remembered
   await page.click('#go-one'); await page.waitForFunction(() => location.hash === '#review/edit/n0'); body = await last(); assert.deepEqual([body.count, body.pace, body.transitions], [5, 'calm', ['cut', 'zoom', 'fade']]);
-  await at('make'); await page.uncheck('#m-ways [value=zoom]'); await page.uncheck('#m-ways [value=fade]'); await seen('text=Only plain cuts.'); await page.click('#go-one'); await page.waitForTimeout(150); assert.deepEqual((await last()).transitions, ['cut']);
+  await at('make'); await page.uncheck('#m-ways [value=zoom]'); await page.uncheck('#m-ways [value=fade]'); await seen('text=Only plain cuts.'); await page.click('#go-one'); await page.waitForFunction(() => location.hash === '#review/edit/n0'); assert.deepEqual((await last()).transitions, ['cut']);
 
   // another browser, or another window: what the last videos were made with
   await page.evaluate(() => localStorage.clear()); await it(s => { s.settings.look = { pace: 'hard', transitions: ['cut', 'whip'] }; }, false); await reload(); await at('make'); await page.click('#m-songs button');
@@ -1197,7 +1198,7 @@ def test_a_sign_in_that_google_blocks_has_a_way_out(pretend):
     """Google's "Access blocked" page never sends the person back, so all this page can do is to wait. And to say what helps."""
     from postman.publish.youtube import NO_CHANNEL
     tell(pretend, OWN_KEY + "const none = %s;" % json.dumps(NO_CHANNEL) + r"""
-  const connect = async () => { const n = (await asked('/api/connect/youtube')).length, tab = page.context().waitForEvent('page'); await page.click('#conn-youtube button:text-is("Connect")'); await (await tab).close(); await page.waitForTimeout(100); assert.equal((await asked('/api/connect/youtube')).length, n + 1, 'Google did not open'); };
+  const connect = async () => { const n = (await asked('/api/connect/youtube')).length, tab = page.context().waitForEvent('page'); await page.click('#conn-youtube button:text-is("Connect")'); await (await tab).close(); await until(async () => (await asked('/api/connect/youtube')).length > n, 'Google did not open'); await page.waitForTimeout(100); assert.equal((await asked('/api/connect/youtube')).length, n + 1, 'it opened twice'); };
   await own(true, 'YouTube is not connected yet.'); await at('connections'); assert(!await stuck('#connections'), 'nobody pressed Connect yet');
   await connect(); assert(await stuck('#conn-youtube')); assert.equal(await page.locator('#connections >> text=Access blocked >> visible=true').count(), 1);
   assert.equal(await page.innerText('#conn-youtube [data-blocked]'), 'Google says "Access blocked"? Add your email under Test users, then connect again. Still blocked? Make a new key', 'the usual reason comes first');
@@ -1414,10 +1415,10 @@ def test_moved_posts_stay_on_the_day_that_was_picked(pretend):
 def test_try_again_on_an_old_day_goes_to_today(pretend):
     tell(pretend, r"""
   await it(s => { Object.assign(s.posts[0], { status: 'failed', when: noon(-3), detail: 'No internet.' }); }); await at('calendar');
-  await page.click('#cal-help button'); await page.click('#panel button:text-is("Try again")'); await page.waitForTimeout(100);
+  await page.click('#cal-help button'); await page.click('#panel button:text-is("Try again")'); await until(async () => (await asked('/api/posts/p1/retry')).length, 'it does not try'); await page.waitForTimeout(100); await page.waitForSelector('#panel button:text-is("Try again"):not([aria-busy])');
   assert.equal((await asked('/api/posts/p1/retry')).length, 1); assert.equal(await page.evaluate(() => C.day), key(-3), 'nothing changed');
   await answer('/api/posts/p1/retry', 200, { id: 'p1', status: 'approved', when: noon(0) });
-  await it(s => { Object.assign(s.posts[0], { status: 'approved', when: noon(0) }); }, false);
+  await page.route('**/api/posts/p1/retry', async r => { await it(s => { Object.assign(s.posts[0], { status: 'approved', when: noon(0) }); }, false); await r.continue(); }); // as in the program: with the press, and not a moment before it
   await page.click('#panel button:text-is("Try again")');
   await page.waitForSelector('text=Sending it now. Watch it here.'); assert.equal(await page.evaluate(() => C.day), key(0));
   assert.match(await page.innerText('#panel'), /Waiting/);
@@ -1689,7 +1690,7 @@ def test_the_song_name_is_asked_before_it_is_used(pretend):
   assert.equal(await page.inputValue('#b-title'), '<b>Night</b>');
   await page.fill('#b-title', ' '); await page.click('#b-yes'); await page.waitForSelector('#m-beat .err');
   assert.match(await page.innerText('#m-beat .err'), /name of the song/); assert.deepEqual(await asked('/api/songs/s1/beat'), []);
-  await page.fill('#b-title', 'Night'); await page.click('#b-yes'); await page.waitForTimeout(200);
+  await page.fill('#b-title', 'Night'); await page.click('#b-yes'); await until(async () => (await asked('/api/songs/s1/beat')).length, 'the beat is not kept'); await page.waitForTimeout(200);
   assert.deepEqual(await asked('/api/songs/s1'), [{ title: 'Night', artist: 'Someone' }]);
   assert.deepEqual(await asked('/api/songs/s1/beat'), [{ confirm: true }]);
 """)
@@ -2773,7 +2774,7 @@ def test_a_song_that_is_not_there_yet_and_one_that_never_comes(pretend):
     hear(pretend, r"""
   slow = 1500; await open('v0'); await ready(); await freeze(true); await inSong(0.4); assert(await page.evaluate(() => editor.playing && !editor.song?.sides)); assert.equal((await takes()).length, 0); assert((await heard()).film == null, 'the old film is heard'); await sings(); const bar = await page.evaluate(() => editor.d.view.start_bar); near((await takes())[0].song, second(bar), 0.01, 'from the start'); await page.click('#tl-play'); await freeze(false); await quiet('stopped');
   await page.unroute('**/api/songs/s1/audio'); await page.route('**/api/songs/s1/audio', r => r.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"gone"}' })); await page.evaluate(() => { editor.song = null; editor.paint(); }); await page.waitForFunction(() => editor.song?.lost); await forget();
-  await freeze(true); await inSong(0.6); await page.waitForTimeout(300); assert(await page.evaluate(() => editor.playing), 'it gave up'); assert.equal((await heard()).at, 0, 'the line waits'); assert.equal((await heard()).pill, 'Updating'); await freeze(false); await film(); near((await heard()).at, 0, 0.4, 'the film from its start'); await page.click('#tl-play'); await quiet('stopped');
+  await freeze(true); await inSong(0.6); await page.waitForTimeout(300); assert(await page.evaluate(() => editor.playing), 'it gave up'); await until(async () => (await heard()).pill === 'Updating', 'nothing says that it is on its way'); assert.equal((await heard()).at, 0, 'the line waits'); await freeze(false); await film(); near((await heard()).at, 0, 0.4, 'the film from its start'); await page.click('#tl-play'); await quiet('stopped');
   await freeze(true); await inSong(0.2); await page.waitForTimeout(100); await page.click('#tl-play'); await freeze(false); await ready(); await quiet('stopped while it waited'); assert.equal((await takes()).length, 0);
 """)
 
@@ -3019,7 +3020,7 @@ def test_what_was_typed_right_before_closing(pretend):
 def test_what_was_not_saved_when_it_closed(pretend):
     """The program stopped in the middle of a change. Nobody has to find that video again: it is made, like after going on."""
     edit(pretend, r"""
-  await it(s => { s.posts = []; }); await put('api/videos/v1/edit', { grade: 'mono' }); await calm(); await page.goto('about:blank'); await page.goto(base + '#review'); await page.waitForFunction(() => videoOf('v1')?.rev === 2);
+  await it(s => { s.posts = []; }); await put('api/videos/v1/edit', { grade: 'mono' }); await calm(); await page.goto('about:blank'); await page.goto(base + '#review'); await page.waitForFunction(() => S && videoOf('v1')?.rev === 2);
   await put('api/videos/v2/edit', { grade: 'mono' }); await page.evaluate(() => refresh()); await open('v0'); await page.click('#ed-go'); await comes('#review/post'); assert.equal((await asked('/api/videos/v2/edit/save')).length, 1); assert.equal(await page.innerText('#p-title'), '3 videos');
 """)
 
@@ -3224,35 +3225,37 @@ PHONE = r"""
 """
 
 
-@pytest.mark.parametrize("style", ["big_center", "outline"])
-def test_texts_that_are_added_never_lie_on_each_other(pretend, style):
+@pytest.mark.parametrize(("style", "pause"), [("big_center", 0), ("outline", 0), ("big_center", 110)])  # pause: between two keys. By hand the words are drawn after each of them
+def test_texts_that_are_added_never_lie_on_each_other(pretend, style, pause):
     """The very big words fill the screen, and three texts on top of them were a pile that nobody could read."""
     edit(pretend, r"""
   await art(); await open('v0'); await ready(); await tool('text'); await page.fill('#ed-hook', 'one two three'); await settled(); if ('STYLE' !== 'outline') await page.check('[name=ed-style][value=STYLE]', { force: true }); await ready();
   const texts = () => page.evaluate(() => editor.layers(editor.d).filter(t => t.id !== 'art').map(t => { const { x, y, w, h: high } = editor.onTop(t.id).box, [side, up] = GLOW[t.style]; return { id: t.id, text: t.text, size: t.size, style: t.style, left: x - w / 2 + side * t.size / 1080, right: x + w / 2 - side * t.size / 1080, top: y - high / 2 + up * t.size / 1920, end: y + high / 2 - up * t.size / 1920 }; }));
   const apart = async why => { await settled(); const all = await texts(); for (const a of all) for (const b of all) if (a !== b) assert(a.end <= b.top + 0.004 || b.end <= a.top + 0.004, `${why}: "${a.text}" lies on "${b.text}" ${JSON.stringify([a, b])}`); for (const t of all) { assert(t.top > 0.1 && t.end < 0.75, `${why}: "${t.text}" is where the buttons are ${JSON.stringify(all)}`); assert(t.end - t.top > 0.02, `"${t.text}" is too small to read ${JSON.stringify(t)}`); } return all; };
   assert.equal((await texts())[0].size, 1); const words = ['out friday', 'link in bio now', 'one more'];
-  for (const [i, more] of words.entries()) { await page.click(i ? '#ed-add' : '#tl-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); await apart('just added'); await page.keyboard.type(more); await page.waitForFunction(w => editor.thing(editor.d, editor.d.words).text === w && !editor.d.lodging, more); await settled(); assert.deepEqual((await apart('typed')).map(t => t.text), ['one two three', ...words.slice(0, i + 1)]); }
+  for (const [i, more] of words.entries()) { await page.click(i ? '#ed-add' : '#tl-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); await apart('just added'); await page.keyboard.type(more, { delay: PAUSE }); await page.waitForFunction(w => editor.thing(editor.d, editor.d.words).text === w && !editor.d.lodging, more); await settled(); assert.deepEqual((await apart('typed')).map(t => t.text), ['one two three', ...words.slice(0, i + 1)]); }
   const typed = await sent(), one = typed.at(-1); assert(one.text !== 'new' && one.set.text === 'one more', 'the words and the place go together, or it takes more presses to undo them: ' + JSON.stringify(one));
 
   // the first one made room. Typed on it stays there, and does not become as small as the others
-  const big = (await texts())[0]; await page.evaluate(() => editor.type('hook')); await page.waitForFunction(() => $('ed-hook').value === 'one two three'); await page.fill('#ed-hook', 'one two four'); await settled(); const [again] = await apart('the first one again'); near(again.end - again.top, big.end - big.top, 0.02, 'the first one has another size'); await page.evaluate(() => editor.type(editor.d.view.texts.at(-1).id));
+  const big = (await texts())[0]; await page.evaluate(() => editor.type('hook')); await page.waitForFunction(() => $('ed-hook').value === 'one two three'); if (PAUSE) { await page.fill('#ed-hook', ''); await page.keyboard.type('one two four', { delay: PAUSE }); } else await page.fill('#ed-hook', 'one two four'); await settled(); const [again] = await apart('the first one again'); near(again.end - again.top, big.end - big.top, 0.02, 'the first one has another size'); await page.evaluate(() => editor.type(editor.d.view.texts.at(-1).id));
 
   // another look has other room to take, and more lines too
   await page.check('[name=ed-style][value=white_box]', { force: true }); await settled(); await apart('another style'); await page.fill('#ed-hook', 'one\nmore\nline'); await settled(); await apart('three lines');
   // moved by hand it stays where it was put, also when it is typed on
   await page.evaluate(() => $('ed-hook').blur()); const id = (await texts()).at(-1).id, now = await spot(id); await pull(now, { x: now.x + 30, y: now.y + 50 }); await ready(); const put_ = await thing(id); await page.fill('#ed-hook', 'one\nmore\nline\nor two'); await settled(); near((await thing(id)).y, put_.y, 0.001, 'it left the place where the hand put it'); assert.equal((await thing(id)).size, put_.size);
-""".replace("STYLE", style))
+""".replace("STYLE", style).replace("PAUSE", str(pause)))
 
 
-def test_the_last_text_that_is_added_is_the_lowest_one(pretend):
-    """The first text got smaller once more for the third one, and the free place was between the first and the second: they were read in the wrong order."""
+@pytest.mark.parametrize("pause", [0, 60, 130, 250])
+def test_the_last_text_that_is_added_is_the_lowest_one(pretend, pause):
+    """The first text got smaller once more for the third one, and the free place was between the first and the second: they were read in the wrong order.
+    And whoever types so slowly that the words are drawn between two keys got a text that was twice as high as its room: its new size was taken for the size of the words before."""
     edit(pretend, r"""
   await page.route('**/edit', async r => { const a = await r.fetch(), v = await a.json(); for (const t of v.texts || []) if (t.id === 'hook' && !t.moved) t.y = 0.12 + t.h / 2; await r.fulfill({ response: a, json: v }); }); // as in the program: the big words begin at the top
   await art(); await open('v0'); await ready(); await tool('text'); await page.check('[name=ed-style][value=big_center]', { force: true }); await ready(); await page.fill('#ed-hook', 'one\ntwo\nthree\nfour'); await settled(); assert((await page.evaluate(() => editor.onTop('hook').box.h)) > 0.5, 'it does not fill the screen');
-  for (const more of ['out friday', 'link in bio']) { await page.click('#ed-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); await page.keyboard.type(more); await settled();
+  for (const more of ['out friday', 'link in bio']) { await page.click('#ed-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); await page.keyboard.type(more, { delay: PAUSE }); await settled();
     const all = await page.evaluate(() => editor.layers(editor.d).filter(t => t.id !== 'art').map(t => { const { y, h: high } = editor.onTop(t.id).box, rim = GLOW[t.style][1] * t.size / 1920; return [t.text, y - high / 2 + rim, y + high / 2 - rim]; })); assert.equal(all.at(-1)[0], more); for (let i = 1; i < all.length; i++) assert(all[i][1] > all[i - 1][2] - 0.004, 'not one under the other: ' + JSON.stringify(all)); assert(all.at(-1)[2] < 0.75 && all.at(-1)[2] - all.at(-1)[1] > 0.05, 'under the buttons, or too small to read: ' + JSON.stringify(all)); }
-""")
+""".replace("PAUSE", str(pause)))
 
 
 def test_add_text_while_something_else_is_on_its_way(pretend):
