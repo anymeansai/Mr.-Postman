@@ -43,7 +43,10 @@ android {
 }
 
 // The scanner is a part of Google Play services on the phone. This is only what asks for it, no account needed.
-dependencies { implementation("com.google.android.gms:play-services-code-scanner:16.1.0") }
+dependencies {
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation("com.google.android.gms:play-services-base:18.11.1")  // to have it fetched early
+}
 
 chaquopy {
     defaultConfig {

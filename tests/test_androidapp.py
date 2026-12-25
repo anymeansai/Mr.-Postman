@@ -5,6 +5,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from xml.etree import ElementTree
 
 from postman import androidapp, engine
 from postman.store import iso
@@ -20,12 +21,14 @@ postman.DEVICE = "phone"  # before the rest of it is read
 from postman import androidapp, ff
 from postman.publish import youtube
 
-told, over = [], threading.Event()
+told, over, somebody = [], threading.Event(), [True]
 class Phone:
     def busy(self, now): told.append(["busy", now])
     def zone(self): return "Europe/Lisbon"
-    def seen(self): return False
+    def seen(self): return somebody[0]
     def daily(self, on): told.append(["daily", on])
+    def fetchScanner(self): told.append(["scanner"])
+    def settings(self): told.append(["settings"])
     def scan(self): androidapp.scanned("no code of ours")
     def browse(self, url): told.append(["browse", url])
     def front(self): told.append(["front"])
@@ -50,6 +53,7 @@ film = engine.paths.videos_dir() / "Nova - Night Bus 01.mp4"
 film.write_text("a film")
 engine.store.insert("videos", id="v", song_id="s", batch_id="b", n=1, status="ready", path=str(film), created="2026-01-01T00:00:00Z")
 app.post("/api/open", json={"what": "pexels", "term": "fog"})
+app.post("/api/open", json={"what": "settings"})
 saved = app.post("/api/open", json={"what": "save", "id": "v"}).json()
 film.unlink()
 gone = app.post("/api/open", json={"what": "save", "id": "v"})
@@ -60,6 +64,7 @@ refused = []
 youtube.secrets.set_json("youtube_token", {"refresh_token": "1//made-up"})
 youtube.base.call = lambda *a, **k: refused.append(a)  # Google would end the login of the Mac as well
 youtube.YouTube().disconnect()
+somebody[0] = False
 androidapp.leave()
 print(json.dumps({"page": ['data-on="phone"' in page, " Mac" in page, "your phone" in page], "zone": state["timezone"], "tool": ff.exe(),
                   "told": told, "saved": saved, "gone": [gone.status_code, gone.json()["error"]], "refused": refused, "scanned": [scanned.status_code, "code from your computer" in scanned.text], "strangers": strangers, "over": over.wait(20), "port": int(port),
@@ -74,8 +79,9 @@ def test_the_program_inside_the_app(tmp_path):
     got = json.loads(done.stdout.splitlines()[-1])
     assert got["page"] == [True, False, True] and got["zone"] == "Europe/Lisbon" and got["tool"] == "/bin/echo"
     told = [x for x in got["told"] if x[0] != "daily"]
+    assert told.pop(0) == ["scanner"], "on its way before anybody asks for it"
     assert ["daily", False] in got["told"] and ["daily", True] not in got["told"]  # nothing is planned
-    assert told[:3] == [["browse", "https://www.pexels.com/search/videos/fog/?orientation=portrait"], ["save", "a film", "Nova - Night Bus 01.mp4"],
+    assert told[:4] == [["browse", "https://www.pexels.com/search/videos/fog/?orientation=portrait"], ["settings"], ["save", "a film", "Nova - Night Bus 01.mp4"],
                                ["busy", True]], told
     assert ["busy", False] in got["told"] and got["saved"] == {"ok": True}
     assert got["gone"] == [404, "The video file is gone. Press New version to make it again."]
@@ -101,7 +107,9 @@ class Phone:
     def zone(self): return "Europe/Lisbon"
     def seen(self): return False
     def daily(self, on): told.append(["daily", on])
-    def closed(self): over.set()
+    def closed(self):
+        told.append(["slept", androidapp._engine.store.setting("_slept")])
+        over.set()
 
 class Zernio:
     def __init__(self, platform): self.platform = platform
@@ -118,6 +126,7 @@ home, data = sys.argv[1:]
 androidapp.PhoneEngine.start = lambda self, start=androidapp.PhoneEngine.start: (fill(self), start(self))
 def fill(engine):
     now = engine.now()
+    engine.store.set_setting("_slept", True)
     film = engine.paths.videos_dir() / "one.mp4"
     film.write_text("a film")
     engine.store.insert("songs", id="s", title="Night Bus", audio="x", status="ready", created=iso(now))
@@ -134,27 +143,43 @@ print(json.dumps({"told": told, "over": done, "beside": 8274 <= int(port) < 8324
     done = subprocess.run([sys.executable, "-c", script, tmp_path / "home", tmp_path / "a.name.dev" / "data"], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     got = json.loads(done.stdout.splitlines()[-1])
-    assert got == {"told": [["daily", True], ["busy", True], ["again", "post_old", "a film"], ["busy", False]], "over": True,
+    assert got == {"told": [["daily", True], ["busy", True], ["again", "post_old", "a film"], ["busy", False], ["slept", False]], "over": True,
                    "beside": True}, done.stderr  # the copy for trying never takes the place of the real one
+
+
+def test_nothing_goes_along_to_another_phone():
+    """allowBackup="false" is not enough for a move from phone to phone, says Android's own page about it."""
+    main, android = ROOT / "android/src/main", "{http://schemas.android.com/apk/res/android}"
+    app = ElementTree.parse(main / "AndroidManifest.xml").getroot().find("application")
+    assert app.get(android + "allowBackup") == "false" and app.get(android + "dataExtractionRules") == "@xml/stay"
+    rules = ElementTree.parse(main / "res/xml/stay.xml").getroot()
+    assert rules.tag == "data-extraction-rules" and [way.tag for way in rules] == ["cloud-backup", "device-transfer"]
+    for way in rules:
+        assert {rule.tag for rule in way} == {"exclude"} and {rule.get("path") for rule in way} == {"."}
+        assert {rule.get("domain") for rule in way} >= {"root", "file", "database", "sharedpref", "external"}
 
 
 def test_when_the_phone_wakes_it_up(monkeypatch, tmp_path):
     monkeypatch.setenv("MRPOSTMAN_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("MRPOSTMAN_DATA", str(tmp_path / "data"))
     monkeypatch.setattr(engine.Engine, "_tend", lambda self: False)
-    told, ahead = [], [timedelta()]
+    told, ahead, free = [], [timedelta()], [False]
 
     class Phone:
         def daily(self, on): told.append(on)
         def zone(self): return "Europe/Lisbon"
         def busy(self, now): pass
+        def free(self): return free[0]
 
     def look():
         phone = androidapp.PhoneEngine(Phone(), now=lambda: datetime(2026, 5, 1, 12, tzinfo=UTC) + ahead[0])
         phone._tend(), phone._tend()
-        return phone, [a for a in phone.state()["alerts"] if a["id"] == "open-weekly"]
+        return phone
 
-    phone, _ = look()
+    def alerts():
+        return {a["id"]: a for a in phone.state()["alerts"] if a["id"] in ("open-weekly", "asleep")}
+
+    phone = look()
     assert told == [False]
     now = phone.now()
     film = phone.paths.videos_dir() / "one.mp4"
@@ -169,15 +194,31 @@ def test_when_the_phone_wakes_it_up(monkeypatch, tmp_path):
     assert told == [False, True] and [a["id"] for a in engine.Engine._alerts(phone, phone.store.rows("posts"), {"v": phone.store.get("videos", "v")})
                                       if a["id"] == "open-weekly"], "on a Mac it has to be opened once a week"
     phone.store.close()
-    for days, shown in ((1, False), (2, False), (7, True), (8, False)):  # nobody woke it up for 5 days
+    # Nobody woke it up for 5 days. That it is open now changes nothing about it: the line stays until a wake-up has worked.
+    for days, woke, shown in ((1, False, False), (2, False, False), (7, False, True), (8, False, True), (9, True, False), (10, False, False)):
         ahead[0] = timedelta(days=days)
-        phone, _ = look()
+        phone = look()
         phone.store.update("posts", "p", uploaded=iso(phone.now()))
-        alerts = [a for a in phone.state()["alerts"] if a["id"] == "open-weekly"]
-        assert bool(alerts) is shown and (not shown or "choose Unrestricted" in alerts[0]["text"]), days
+        if woke:
+            phone.woke_up()
+        assert list(alerts()) == (["asleep"] if shown else []), days
+        if shown:
+            assert alerts()["asleep"]["action"] == {"label": "Fix it", "open": "settings"}
+            assert alerts()["asleep"]["text"].splitlines() == [
+                "Your phone does not let me wake up, so waiting posts may not go out.", "Battery: choose Unrestricted."]
+            free[0] = True  # done there. But whether that helps is not known before the next day
+            assert list(alerts()) == ["open-weekly"]
+            free[0] = False
         phone.store.close()
+    ahead[0] = timedelta(days=20)
+    phone = look()
+    assert list(alerts()) == ["asleep"]
+    phone.store.update("posts", "p", status="posted")
+    assert not alerts(), "nothing waits, so nothing can be late"
+    phone.store.update("posts", "p", status="scheduled")
+    phone.store.close()
     told.clear()
-    phone, _ = look()
+    phone = look()
     phone.store.update("posts", "p", status="cancelled")
     phone._tend()
     assert told == [True, False]

@@ -78,7 +78,7 @@ button[aria-busy=true]::after { content: ""; width: 1em; height: 1em; border-rad
 .note[data-level=warn] { background: #35260f; } .note[data-level=warn] > svg { color: var(--warn); }
 .note[data-level=error] { background: #3a1c1b; } .note[data-level=error] > svg { color: var(--bad); }
 .note[data-level=good] { background: #12301f; } .note[data-level=good] > svg { color: var(--good); }
-.note > span { flex: 1 1 10em; min-width: 0; }
+.note > span { flex: 1 1 10em; min-width: 0; white-space: pre-line; }
 #toast { position: fixed; z-index: 60; left: 50%; bottom: 104px; translate: -50% 0; max-width: calc(100vw - 32px); padding: 14px 20px; border-radius: 14px; background: var(--bone); color: var(--ink); font-weight: 650; box-shadow: 0 10px 40px #000a; }
 
 /* form bits */
@@ -992,10 +992,10 @@ main:has(> #review:not([hidden]) > #r-edit:not([hidden])) + footer { display: no
 </form></dialog>
 
 <dialog class="win" id="qr" aria-labelledby="qr-h"><div class="in" data-err>
-  <div class="headrow"><h2 id="qr-h">Scan this with your phone</h2><button class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="headrow"><h2 id="qr-h"></h2><button class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <canvas id="qr-code" role="img" aria-label="The code for your phone"></canvas>
-  <p id="qr-t"></p>
-  <div class="end"><p class="label grow" id="qr-n" role="timer"></p><button class="btn hot" id="qr-again" hidden>Show it again</button></div>
+  <div class="tight" id="qr-t"></div>
+  <div class="end"><p class="label grow" id="qr-n" role="timer"></p><button class="btn" id="qr-app">Get the app</button><button class="btn" id="qr-again"></button></div>
 </div></dialog>
 
 <div id="toast" role="status" hidden></div>
@@ -1149,7 +1149,8 @@ const songOf = id => S.songs.find(s => s.id === id);
 const videoOf = id => S.videos.find(v => v.id === id);
 const waitingOf = song => S.posts.filter(p => post.stoppable(p) && videoOf(p.video_id)?.song_id === song);
 const making = v => v.status === 'queued' || v.status === 'rendering';
-const isBusy = () => S && (S.jobs.message || S.jobs.rendering || S.jobs.queued || S.jobs.sending || S.songs.some(s => s.status === 'analysing') || S.posts.some(p => ['sending', 'processing'].includes(p.status)) || waitingFor);
+const isBusy = () => S && (S.jobs.message || S.jobs.rendering || S.jobs.queued || S.jobs.sending || S.songs.some(s => s.status === 'analysing') || S.posts.some(p => ['sending', 'processing'].includes(p.status)) || PLATFORMS.some(checking) || waitingFor);
+const checking = p => !!S.connections[p]?.checking; // new logins, and nobody knows yet what they can do
 const connected = p => !!S.connections[p]?.ok;
 const nothingConnected = () => !PLATFORMS.some(connected);
 
@@ -1242,7 +1243,8 @@ function paint() {
   const said = { calendar: /^(unsure|failed)-/, connections: /^lost-/, make: /^clips-/ }[view];
   sync($('alerts'), (S.alerts || []).filter(a => !dismissed.has(a.id) && !said?.test(a.id)).slice(0, 3), a => a.id, a => h('div', { class: 'note', 'data-level': a.level },
     icon(a.level === 'info' ? 'help' : 'alert'), h('span', {}, a.text),
-    a.action && h('a', { class: 'btn', href: '#' + (VIEWS[a.action.view] ? a.action.view : 'make') }, a.action.label),
+    a.action && (a.action.open ? h('button', { class: 'btn', onclick: () => call('POST', '/api/open', { what: a.action.open }).catch(e => toast(e.message)) }, a.action.label)
+      : h('a', { class: 'btn', href: '#' + (VIEWS[a.action.view] ? a.action.view : 'make') }, a.action.label)),
     h('button', { class: 'btn icon quiet', 'aria-label': 'Hide this message', onclick: () => { dismissed.add(a.id); paint(); } }, icon('x'))), (el, a) => txt(el.children[1], a.text));
   txt($('foot-home'), S.home ? `Your files: ${S.home}` : '');
   paintView[view]();
@@ -3502,7 +3504,7 @@ function makeConn(p) {
     h('button', { class: 'btn', onclick: e => connect(p, e.currentTarget) }), h('button', { class: 'btn', 'data-again': true, onclick: e => run(e.currentTarget, async () => { const done = await checkAgain(); if (connected(p)) return; if (!done) return toast(STILL); throw new Error(`${SHORT[p]} is not connected yet. Finish in your browser first.`); }) }, icon('refresh'), 'Check again'),
     h('button', { class: 'btn quiet', 'data-off': true, onclick: e => run(e.currentTarget, async () => {
       const stay = connected(p) || routeOf(p) === 'zernio' ? 0 : S.posts.filter(x => x.platform === p && x.route === 'direct' && x.status === 'scheduled').length, it = stay === 1 ? 'it' : 'them'; // without a login nobody can take these back
-      const both = !stay && devices.ends(p) ? ` The same login on your ${devices.other} stops too.` : '', text = stay ? `${plural(stay, 'post')} ${stay === 1 ? 'is already at' : 'are already at'} ${SHORT[p]} and still ${stay === 1 ? 'goes' : 'go'} out. To stop ${it}, press Connect again first, then cancel ${it} in the Calendar.` : 'Mr. Postman stops posting there until you connect it again.' + both;
+      const both = !stay && devices.ends(p) ? ` The same login on your ${devices.other} stops too${PHONE ? '' : ', if you use it there'}.` : '', text = stay ? `${plural(stay, 'post')} ${stay === 1 ? 'is already at' : 'are already at'} ${SHORT[p]} and still ${stay === 1 ? 'goes' : 'go'} out. To stop ${it}, press Connect again first, then cancel ${it} in the Calendar.` : 'Mr. Postman stops posting there until you connect it again.' + both;
       if (!await ask({ title: `Disconnect ${NAMES[p]}?`, text, yes: 'Disconnect', no: 'Keep it' })) return;
       await call('DELETE', `/api/connections/${p}`); await refresh(); toast(`${SHORT[p]} disconnected`);
     }) }, 'Disconnect')));
@@ -3513,13 +3515,14 @@ function makeConn(p) {
   return el;
 }
 function patchConn(el, p) {
-  const st = el.querySelector('.state'), set = (ok, words) => { if (st.dataset.ok === ok && st.textContent === words) return; st.dataset.ok = ok; st.replaceChildren(icon({ yes: 'check', fix: 'alert', no: 'x' }[ok]), words); };
+  const st = el.querySelector('.state'), set = (ok, words) => { if (st.dataset.ok === ok && st.textContent === words) return; st.dataset.ok = ok; st.replaceChildren(icon({ yes: 'check', fix: 'alert', wait: 'refresh', no: 'x' }[ok]), words); };
   if (p === 'pixabay') { const key = S.keys.pixabay, form = !key || !!el.open; show(el.children[2], form); show(el.children[3], !form); return set(key ? 'yes' : 'no', key ? 'Ready' : 'No key yet'); }
   const c = S.connections[p] || {}, fix = !c.ok && c.name;
-  set(c.ok ? 'yes' : fix ? 'fix' : 'no', c.ok ? `Connected${c.name ? ` as ${c.name}` : ''}` : fix ? 'Needs connecting again' : 'Not connected');
-  const why = el.querySelector('[data-why]'); const began = fix || S.keys[{ youtube: 'youtube_client', facebook: 'facebook' }[routeOf(p) === 'direct' ? p : ''] || 'zernio']; txt(why, c.detail); show(why, !c.ok && began && c.detail);
+  const has = S.keys[{ youtube: 'youtube_client', facebook: 'facebook' }[routeOf(p) === 'direct' ? p : ''] || 'zernio'], wait = has && checking(p);
+  set(wait ? 'wait' : c.ok ? 'yes' : fix ? 'fix' : 'no', wait ? 'Checking your login' : c.ok ? `Connected${c.name ? ` as ${c.name}` : ''}` : fix ? 'Needs connecting again' : 'Not connected');
+  const why = el.querySelector('[data-why]'); txt(why, c.detail); show(why, !c.ok && !wait && (fix || has) && c.detail);
   const [main, again, off] = all('[data-acts] > button', el);
-  show(main, !c.ok); txt(main, fix ? 'Connect again' : 'Connect'); attr(main, 'aria-label', `${main.textContent}: ${SHORT[p]}`);
+  show(main, !c.ok && !wait); txt(main, fix ? 'Connect again' : 'Connect'); attr(main, 'aria-label', `${main.textContent}: ${SHORT[p]}`);
   main.classList.toggle('hot', p === (PLATFORMS.find(x => !connected(x) && S.connections[x]?.name) || !devices.first() && PLATFORMS.find(x => !connected(x)))); // one next step at a time
   show(off, c.ok || fix); show(again, !c.ok && waitingFor === p);
   if (c.ok && waitingFor === p) { waitingFor = null; toast(`${SHORT[p]} is connected`); if ($('guide').open) $('guide').close(); }
@@ -3626,7 +3629,7 @@ const devices = {
   other: PHONE ? MAC : 'phone', end: 0, timer: 0,
   first: () => PHONE && nothingConnected() && !Object.values(S.keys).some(Boolean), // a phone with nothing on it yet
   ends: p => S.other && (routeOf(p) === 'zernio' || p === 'youtube' && !PHONE), // disconnecting it here ends it there too
-  button: () => PHONE ? h('button', { class: 'btn', onclick: e => devices.bring(e.currentTarget) }, icon('phone'), `Get my logins from my ${MAC}`) : h('button', { class: 'btn', onclick: e => run(e.currentTarget, devices.show) }, icon('phone'), 'Use on my phone'),
+  button: () => PHONE ? h('button', { class: 'btn', onclick: e => devices.bring(e.currentTarget) }, icon('phone'), `Get my logins from my ${MAC}`) : h('button', { class: 'btn', onclick: () => devices.begin() }, icon('phone'), 'Use on my phone'),
   paint() {
     if (!this.made) {
       this.made = [$('two').insertBefore(this.button(), $('two').firstChild)];
@@ -3635,22 +3638,46 @@ const devices = {
     this.made.forEach(b => b.classList.toggle('hot', this.first()));
     if (PHONE) show(this.start, this.first());
     show($('two'), PHONE || PLATFORMS.some(connected) || S.keys.pixabay);
-    txt($('two').lastElementChild, S.other ? `Your ${MAC} and your phone each have their own videos. Move or cancel a post on the one that made it.` : '');
+    const own = PHONE ? `Your ${MAC} and your phone each have their own videos.` : 'If you also use it on your phone: each has its own videos.'; // the Mac only knows that the code was shown
+    txt($('two').lastElementChild, S.other ? `${own} Move or cancel a post on the one that made it.` : '');
+    if (this.came && !PLATFORMS.some(checking)) {
+      this.came = false; const works = PLATFORMS.filter(connected).map(p => SHORT[p]);
+      toast(works.length ? `Connected: ${works.join(', ')}` : 'Your logins are here. Look below what is missing.');
+    }
   },
-  // On the computer: the code, for one minute.
-  async show() {
-    if (!await ask({ title: 'Show your logins as a code?', text: 'Whoever scans it can post for you. Only show it to your own phone.', yes: 'Show the code', no: 'Not now', bad: false })) return;
-    const got = await call('POST', '/api/logins'); $('qr').showModal(); devices.draw(got);
+  // On the computer, in one window: what to do, the address of the app as a code, and the logins as a code, for one minute.
+  say(title, words, app, again) {
+    txt($('qr-h'), title); $('qr-t').replaceChildren(...words.map(w => h('p', {}, w))); txt($('qr-n'), '');
+    show($('qr-app'), app); show($('qr-again'), again); txt($('qr-again'), again); $('qr-again').classList.toggle('hot', !app || !!S.other); $('qr-app').classList.toggle('hot', !S.other);
   },
-  draw({ code, left }) {
-    const grid = qr(code), quiet = 4, across = grid.length + 2 * quiet, c = $('qr-code');
+  begin() {
+    show($('qr-code'), false); this.say('Use it on your phone', ['First get the app, for Android phones. Then show it your logins.'], true, 'I have it, show my logins');
+    $('qr').showModal();
+  },
+  async address() {
+    const { url } = await call('GET', '/api/news/phone');
+    this.draw(url, 300); this.say("Scan this with your phone's camera", ['Open the page it finds. When the file is there, open it and press Install.', 'Your phone asks a few times if you are sure. Say yes.'], false, 'I have it, show my logins');
+  },
+  // The program on this address never gives the logins away. The window of the app asks, reads them and calls got(). A browser has no such window.
+  app: () => window.webkit?.messageHandlers?.jsBridge,
+  got() {},
+  async logins() {
+    const app = devices.app(); if (!app) throw new Error('Open the Mr. Postman app for this.');
+    const { code, left, error } = await new Promise(done => { devices.got = done; app.postMessage(JSON.stringify({ funcName: '_logins', params: [], id: '' })); });
+    if (error) throw new Error(error);
+    if (!code || !$('qr').open) return;
+    devices.draw(code, 600);
+    devices.say('Scan this in Mr. Postman on your phone', ['Not with the camera app.', `Open Connections there and press "Get my logins from my ${MAC}".`, ...(left.length ? [`${left.join(' and ')} did not fit. Connect that on your phone by hand.`] : [])], false, '');
+    devices.end = Date.now() + 60000; clearInterval(devices.timer); devices.timer = setInterval(() => devices.tick(), 250); devices.tick();
+    await call('POST', '/api/logins/shown'); lastText = ''; refresh();
+  },
+  draw(text, widest) {
+    const grid = qr(text), quiet = 4, across = grid.length + 2 * quiet, c = $('qr-code');
     // Whole dots of the screen for every square, so that all are the same size.
-    const dots = devicePixelRatio || 1, most = Math.min(600, innerWidth - 70, innerHeight - 290), each = Math.max(1, Math.floor(most * dots / across));
+    const dots = devicePixelRatio || 1, most = Math.min(widest, innerWidth - 70, innerHeight - 330), each = Math.max(1, Math.floor(most * dots / across));
     c.width = c.height = across * each; c.style.width = c.style.height = across * each / dots + 'px'; show(c, true);
     const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
     grid.forEach((row, y) => row.forEach((dark, x) => { if (dark) g.fillRect((x + quiet) * each, (y + quiet) * each, each, each); }));
-    txt($('qr-t'), 'On your phone, open Mr. Postman, then Connections. Press "Get my logins from my Mac".' + (left.length ? ` ${left.join(' and ')} did not fit. Connect that on your phone by hand.` : ''));
-    this.end = Date.now() + 60000; show($('qr-again'), false); clearInterval(this.timer); this.timer = setInterval(() => this.tick(), 250); this.tick(); lastText = ''; refresh();
   },
   tick() {
     const left = Math.ceil((this.end - Date.now()) / 1000);
@@ -3661,28 +3688,32 @@ const devices = {
     if (!this.end) return;
     clearInterval(this.timer); this.end = 0;
     const c = $('qr-code'); c.width = c.height = 0; show(c, false);
-    txt($('qr-n'), 'The code is gone.'); show($('qr-again'), true);
+    txt($('qr-n'), 'The code is gone.'); show($('qr-again'), true); txt($('qr-again'), 'Show it again'); $('qr-again').classList.add('hot');
   },
   // On the phone: the scanner. Nothing of it comes through this page but which logins they are.
   bring: btn => run(btn, async () => {
-    const { found, there } = await call('POST', '/api/logins/scan');
-    if (!found) return;
-    const yes = !there || await ask({ title: 'Replace the logins on this phone?', text: `You already have other logins here for ${there}. The ones from your ${MAC} take their place.`, yes: 'Replace', no: 'Keep mine' });
+    let got;
+    do { // back from the camera: here again, or nobody knows where the code is
+      if (!await ask({ title: `On your ${MAC} first`, text: 'Open Mr. Postman there, then Connections, then Use on my phone.', yes: 'Open the camera', no: 'Not now', bad: false })) return;
+      got = await call('POST', '/api/logins/scan');
+    } while (!got.found);
+    const { there, posts } = got, stay = posts ? ` ${plural(posts, 'planned post')} still ${posts === 1 ? 'goes' : 'go'} out, but you may not be able to stop ${posts === 1 ? 'it' : 'them'} here any more.` : '';
+    const yes = !there || await ask({ title: 'Replace the logins on this phone?', text: `You already have other logins here for ${there}. The ones from your ${MAC} take their place.${stay}`, yes: 'Replace', no: 'Keep mine' });
     await call('POST', '/api/logins/keep', { yes });
     if (!yes) return;
-    lastText = ''; await refresh(); go('connections');
-    const works = PLATFORMS.filter(connected).map(p => SHORT[p]);
-    toast(works.length ? `Connected: ${works.join(', ')}` : 'Your logins are here. Look below what is missing.');
+    lastText = ''; await refresh(); devices.came = true; go('connections'); devices.paint(); // which of them work comes a moment later
   }),
   async news() {
-    const { version, url } = await call('GET', '/api/news');
-    for (const line of all('[data-new]')) { show(line, version); line.lastElementChild.href = url || '#connections'; }
-    txt($('connections').querySelector('[data-new] span'), `New version of Mr. Postman: ${version}`);
+    const { version, url, real } = await call('GET', '/api/news'); // real: this is the copy for trying, and that one goes beside it
+    for (const line of all('.note[data-new]')) {
+      show(line, version); line.lastElementChild.href = url || '#connections';
+      txt(line.firstElementChild, real ? `The real Mr. Postman is out. It starts empty. Get your logins from your ${MAC} there, and keep this one until its posts are out.` : line.closest('#menu') ? 'New version' : `New version of Mr. Postman: ${version}`);
+    }
   },
 };
 $('qr').addEventListener('close', () => { devices.wipe(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) devices.wipe(); });
-on('qr-again', async () => { const got = await call('POST', '/api/logins'); if ($('qr').open) devices.draw(got); });
+on('qr-app', () => devices.address()); on('qr-again', devices.logins);
 const askNews = () => devices.news().catch(e => console.info(e.message)); // without internet nobody has to know
 addEventListener('hashchange', () => { if (route().view === 'connections') askNews(); });
 

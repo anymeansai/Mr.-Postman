@@ -33,6 +33,7 @@ class Screen : Activity() {
     private lateinit var web: WebView
     private var chosen: ValueCallback<Array<Uri>>? = null  // who waits for the files that are being picked
     private var ready = false
+    private var begun = false  // the page is on its way
     private var at = ""  // where on the page to begin
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -86,10 +87,12 @@ class Screen : Activity() {
 
     override fun onRequestPermissionsResult(request: Int, asked: Array<String>, answers: IntArray) = Program.tell()
 
-    /** Opens the page as soon as the program is there, or says why it is not. */
+    /** Opens the page as soon as the program is there, or says why it is not. Once, whoever says that it is there. */
     fun show() {
         val address = Program.address
+        if (begun) return
         if (address != null) {
+            begun = true
             CookieManager.getInstance().setCookie(address, Program.cookie)
             web.loadUrl(address + at)
         } else if (Program.trouble != null) web.loadData(

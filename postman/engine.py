@@ -2341,6 +2341,7 @@ class Engine:
     # ------------------------------------------------------------ keeping an eye on things
 
     _next_posts = _next_connections = _next_far = 0.0
+    _new_logins = False  # for everything, and nobody has looked yet what they can do
     _posts_by: datetime | None = None
 
     def _tend(self) -> bool:
@@ -2354,7 +2355,14 @@ class Engine:
         self._look_for_logins(clock)
         if wanted or clock >= self._next_connections:
             self._next_connections = clock + 1800
+            if self._new_logins:
+                for platform in PLATFORMS:
+                    self._forget_connection(platform)
+                self._new_logins = False
             self.check_connections()
+            # Never a clear answer yet, because of the internet: do not leave somebody with "Not connected" for half an hour.
+            if any(known.get("passing") for known in list(self._connections.values())):
+                self._next_connections = clock + 60
         # Also by the clock on the wall: the other one stands still while the Mac sleeps, and what Zernio held meanwhile has
         # to be looked at before somebody signs in.
         if wanted or clock >= self._next_posts or self.now() >= self._posts_by:
@@ -2690,6 +2698,8 @@ class Engine:
                "account": info.get("account") or (before.get("account") if lost else None)}
         if info.get("code"):
             now["code"] = info["code"]
+        if info.get("passing"):
+            now["passing"] = True
         if platform == "tiktok" and now["ok"]:
             now["privacy_options"] = self._privacy_options() or before.get("privacy_options")
         self._connections[platform] = now
@@ -2740,8 +2750,10 @@ class Engine:
 
     # the same logins on the phone, see logins.py
 
-    def show_logins(self) -> dict:
-        return part("logins").show(self)
+    def logins_shown(self) -> dict:
+        """The window has just shown them (macapp.py), so from now on a phone may have them too."""
+        self.store.set_setting("_other", True)
+        return {"ok": True}
 
     def scan_logins(self) -> dict:
         raise Refused("Only a phone can scan the code.", 404)
@@ -2750,15 +2762,21 @@ class Engine:
         raise Refused("Only a phone can scan the code.", 404)
 
     def start_over(self) -> None:
-        """There are new logins for everything."""
-        for platform in PLATFORMS:
-            self._forget_connection(platform)
+        """There are new logins for everything. Which of them work is looked up in the background (_tend): without internet that
+        takes a minute, and nobody should have to wait for it."""
         for name in KEYS:
             self._read_key(name)
-        self.check_connections()
+        self._new_logins = True
+        self._refresh_wanted.set()
+        self._wake["tend"].set()
+
+    for_trying = False  # the second copy on a phone, see android/README.md
 
     def news(self) -> dict:
         return part("news").look(self)
+
+    def phone_app(self) -> dict:
+        return part("news").phone_app(self)
 
     # ------------------------------------------------------------ opening things, and closing
 
@@ -2861,8 +2879,10 @@ class Engine:
         }
 
     def _connection_view(self, platform: str) -> dict:
-        known = self._connections.get(platform) or {"ok": False, "name": "", "detail": "Checking..."}
+        known = not self._new_logins and self._connections.get(platform) or {
+            "ok": False, "name": "", "detail": "Checking...", "checking": True}
         return {"route": self.settings()["routes"][platform], "ok": known["ok"], "name": known["name"],
+                **({"checking": True} if known.get("checking") else {}),
                 "detail": f"{WEEKLY} {WHAT_FOR}" if self._ran_out(platform) else known["detail"],
                 "account": known.get("account"),
                 **({"privacy_options": known["privacy_options"]} if known.get("privacy_options") else {})}

@@ -56,9 +56,11 @@ class PhoneEngine(Engine):
         super().__init__(**more)
         self._phone, self.awake = phone, Awake(phone)
         self.scans, self._brought = queue.Queue(), None
+        self.for_trying = _for_trying(str(self.paths.data()))
         self._daily, last = None, self.store.setting("_alive")
-        # The phone should have woken it up every day since then (visit). When it did not, the person has to know.
-        self._slept = bool(last) and self.now() - parse_iso(last) > 3 * DAY and self._posts_wait()
+        # The phone should have woken it up every day since then. When it did not, the person has to know, until it has worked once.
+        if last and self.now() - parse_iso(last) > 3 * DAY and self._posts_wait():
+            self.store.set_setting("_slept", True)
 
     @property
     def tz(self):
@@ -85,15 +87,26 @@ class PhoneEngine(Engine):
             self._phone.daily(waits)
 
     def _alerts(self, posts: list[dict], videos: dict[str, dict]) -> list[dict]:
-        """It does not have to be opened once a week here, unless this phone does not let it wake up."""
-        found = super()._alerts(posts, videos)
-        if not self._slept:
-            return [a for a in found if a["id"] != "open-weekly"]
-        return [{**a, "text": a["text"] + " Or let your phone do it: in its settings, under Apps, Mr. Postman, App battery "
-                 "usage, choose Unrestricted."} if a["id"] == "open-weekly" else a for a in found]
+        """It does not have to be opened once a week here, unless this phone does not let it wake up. That is a setting. When it
+        is right and the phone slept all the same, or has not shown yet that it helps, once a week it is."""
+        found, slept = super()._alerts(posts, videos), self.store.setting("_slept")
+        if slept and self._phone.free():
+            return found
+        found = [a for a in found if a["id"] != "open-weekly"]
+        if slept and self._posts_wait():
+            found.insert(0, {"id": "asleep", "level": "warn", "action": {"label": "Fix it", "open": "settings"},
+                             "text": "Your phone does not let me wake up, so waiting posts may not go out.\nBattery: choose Unrestricted."})
+        return found
+
+    def woke_up(self) -> None:
+        """Android let it wake up by itself, and there was time enough to look at everything."""
+        self.store.set_setting("_slept", False)
 
     def open(self, body: dict) -> dict:
         """There are no folders to look into on a phone. A finished video goes where its other films are instead."""
+        if body.get("what") == "settings":  # its own page there: one press, and no way to find
+            self._phone.settings()
+            return {"ok": True}
         if body.get("what") != "save":
             return super().open(body)
         file = self.video_file(body.get("id"), "path")
@@ -101,9 +114,6 @@ class PhoneEngine(Engine):
             raise Refused("The video file is gone. Press New version to make it again.", 404)
         self._phone.save(str(file), clean_name(os.path.basename(file), "video.mp4"))
         return {"ok": True}
-
-    def show_logins(self) -> dict:
-        raise Refused("Only the Mac shows the code.", 404)
 
     def scan_logins(self) -> dict:
         """Opens the scanner and waits until it has seen something. Nothing is saved yet: the page asks first when something
@@ -118,7 +128,7 @@ class PhoneEngine(Engine):
         if text is None:
             raise Refused("The scanner did not open. The first time it needs the internet and up to a minute. Try again.")
         self._brought = logins.read(text) if text else None
-        return {"found": bool(text), "there": logins.replaced(self, self._brought) if text else ""}
+        return {"found": True, **logins.replaced(self, self._brought)} if text else {"found": False, "there": ""}
 
     def keep_logins(self, body: dict) -> dict:
         brought, self._brought = self._brought, None  # also after a no: they are not kept around
@@ -153,6 +163,10 @@ class Ours:
         await self.app(scope, receive, send)
 
 
+def _for_trying(data: str) -> bool:
+    return ".dev/" in data
+
+
 def start(phone, home: str, data: str, ffmpeg: str) -> str:
     """Comes back with the port and the key for its page, once it can be opened."""
     global _engine, _server
@@ -171,7 +185,7 @@ def start(phone, home: str, data: str, ffmpeg: str) -> str:
     if not token:
         token = secrets.token_urlsafe(32)
         engine.store.set_setting("_token", token)
-    sock = desk._open_port(desk.PORT + (100 if ".dev/" in data else 0))  # the copy for trying can be open at the same time
+    sock = desk._open_port(desk.PORT + (100 if _for_trying(data) else 0))  # the copy for trying can be open at the same time
     port = sock.getsockname()[1]
     server = _server = uvicorn.Server(uvicorn.Config(
         Ours(create_app(engine, port, token, stop), token), log_config=None, access_log=False, server_header=False, lifespan="off",
@@ -188,6 +202,8 @@ def start(phone, home: str, data: str, ffmpeg: str) -> str:
                 engine.stop()
         phone.closed()
 
+    if phone.seen() and not engine.store.setting("_other"):
+        phone.fetchScanner()  # its logins are still to come
     threading.Thread(target=run, name="postman").start()
     threading.Thread(target=_tell_parts, name="parts", daemon=True).start()
     return f"{port} {token}"
@@ -211,9 +227,11 @@ def leave() -> None:
 def visit() -> None:
     """Android has woken it up for a moment, and nobody looks. It looks at everything that waits, sends what is due, and closes."""
     def look() -> None:
-        end = time.monotonic() + VISIT
-        while not _engine._phone.seen() and time.monotonic() < end and not _engine.refresh()["done"]:
-            pass
+        end, done = time.monotonic() + VISIT, False
+        while not (done or _engine._phone.seen()) and time.monotonic() < end:
+            done = _engine.refresh()["done"]
+        if done:
+            _engine.woke_up()
         _close_when_done(end)
 
     threading.Thread(target=look, name="visit", daemon=True).start()

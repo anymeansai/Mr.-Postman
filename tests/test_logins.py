@@ -10,8 +10,12 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import threading
+import time
+import types
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -19,11 +23,13 @@ import pytest
 from PIL import Image, ImageFilter
 from test_ui import SCRIPT, in_browser, pretend, tell  # noqa: F401
 
-from postman import androidapp, engine, logins, news, publish, secrets
+from postman import __main__ as desk
+from postman import androidapp, engine, logins, macapp, news, publish, secrets
 from postman.engine import Refused
 from postman.publish import base
 from postman.server import create_app
 
+ROOT = Path(__file__).resolve().parents[1]
 KEYS = {
     "zernio": "sk_" + "Zx81" * 16, "pixabay": "12345678-" + "ab12cd34" * 4,
     "youtube_client": {"client_id": "123456789012-abc_def.apps.googleusercontent.com", "client_secret": "GOCSPX-" + "Qw7_" * 7},
@@ -31,6 +37,11 @@ KEYS = {
     "facebook": {"page_id": "555000111", "name": "Nova 'Béats' \U0001f3b9", "token": "EAAB" + "x9Yz" * 45},
 }
 PRIVATE = [KEYS["zernio"], KEYS["pixabay"], KEYS["youtube_client"]["client_secret"], KEYS["youtube_token"]["refresh_token"], KEYS["facebook"]["token"]]
+
+
+def show(mac) -> dict:
+    """As the window of the Mac app does it (macapp.py)."""
+    return logins.show(mac.state())
 
 
 def save(keys: dict) -> None:
@@ -48,6 +59,7 @@ class Phone:
         threading.Timer(0.05, androidapp.scanned, (self.sees,)).start()
 
     def busy(self, now): pass
+    def daily(self, on): pass
     def zone(self): return "Europe/Lisbon"
 
 
@@ -64,7 +76,11 @@ def pair(monkeypatch, tmp_path):
             self.on("phone")
             self.phone._phone.sees = text
             found = self.phone.scan_logins()
-            return found, self.phone.keep_logins({"yes": yes}) if found["found"] else None
+            kept = self.phone.keep_logins({"yes": yes}) if found["found"] else None
+            if kept and yes:
+                assert {c.get("checking") for c in self.phone.state()["connections"].values()} == {True}, "nobody has looked yet"
+                self.phone._tend()  # in the background, as soon as they are saved
+            return found, kept
 
     class Publisher:
         def __init__(self, platform, settings):
@@ -97,8 +113,10 @@ def test_from_the_mac_to_the_phone(pair, caplog, tmp_path):
     mac.change_settings({"routes": {"facebook": "direct"}})
     mac._connections["instagram"] = {"route": "zernio", "ok": True, "name": "@nova", "detail": "", "account": "acc_7"}
     assert mac.state()["other"] is False
-    shown = mac.show_logins()
-    assert shown["left"] == [] and mac.state()["other"] is True
+    shown = show(mac)
+    assert shown["left"] == [] and mac.state()["other"] is False
+    mac.logins_shown()
+    assert mac.state()["other"] is True
     assert re.fullmatch(r"MRP1[ -~]+", shown["code"]), "plain letters, or a scanner changes them"
 
     phone = pair.on("phone")
@@ -121,7 +139,7 @@ def test_from_the_mac_to_the_phone(pair, caplog, tmp_path):
 def test_a_question_before_anything_is_replaced(pair):
     pair.on("mac")
     save(KEYS)
-    code = pair.mac.show_logins()["code"]
+    code = show(pair.mac)["code"]
     pair.on("phone")
     mine = {"facebook": {"page_id": "42", "name": "Mine", "token": "T" * 40}, "zernio": KEYS["zernio"],
             "youtube_client": {**KEYS["youtube_client"], "client_secret": "GOCSPX-mine-mine"}, "youtube_token": {"refresh_token": "1//0mine-mine"}}
@@ -144,7 +162,7 @@ def test_a_question_before_anything_is_replaced(pair):
 def test_a_login_goes_with_the_key_it_was_made_with(pair):
     pair.on("mac")
     save({k: KEYS[k] for k in ("youtube_client", "pixabay")})
-    code = pair.mac.show_logins()["code"]
+    code = show(pair.mac)["code"]
     pair.on("phone")
     save({"youtube_client": {**KEYS["youtube_client"], "client_secret": "GOCSPX-mine-mine"}, "youtube_token": {"refresh_token": "1//0mine-mine"},
           "facebook": KEYS["facebook"]})
@@ -153,30 +171,105 @@ def test_a_login_goes_with_the_key_it_was_made_with(pair):
     pair.on("mac")
     save({"youtube_client": ""})
     save({"youtube_token": KEYS["youtube_token"]})
-    assert "youtube" not in json.loads(pair.mac.show_logins()["code"][4:]), "a login alone is of no use"
+    assert "youtube" not in json.loads(show(pair.mac)["code"][4:]), "a login alone is of no use"
+
+
+def test_another_account_is_not_changed_in_silence(pair):
+    """One Zernio key can have several accounts of one place. The code says which one the Mac posts to."""
+    mac = pair.on("mac")
+    save({"zernio": KEYS["zernio"]})
+    mac._connections["tiktok"] = {"route": "zernio", "ok": True, "name": "@nova", "detail": "", "account": "mac_1"}
+    code = show(mac)["code"]
+    phone = pair.on("phone")
+    save({"zernio": KEYS["zernio"]})
+    phone.store.set_setting("_accounts", {"tiktok": "phone_1", "instagram": "phone_2"})
+    phone.check_connections()
+    found, kept = pair.scan(code, yes=False)
+    assert found == {"found": True, "there": "TikTok"} and kept == {"ok": False}, "Instagram stays the one it is"
+    assert phone.zernio_accounts()["tiktok"] == "phone_1"
+    assert pair.scan(code)[1] == {"ok": True}
+    assert {p: phone.state()["connections"][p]["account"] for p in ("tiktok", "instagram")} == {"tiktok": "mac_1", "instagram": "phone_2"}
+    assert pair.scan(code)[0]["there"] == ""
+    # The way to post was chosen here too, also when it has run out or there is no internet at the moment.
+    way = "direct" if mac.settings()["routes"]["youtube"] == "zernio" else "zernio"
+    phone.store.set_setting("routes", {"youtube": way})
+    phone._connections["youtube"] = {"route": way, "ok": False, "name": "Nova", "detail": "Signed out", "lost": True, "code": "signed_out"}
+    assert pair.scan(code, yes=False)[0]["there"] == "YouTube"
+    phone._connections["youtube"].update(name="", lost=False)
+    assert pair.scan(code, yes=False)[0]["there"] == "", "never connected here, so nothing was chosen"
+
+
+def test_planned_posts_that_nobody_can_stop_any_more(pair):
+    pair.on("mac")
+    save(KEYS)
+    code = show(pair.mac)["code"]
+    phone = pair.on("phone")
+    save({"zernio": "sk_" + "Mine" * 10, "facebook": KEYS["facebook"]})
+    for i, (place, route, status) in enumerate((("tiktok", "zernio", "scheduled"), ("youtube", "zernio", "scheduled"), ("facebook", "direct", "scheduled"),
+                                                ("youtube", "direct", "scheduled"), ("instagram", "zernio", "posted"), ("tiktok", "zernio", "draft"))):
+        phone.store.insert("posts", id=str(i), video_id=str(i), platform=place, route=route, status=status, options={}, idem_key=str(i), resume={}, tries=0,
+                           cancel=False, seq=i, created="2026-05-01T10:00:00+00:00", extra={})
+    assert pair.scan(code, yes=False)[0] == {"found": True, "there": "TikTok and Instagram", "posts": 2}, "the Page and its login are the same ones"
+    save({"zernio": KEYS["zernio"]})
+    assert "posts" not in pair.scan(code, yes=False)[0]
+
+
+def test_saved_at_once_and_looked_at_afterwards(pair, monkeypatch):
+    """Without internet a look at four places takes most of a minute. Nobody waits for that, and it is repeated soon."""
+    pair.on("mac")
+    save(KEYS)
+    code = show(pair.mac)["code"]
+    phone, looks = pair.on("phone"), []
+    works = publish.get("tiktok", {**phone.settings(), "zernio_accounts": {}}).__class__.check
+
+    def check(self):
+        looks.append(self.platform)
+        return {"ok": False, "name": "", "detail": "There is no internet.", "passing": True}
+
+    monkeypatch.setattr(publish.get, "check", check)
+    phone._tend()
+    looks.clear()
+    phone._phone.sees = code
+    phone.scan_logins()
+    assert phone.keep_logins({"yes": True}) == {"ok": True} and looks == []
+    state = phone.state()
+    assert all(state["keys"].values()) and all(c.get("checking") and not c["ok"] for c in state["connections"].values())
+    phone._tend()
+    assert len(looks) == 4 and not any(c.get("checking") for c in phone.state()["connections"].values())
+    phone._tend()
+    assert len(looks) == 4
+    clock = engine.time.monotonic
+    monkeypatch.setattr(engine.time, "monotonic", lambda: clock() + 61)
+    monkeypatch.setattr(publish.get, "check", works)
+    phone._tend()
+    assert all(c["ok"] for c in phone.state()["connections"].values()), "a minute later, not half an hour"
+    monkeypatch.setattr(publish.get, "check", check)
+    monkeypatch.setattr(engine.time, "monotonic", lambda: clock() + 130)
+    phone._tend()
+    assert len(looks) == 4, "what is known to work is only looked at now and then"
 
 
 def test_what_the_mac_can_not_show(pair, monkeypatch):
     mac = pair.on("mac")
     with pytest.raises(Refused, match="nothing to take along yet"):
-        mac.show_logins()
+        show(mac)
     # In the middle of choosing a Page: there is a login of the person, which stays here, and no Page.
     save({"facebook": {"choices": [{"id": "1", "name": "Nova", "token": "T" * 50}]}})
     with pytest.raises(Refused, match="nothing to take along yet"):
-        mac.show_logins()
+        show(mac)
     save({**KEYS, "facebook": {**KEYS["facebook"], "token": "EAAB" + "x" * 595, "name": "\U0001f3b9" * 75, "choices": [{"token": "never " * 9}]}})
-    shown = mac.show_logins()
+    shown = show(mac)
     assert shown["left"] == ["Facebook"] and len(shown["code"]) <= logins.MOST and "facebook\":{" not in shown["code"]
     monkeypatch.setattr(secrets, "refused", lambda: True)
     with pytest.raises(Refused, match="did not let me read"):
-        mac.show_logins()
+        show(mac)
     monkeypatch.undo()
 
 
 def test_only_a_whole_code_from_our_mac_counts(pair):
     pair.on("mac")
     save(KEYS)
-    code = pair.mac.show_logins()["code"]
+    code = show(pair.mac)["code"]
     good = json.loads(code[4:])
     assert logins.read(code) == good
 
@@ -254,21 +347,113 @@ def test_only_our_own_page_gets_them(pair, caplog):
 
         return asyncio.run(go())
 
-    answer = ask(pair.mac, "POST", "/api/logins", json={})
-    assert answer.status_code == 200 and answer.json()["code"].startswith("MRP1") and "no-store" in answer.headers["cache-control"]
-    for method, own in (("POST", False), ("GET", False), ("GET", True)):
-        refused = ask(pair.mac, method, "/api/logins", own)
+    for method, own in (("POST", True), ("POST", False), ("GET", False), ("GET", True)):
+        refused = ask(pair.mac, method, "/api/logins", own, **({"json": {}} if method == "POST" else {}))
         assert refused.status_code >= 400 and "MRP1" not in refused.text
+    code = show(pair.mac)["code"]
     assert [ask(pair.mac, "POST", p, json={"yes": True}).status_code for p in ("/api/logins/scan", "/api/logins/keep")] == [404, 404]
-    code = answer.json()["code"]
     pair.on("phone")
-    assert ask(pair.phone, "POST", "/api/logins", json={}).status_code == 404, "the phone gives nothing away"
+    assert ask(pair.phone, "POST", "/api/logins", json={}).status_code == 403, "the phone gives nothing away"
     pair.phone._phone.sees = code
     assert ask(pair.phone, "POST", "/api/logins/scan", False, json={}).status_code == 403 and not pair.phone._phone.scans
     scanned = ask(pair.phone, "POST", "/api/logins/scan", json={})
     kept = ask(pair.phone, "POST", "/api/logins/keep", json={"yes": True})
     assert (scanned.json(), kept.json()) == ({"found": True, "there": ""}, {"ok": True})
     assert not [key for key in PRIVATE if key in caplog.text + scanned.text + kept.text]
+
+
+# ---------------------------------------------------------------- the Mac: a real program, and its window
+
+
+def at(folder, monkeypatch, **more):
+    monkeypatch.setenv("MRPOSTMAN_DATA", str(folder / "data"))
+    monkeypatch.setenv("MRPOSTMAN_HOME", str(folder / "home"))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]))
+    for name in ("HTTPS_PROXY", "https_proxy"):  # these programs are the real ones, and made-up logins stay on this computer
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+
+
+def test_a_stranger_on_the_same_mac_gets_nothing(tmp_path, monkeypatch):
+    """Another person signed in to this Mac, or any program on it, can open the page, and has its token then."""
+    at(tmp_path, monkeypatch)
+    save(KEYS)
+    program = subprocess.Popen([sys.executable, "-m", "postman", "--no-browser", "--port", "8374"], cwd=ROOT)
+    try:
+        for _ in range(150):
+            if url := desk.running_url():
+                break
+            time.sleep(0.1)
+        token = re.search(r'name="postman-token" content="([^"]+)"', httpx.get(url).text)[1]
+        told, own = "", {"X-Postman": token}
+        for method, path in (("POST", "logins"), ("GET", "logins"), ("POST", "logins/shown"), ("POST", "logins/scan"), ("POST", "logins/keep"), ("GET", "state")):
+            answer = httpx.request(method, f"{url}api/{path}", headers=own, **({"json": {"yes": True}} if method == "POST" else {}))
+            told += answer.text
+            if (method, path) == ("POST", "logins"):
+                assert answer.status_code == 403 and answer.json()["error"] == "Open the Mr. Postman app for this."
+        assert "MRP1" not in told and not [key for key in PRIVATE if key in told]
+    finally:
+        desk.stop_running(force=True)
+        program.wait(20)
+
+
+def test_the_window_of_the_mac_app_shows_them(tmp_path, monkeypatch, capfd):
+    """macapp.py as it is, with the program it starts, and in place of the window something that says yes or no."""
+    at(tmp_path, monkeypatch)
+    save({"pixabay": KEYS["pixabay"]})
+    asked, handed, says = [], [], [False]
+
+    class Window:
+        events = types.SimpleNamespace(closing=[])
+
+        def create_confirmation_dialog(self, title, message):
+            asked.append(message)
+            return says[0]
+
+        def run_js(self, code):
+            handed.append(json.loads(re.fullmatch(r"devices\.got\((.*)\)", code)[1]))
+
+        def destroy(self): pass
+
+    def create_window(title, url=None, js_api=None, **more):
+        made.update(url=url, api=js_api)
+        return Window()
+
+    def press():  # as pywebview does it, see js_bridge_call there
+        def call():
+            with pytest.raises(SystemExit):  # nothing comes back, or pywebview would run it as code in the page
+                getattr(made["api"], "_logins")()
+        thread = threading.Thread(target=call)
+        thread.start()
+        thread.join(30)
+        assert not thread.is_alive()
+        return handed[-1]
+
+    def start(**more):
+        assert not [name for name in dir(made["api"]) if not name.startswith("_")], "pywebview would write functions into the page"
+        assert press() == {}, "a no"
+        says[0] = True
+        assert logins.read(press()["code"])["pixabay"] == KEYS["pixabay"]
+        save({**KEYS, "pixabay": ""})  # by the program, while the window is open
+        shown = logins.read(press()["code"])
+        assert "pixabay" not in shown and {k: shown[k] for k in KEYS if k != "pixabay"} == {k: v for k, v in KEYS.items() if k != "pixabay"}
+        assert httpx.get(made["url"] + "api/state").json()["other"] is False, "the page says when it is on the screen"
+        save(dict.fromkeys(KEYS, ""))
+        assert "nothing to take along yet" in press()["error"]
+        desk.stop_running(force=True)
+        for _ in range(100):
+            if not desk.running_url():
+                break
+            time.sleep(0.1)
+        assert press() == {"error": "That did not work. Try again."}
+
+    made = {}
+    monkeypatch.setitem(sys.modules, "webview", types.SimpleNamespace(create_window=create_window, start=start))
+    monkeypatch.setattr(sys, "argv", ["postman"])
+    Window.events.closing = type("Event", (), {"__iadd__": lambda self, more: self})()
+    macapp.main()
+    assert len(asked) == 5 and all("Whoever scans it can post for you. Only show it to your own phone." in message for message in asked)
+    told = "".join(capfd.readouterr()) + "".join(f.read_bytes().decode("latin-1") for f in (tmp_path / "data").rglob("*") if f.is_file() and f.name != secrets.FILE)
+    assert not [key for key in PRIVATE if key in told]
 
 
 # ---------------------------------------------------------------- a newer version
@@ -289,6 +474,12 @@ def test_a_newer_version(pair, monkeypatch):
             raise base.Lost(False)
         return base.Reply(200, {}, answer[0])
 
+    def app():
+        try:
+            return mac.phone_app()["url"].rpartition("/")[2]
+        except Refused as no:
+            return str(no)
+
     monkeypatch.setattr(base, "call", call)
     there = {"version": "9.0.0", "url": "https://github.com/anymeansai/Mr.-Postman/releases/latest/download/Mr-Postman.dmg"}
     assert mac.news() == mac.news() == there and len(asked) == 1
@@ -302,6 +493,25 @@ def test_a_newer_version(pair, monkeypatch):
         ahead[0] += timedelta(days=2)
         answer[0] = release(tag, *([files] if files else []))
         assert bool(mac.news()) is new, tag
+        # A code that leads to nothing helps nobody. Only when that is sure: the address is a good guess.
+        assert app() == ("Mr-Postman.apk" if (files is None or "Mr-Postman.apk" in files) else "The app for your phone is not out yet. Try again after the next update.")
+    ahead[0] += timedelta(days=2)
+    answer[0] = release(files=["Mr-Postman.dmg"])
+    assert mac.news()["version"] == "9.0.0" and "not out yet" in app()
+    answer[0] = release()
+    assert app() == "Mr-Postman.apk", "it came out a moment ago"
+    ahead[0], answer[0] = ahead[0] + timedelta(days=2), None
+    assert app() == "Mr-Postman.apk"
+    # The copy for trying (android/README.md) never becomes the real one, whatever its number is.
+    monkeypatch.setattr(news, "FILE", "Mr-Postman.apk")
+    ahead[0], answer[0] = ahead[0] + timedelta(days=2), release(f"v{news.VERSION}")
+    assert mac.news() == {}
+    mac.for_trying = True
+    assert mac.news() == {"version": news.VERSION, "url": news.GET + "Mr-Postman.apk", "real": True}
+    ahead[0], answer[0] = ahead[0] + timedelta(days=2), release(files=["Mr-Postman.dmg"])
+    assert mac.news() == {}
+    mac.for_trying = False
+    monkeypatch.setattr(news, "FILE", "Mr-Postman.dmg")
     for odd in ({}, {"data": []}, {"tag_name": "v9.0.0", "assets": [None, 5, {}]}, {"tag_name": ["v9.0.0"], "assets": "Mr-Postman.dmg"}, {"message": "rate limit"}):
         ahead[0] += timedelta(days=2)
         answer[0] = odd
@@ -351,12 +561,21 @@ def by_hand(picture, turned, blur, noise, width):
 SHOW = r"""
   const shot = n => page.screenshot({ path: `${process.env.SHOTS}/${n}.png` }), code = CODE;
   await it(s => { s.keys.zernio = true; }); await at('connections');
-  await page.click('button:text-is("Use on my phone")'); assert.match(await page.innerText('#ask-t'), /can post for you/);
-  await page.click('#ask-no'); assert.deepEqual(await asked('/api/logins'), []); // nothing is even fetched before the yes
-  await answer('/api/logins', 200, { code, left: [] });
-  const open = async () => { await page.click('button:text-is("Use on my phone")'); await page.click('#ask-yes'); await page.waitForSelector('#qr-code >> visible=true'); };
+  const start = () => page.click('button:text-is("Use on my phone")'), mine = '#qr button:text-is("I have it, show my logins")';
+  await start(); assert.equal(await page.innerText('#qr-h'), 'Use it on your phone'); await shot('start');
+  await page.click(mine); await seen('#qr .err:has-text("Open the Mr. Postman app for this.")'); // a tab of a browser
+  await answer('GET /api/news/phone', 200, { url: APP }); await page.click('#qr button:text-is("Get the app")'); await page.waitForSelector('#qr-code >> visible=true');
+  assert.equal(await page.innerText('#qr-h'), "Scan this with your phone's camera"); assert.equal(await page.innerText('#qr-n'), ''); await shot('app');
+  // The window of the Mac app: asks by itself, and hands over what came out of it.
+  const app = says => page.evaluate(says => { window.told = []; devices.app = () => ({ postMessage: m => { told.push(JSON.parse(m)); setTimeout(() => devices.got(says)); } }); }, says);
+  await app({}); await page.click(mine); await page.waitForTimeout(100); assert.equal(await page.innerText('#qr-h'), "Scan this with your phone's camera"); // a no
+  assert.deepEqual(await page.evaluate(() => told.map(t => [t.funcName, t.params])), [['_logins', []]]); await page.click('#qr [data-close]');
+  assert.deepEqual(await asked('/api/logins/shown'), []); await app({ code, left: [] });
+  const open = async () => { await start(); await page.click(mine); await page.waitForSelector('#qr-code >> visible=true'); };
   const white = () => page.$eval('#qr-code', c => c.width); // 0: there is no picture any more
   await open(); assert.match(await page.innerText('#qr-n'), /^Gone in (60|59) seconds$/); await shot('mac');
+  assert.equal(await page.innerText('#qr-h'), 'Scan this in Mr. Postman on your phone'); assert.equal(await page.innerText('#qr-t p'), 'Not with the camera app.');
+  assert.match(await page.innerText('#qr-t p:nth-child(2)'), /press "Get my logins from my Mac"/); assert.equal((await asked('/api/logins/shown')).length, 1);
   const box = await page.locator('#qr').boundingBox(); assert(box.y >= 0 && box.y + box.height <= 860, 'all of it can be seen');
   const [each, sharp] = await page.$eval('#qr-code', c => [c.getBoundingClientRect().width / c.width * devicePixelRatio, c.width]); assert(Math.abs(each - 1) < 0.01 && sharp > 300);
   assert(!await page.evaluate(code => document.documentElement.outerHTML.includes('sk_') || JSON.stringify(localStorage).includes('sk_'), code), 'only the picture has it');
@@ -364,11 +583,12 @@ SHOW = r"""
   await open(); await page.clock.setFixedTime(Date.now() + 40000); await page.waitForFunction(() => /in (20|19|18) seconds/.test($('qr-n').textContent)); assert(await white());
   await page.clock.setFixedTime(Date.now() + 62000); await page.waitForFunction(() => $('qr-n').textContent === 'The code is gone.');
   assert.equal(await white(), 0); assert(!await page.isVisible('#qr-code')); await shot('gone');
-  await answer('/api/logins', 200, { code, left: ['Facebook'] }); await page.click('#qr-again'); await page.waitForSelector('#qr-code >> visible=true');
+  await app({ code, left: ['Facebook'] }); await page.click('#qr button:text-is("Show it again")'); await page.waitForSelector('#qr-code >> visible=true');
   assert.match(await page.innerText('#qr-t'), /Facebook did not fit/); await page.evaluate(() => go('calendar')); await empty();
-  await answer('/api/logins', 400, { error: 'There is nothing to take along yet.' }); await at('connections');
-  await page.click('button:text-is("Use on my phone")'); await page.click('#ask-yes'); await seen('#two .err:has-text("nothing to take along")'); assert(!await page.isVisible('#qr'));
-  assert.equal((await asked('/api/logins')).length, 4);
+  await app({ error: 'There is nothing to take along yet.' }); await at('connections');
+  await start(); await page.click(mine); await seen('#qr .err:has-text("nothing to take along")'); assert(!await page.isVisible('#qr-code'));
+  assert.equal((await asked('/api/logins/shown')).length, 3); assert.deepEqual(await asked('/api/logins'), []);
+  await answer('GET /api/news/phone', 400, { error: 'The app for your phone is not out yet.' }); await page.click('#qr-app'); await seen('#qr .err:has-text("not out yet")');
 """
 
 
@@ -377,9 +597,11 @@ def test_the_code_on_the_mac(pretend, pair, read_code, monkeypatch, tmp_path, mu
     monkeypatch.setenv("SHOTS", str(tmp_path))
     pair.on("mac")
     save({**KEYS, "facebook": {**KEYS["facebook"], "token": "EAAB" + "x9Yz" * (140 if much else 45)}})
-    code = pair.mac.show_logins()["code"]
+    code = show(pair.mac)["code"]
     assert (len(code) > 1100) is much
-    tell(pretend, SHOW.replace("CODE", json.dumps(code), 1))
+    tell(pretend, SHOW.replace("CODE", json.dumps(code), 1).replace("APP", json.dumps(news.GET + news.APP), 1))
+    with Image.open(tmp_path / "app.png") as picture:
+        assert read_code(picture.convert("L")) == ["https://github.com/anymeansai/Mr.-Postman/releases/latest/download/Mr-Postman.apk"]
     with Image.open(tmp_path / "mac.png") as picture:
         assert read_code(picture.convert("L")) == [code]
         for turned, blur, noise in ((0, 0.6, 3), (7, 0.6, 4), (-20, 0.6, 3), (91, 0.8, 3)):  # as wide as a phone's camera takes it
@@ -397,6 +619,7 @@ ON_PHONE = r"""
   const fresh = s => { s.songs = []; s.videos = []; s.posts = []; for (const k in s.keys) s.keys[k] = false; for (const p in s.connections) s.connections[p] = { route: 'zernio', ok: false, name: '', detail: 'Not connected yet.' }; };
   const works = s => { for (const k in s.keys) s.keys[k] = true; for (const p in s.connections) s.connections[p] = { route: 'zernio', ok: p !== 'facebook', name: p === 'facebook' ? '' : '@nova', detail: '' }; s.other = true; };
   const get = where => page.locator(`${where} button:has-text("Get my logins from my Mac")`);
+  const scan = async where => { await get(where).click(); await seen('#ask-h:has-text("On your Mac first")'); await page.click('#ask button:text-is("Open the camera")'); };
 """
 
 
@@ -404,11 +627,17 @@ def test_a_new_phone_gets_the_logins(pretend):  # noqa: F811
     tell(pretend, ON_PHONE + r"""
   await phone(); await it(fresh); await at('make');
   await seen('#m-song :text("Already have Mr. Postman on your Mac?")');
-  await answer('/api/logins/scan', 200, { found: false, there: '' }); await get('#m-song').click(); await page.waitForTimeout(200); // gone back
-  assert.deepEqual(await asked('/api/logins/keep'), []); assert(await page.isVisible('#m-song'));
-  await answer('/api/logins/scan', 400, { error: 'That is not the code from your computer.' }); await get('#m-song').click(); await seen('#m-song .err:has-text("not the code")');
-  await answer('/api/logins/scan', 200, { found: true, there: '' }); await it(works, false); await get('#m-song').click();
-  await page.waitForSelector('#connections >> visible=true'); await seen('#toast:has-text("Connected: TikTok, Instagram, YouTube")');
+  await get('#m-song').click(); assert.equal(await page.innerText('#ask-t'), 'Open Mr. Postman there, then Connections, then Use on my phone.');
+  await page.click('#ask button:text-is("Not now")'); assert.deepEqual(await asked('/api/logins/scan'), []); // no camera before that
+  await answer('/api/logins/scan', 200, { found: false, there: '' }); await scan('#m-song'); await seen('#ask-h:has-text("On your Mac first")'); // gone back: the same words again
+  assert.equal((await asked('/api/logins/scan')).length, 1); await page.click('#ask-no'); await page.waitForTimeout(150);
+  assert.deepEqual(await asked('/api/logins/keep'), []); assert(await page.isVisible('#m-song')); assert.equal((await asked('/api/logins/scan')).length, 1);
+  await answer('/api/logins/scan', 400, { error: 'That is not the code from your computer.' }); await scan('#m-song'); await seen('#m-song .err:has-text("not the code")');
+  // They are saved, and what they can do comes one by one.
+  await answer('/api/logins/scan', 200, { found: true, there: '' }); await it(s => { for (const k in s.keys) s.keys[k] = true; for (const p in s.connections) s.connections[p] = { route: 'zernio', ok: false, name: '', detail: 'Checking...', checking: true }; }, false);
+  await scan('#m-song'); await page.waitForSelector('#connections >> visible=true'); await page.waitForTimeout(150);
+  assert.deepEqual(await page.$$eval('.conn .state', s => s.slice(0, 4).map(x => x.textContent)), Array(4).fill('Checking your login')); assert(!await page.isVisible('#toast')); assert(!await page.isVisible('#conn-tiktok .btn:text-is("Connect")'));
+  await it(works); await seen('#toast:has-text("Connected: TikTok, Instagram, YouTube")');
   assert.deepEqual(await asked('/api/logins/keep'), [{ yes: true }]); assert.equal(await page.locator('.err').count(), 0);
   await seen('#two p:has-text("Your Mac and your phone each have their own videos.")'); assert(!await page.isVisible('button:text-is("Use on my phone")'));
   await at('make'); assert(!await get('#m-song').isVisible(), 'only a phone with nothing on it asks for that here');
@@ -418,9 +647,19 @@ def test_a_new_phone_gets_the_logins(pretend):  # noqa: F811
 def test_a_question_before_the_phone_changes_its_logins(pretend):  # noqa: F811
     tell(pretend, ON_PHONE + r"""
   await phone(); await at('connections'); await answer('/api/logins/scan', 200, { found: true, there: 'YouTube and Facebook' });
-  await get('#two').click(); await seen('#ask-t:has-text("other logins here for YouTube and Facebook. The ones from your Mac")'); await page.click('#ask-no'); await page.waitForTimeout(150);
-  assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }]);
-  await get('#two').click(); await page.click('#ask-yes'); await page.waitForTimeout(300); assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }, { yes: true }]);
+  await scan('#two'); await seen('#ask-t:has-text("other logins here for YouTube and Facebook. The ones from your Mac")'); assert.doesNotMatch(await page.innerText('#ask-t'), /planned/);
+  await page.click('#ask-no'); await page.waitForTimeout(150); assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }]);
+  await answer('/api/logins/scan', 200, { found: true, there: 'YouTube', posts: 4 });
+  await scan('#two'); await seen('#ask-t:has-text("4 planned posts still go out, but you may not be able to stop them here any more.")'); await page.click('#ask-yes'); await page.waitForTimeout(300); assert.deepEqual(await asked('/api/logins/keep'), [{ yes: false }, { yes: true }]);
+""")
+
+
+def test_the_line_that_opens_the_settings_of_the_phone(pretend):  # noqa: F811
+    tell(pretend, ON_PHONE + r"""
+  await phone(); await it(s => { s.alerts = [{ id: 'asleep', level: 'warn', text: 'Your phone does not let me wake up, so waiting posts may not go out.\nBattery: choose Unrestricted.', action: { label: 'Fix it', open: 'settings' } }]; }); await at('make');
+  const words = page.locator('#alerts .note > span'), one = await words.evaluate(e => parseFloat(getComputedStyle(e).lineHeight)); assert((await words.innerText()).split('\n').length === 2 && (await words.boundingBox()).height > 1.9 * one);
+  await page.click('#alerts button:text-is("Fix it")'); await page.waitForTimeout(150); assert.deepEqual(await asked('/api/open'), [{ what: 'settings' }]); assert(await page.isVisible('#make'));
+  await answer('/api/open', 500, { error: 'That did not work.' }); await page.click('#alerts button:text-is("Fix it")'); await seen('#toast:has-text("That did not work.")');
 """)
 
 
@@ -433,7 +672,8 @@ def test_what_disconnecting_does_to_the_other_one(pretend):  # noqa: F811
   };
 """
     tell(pretend, look.replace("OTHER", "true") + r"""
-  await says('tiktok', 'zernio', 'phone'); await says('youtube', 'direct', 'phone'); await says('youtube', 'zernio', 'phone'); await says('facebook', 'direct', undefined);""")
+  await says('tiktok', 'zernio', 'phone'); await says('youtube', 'direct', 'phone'); await says('youtube', 'zernio', 'phone'); await says('facebook', 'direct', undefined);
+  assert.match(await page.innerText('#two p'), /^If you also use it on your phone: /); // only the code was shown here""")
     tell(pretend, ON_PHONE + look.replace("OTHER", "true") + r"""
   await phone(); await says('tiktok', 'zernio', 'Mac'); await says('youtube', 'direct', undefined); await says('facebook', 'direct', undefined);""")
     tell(pretend, look.replace("OTHER", "false") + "await says('tiktok', 'zernio', undefined); await says('youtube', 'direct', undefined);")
@@ -447,5 +687,8 @@ def test_the_line_about_a_newer_version(pretend):  # noqa: F811
   await seen('#connections [data-new]:has-text("New version of Mr. Postman: 9.0.0")');
   assert.equal(await page.getAttribute('#connections [data-new] a', 'href'), url);
   await page.setViewportSize({ width: 412, height: 860 }); await at('make'); await page.click('#burger'); await seen('#menu [data-new]:has-text("New version")');
-  await page.click('#menu [data-close]'); await answer('GET /api/news', 200, {}); await at('connections'); await page.waitForTimeout(200); assert(!await page.isVisible('#connections [data-new]'));
+  assert.equal(await page.getAttribute('#menu [data-new] a', 'href'), url);
+  await page.click('#menu [data-close]'); await answer('GET /api/news', 200, { version: '9.0.0', url, real: true }); await at('connections'); // the copy for trying
+  await seen('#connections [data-new]:has-text("The real Mr. Postman is out. It starts empty.")'); assert.doesNotMatch(await page.innerText('#connections [data-new]'), /New version/); await at('make');
+  await answer('GET /api/news', 200, {}); await at('connections'); await page.waitForTimeout(200); assert(!await page.isVisible('#connections [data-new]'));
 """)

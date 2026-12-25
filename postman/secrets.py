@@ -42,6 +42,13 @@ def ask_again() -> None:
             _held = None
 
 
+def look_again() -> None:
+    """The next look at a key asks the Keychain itself: another program of ours may have saved something since the last one."""
+    global _held
+    with _lock:
+        _held = None
+
+
 def set(name: str, value: str) -> None:
     put({name: (value or "").strip()})
 

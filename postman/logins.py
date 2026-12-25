@@ -1,7 +1,8 @@
 """The logins on their way from the Mac to the phone: one QR code, from screen to camera. No network, no file, no log.
 
-The page on the Mac draws it (qr in ui/index.html), the phone's scanner reads it (androidapp.py). In the code is "MRP1" and
-then JSON, in plain letters. Not packed: a scanner hands over text, and bytes that are none may arrive changed. Written as
+The window of the Mac app reads them and hands them to its page (macapp.py), which draws the code (qr in ui/index.html). The
+phone's scanner reads it (androidapp.py). The program that answers on 127.0.0.1 never gives them away: on a Mac every other
+program, and every other person signed in to it, can ask there too. In the code is "MRP1" and then JSON, in plain letters. Not packed: a scanner hands over text, and bytes that are none may arrive changed. Written as
 letters again, a packed one would be as long as this.
 
 Left out on purpose:
@@ -31,8 +32,8 @@ LOGINS = {
     "pixabay": _KEY,
 }
 CHOICES = {"routes": {"youtube": _WAY, "facebook": _WAY}, "accounts": dict.fromkeys(PLATFORMS, r"[\w.\-]{1,100}")}
-CALLED = {"zernio": "TikTok and Instagram", "youtube_client": "YouTube", "youtube_token": "YouTube", "facebook": "Facebook",
-          "pixabay": "Stock clips"}
+CALLED = {"zernio": ["TikTok", "Instagram"], "youtube_client": ["YouTube"], "youtube_token": ["YouTube"], "facebook": ["Facebook"],
+          "pixabay": ["Stock clips"]}
 NOT_OURS = "That is not the code from your computer. On your Mac, open Connections and press Use on my phone."
 
 
@@ -56,8 +57,9 @@ def _saved(name: str):
     return {k: everything.get(k) for k in LOGINS[name]}
 
 
-def show(engine: Engine) -> dict:
-    """On the Mac: the text for the code. Whoever has it can post, so it goes to the window and nowhere else."""
+def show(state: dict) -> dict:
+    """On the Mac: the text for the code, with the ways to post and the accounts that the page shows. Whoever has it can post, so
+    only the window asks for it, after the person has said yes there."""
     kept = {name: _saved(name) for name in LOGINS}
     kept = {name: value for name, value in kept.items() if _fits(name, value)}
     if "youtube_client" not in kept:
@@ -66,8 +68,9 @@ def show(engine: Engine) -> dict:
         raise Refused(secrets.REFUSED)
     if not kept:
         raise Refused("There is nothing to take along yet. Connect something here first.")
-    routes = engine.settings()["routes"]
-    choices = {"routes": {p: routes[p] for p in CHOICES["routes"]}, "accounts": engine.zernio_accounts()}
+    now = state["connections"]
+    choices = {"routes": {p: now[p]["route"] for p in CHOICES["routes"]},
+               "accounts": {p: c["account"] for p, c in now.items() if c["account"] and c["route"] == "zernio"}}
 
     def text() -> str:
         return MARK + json.dumps(kept | choices, separators=(",", ":"))
@@ -77,8 +80,7 @@ def show(engine: Engine) -> dict:
         del kept[name]
     if not kept or len(text()) > MOST:
         raise Refused("Your logins are too long for one code. Connect your phone by hand, under Connections there.")
-    engine.store.set_setting("_other", True)
-    return {"code": text(), "left": [CALLED[name] for name in left]}
+    return {"code": text(), "left": [called for name in left for called in CALLED[name]]}
 
 
 def read(text) -> dict:
@@ -97,21 +99,28 @@ def read(text) -> dict:
     return bundle
 
 
-def replaced(engine: Engine, bundle: dict) -> str:
-    """What the phone has already, and would be another one after this. "" when nothing gets lost."""
-    names = [CALLED[k] for k in LOGINS if k in bundle and _fits(k, _saved(k)) and _saved(k) != bundle[k]]
-    now = engine.state()["connections"]
-    names += [NAMES[p] for p, way in bundle.get("routes", {}).items() if now[p]["ok"] and now[p]["route"] != way]
-    return join(dict.fromkeys(names)) if names else ""
+def replaced(engine: Engine, bundle: dict) -> dict:
+    """What the phone has already, and would be another one after this: the names, "" when nothing gets lost, and how many
+    planned posts are out of reach then."""
+    lost = [k for k in LOGINS if k in bundle and _fits(k, _saved(k)) and _saved(k) != bundle[k]]
+    names, now, mine = [name for k in lost for name in CALLED[k]], engine.state()["connections"], engine.zernio_accounts()
+    # Another account, or another way to post, counts too. Also for one that is signed out at the moment: it was chosen here.
+    names += [NAMES[p] for p, account in bundle.get("accounts", {}).items() if mine.get(p, account) != account]
+    names += [NAMES[p] for p, way in bundle.get("routes", {}).items()
+              if now[p]["route"] != way and (now[p]["ok"] or now[p]["name"])]
+    made_with = {"zernio": {"zernio"}, "youtube": {"youtube_client", "youtube_token"}, "facebook": {"facebook"}}
+    posts = sum(not made_with["zernio" if post["route"] == "zernio" else post["platform"]].isdisjoint(lost)
+                for post in engine.store.rows("posts", "status = 'scheduled'"))
+    return {"there": join(dict.fromkeys(names)) if names else "", **({"posts": posts} if posts else {})}
 
 
 def keep(engine: Engine, bundle: dict) -> None:
-    """Saves all of it in one go, and looks what works."""
+    """Saves all of it in one go. What works is looked up afterwards (start_over)."""
     new = {k: v if isinstance(v, str) else json.dumps(v) for k, v in bundle.items() if k in LOGINS}
     if "youtube_client" in bundle and "youtube_token" not in bundle and _saved("youtube_client") != bundle["youtube_client"]:
         new["youtube_token"] = ""  # a login belongs to the key it was made with
     secrets.put(new)
     engine.store.set_setting("routes", {**engine.settings()["routes"], **bundle.get("routes", {})})
-    engine.store.set_setting("_accounts", bundle.get("accounts", {}))
+    engine.store.set_setting("_accounts", {**engine.zernio_accounts(), **bundle.get("accounts", {})})
     engine.store.set_setting("_other", True)
     engine.start_over()

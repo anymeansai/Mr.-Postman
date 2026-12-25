@@ -138,8 +138,9 @@ Older plans stay in the db as they are, and still come out the same: a plan with
       "anger, head banging" is two wishes, with or without the comma, and each is searched on its own. For a feeling or a kind of music (FEELINGS) what a camera sees is searched and not the word: nobody labels a clip "heavy" for what a musician means by it
 
 ### secrets.py  (owner: publish)
-    get(name) set(name, value) delete(name)       # macOS Keychain through keyring, service "Mr Postman", all keys in the one entry "keys" so macOS asks at most once; elsewhere or if the keychain fails, a 0600 file in data(). Values never logged, never sent to the browser.
+    get(name) set(name, value) delete(name)       # macOS Keychain through keyring, service "Mr Postman", all keys in the one entry "keys" so macOS asks at most once; elsewhere or if the keychain fails, a 0600 file in data(). Values never logged, and no address of the program gives one away. The one way out is the QR code for the phone, in the window of the Mac app (below).
     get_json(name) set_json(name, dict)           # a login of several values
+    look_again()                                  # the window of the Mac app is a process of its own: what the program saved since is read again
     refused() ask_again()                         # did the Mac say no (Deny, locked)? Then a key that seems to be missing may be there: nothing is called "not connected" for it, posts wait (code "locked"), and REFUSED says what to do. It is asked again when a key is saved and after Check again, never by itself.
     Names: pixabay, zernio, youtube_client, youtube_token, facebook. With MRPOSTMAN_DATA set (tests, a second copy) the real keychain is left alone.
     Never read one while answering /api/state: after an update macOS asks for a password per key, and the reader waits for that. The yes/no answers the screen needs are in the settings row "_keys": worked out in the background when missing, written when a key is saved, corrected by every real read (engine._read_key).
@@ -274,10 +275,12 @@ Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET
     PUT  /api/keys/facebook      {"app_id","app_secret","user_token"} -> {"pages":[{"id","name"}]}     POST /api/connect/facebook {"page_id"}
     POST /api/connect/zernio/{platform} -> {"url"}
     DELETE /api/connections/{platform}
-    POST /api/logins             on the Mac: the logins as the text of the QR code (logins.py) -> {"code": str, "left": [what did not fit]}. Only for the window that shows it: never saved, logged or kept by the page
-    POST /api/logins/scan        on the phone: opens the scanner and waits for it -> {"found": bool, "there": "YouTube and Facebook" or ""}      there: what would be replaced. Nothing is saved yet, and the answer has no login in it
-    POST /api/logins/keep        {"yes": bool}      saves what was scanned, once, and looks what works. No: forgets it
-    GET  /api/news               {} | {"version","url"}      when GitHub has a newer Mr. Postman for this device. Asks there once a day at most
+    POST /api/logins             always 403. Whoever is signed in to this Mac can open the page and has its token then, so the logins never come from here (see The Mac app)
+    POST /api/logins/shown       the page of the Mac app has just shown the code: from now on a phone may have the same logins
+    POST /api/logins/scan        on the phone: opens the scanner and waits for it -> {"found": bool, "there": "YouTube and Facebook" or "", "posts": n?}      there: what would be replaced. posts: planned ones that were made with a login that goes. Nothing is saved yet, and the answer has no login in it
+    POST /api/logins/keep        {"yes": bool}      saves what was scanned, once. What works is looked up afterwards: until then connections say "checking". No: forgets it
+    GET  /api/news               {} | {"version","url"}      when GitHub has a newer Mr. Postman for this device. Asks there once a day at most. "real": true in the copy for trying: the real one is out, and goes beside it
+    GET  /api/news/phone         {"url"} of the app for the phone, or a refusal while no release has one
     POST /api/refresh            re-reads statuses from the platforms -> {"done": false} when that takes too long to wait for; it goes on by itself
     POST /api/quit               {"force": bool}?   -> 409 {"error","uploading": n} while posts still have to be handed over or taken back, or waiting videos uploaded again, unless forced. Posts that wait for a sign-in do not count, here and in jobs.sending
     GET  /api/hello              {"app":"mr-postman","version"}     how a second copy, and the Mac app, find the running one
@@ -317,13 +320,14 @@ The guide has one way for everybody: a new project, External, the person's own e
 
 ## The Mac app (`postman/macapp.py`, `packaging/mac/`)
 A window (pywebview) around the same screen. It starts the program as a second process (`--serve`), so a stuck window never interrupts an upload, and joins one that is already running.
+"Use on my phone" is the one thing that goes past the program: the page asks its window (pywebview's `js_api`, `Side._logins`), macOS asks the person with a dialog that no page can press, the window reads the logins itself and hands the text for the QR code to `devices.got()`. In a normal browser there is no such window, and the page says to open the app. The page never saves the text, and the picture goes after 60 seconds. pywebview's own way back into the page (`return`, `evaluate_js`, `expose`) runs code that our policy for the page forbids, so only `run_js` is used.
 Closing the window closes the program, but asks first while posts still have to be handed over or taken back. `build.sh` makes the .dmg; `check.sh` installs it like a person would and runs `try_it.py`, which makes a real video with it.
 
 ## The Android app (`postman/androidapp.py`, `android/`)
 
 The same program in a service, its page in a window. How it is installed, built and released: `android/README.md`.
-- Once a day while a post waits (here, at Zernio or at its platform), Android starts it for a moment: `visit()` reads everything again, hands over what is due, uploads waiting videos again, and closes, after 8 minutes at the latest. It tells the phone with `daily(bool)` whether there is a reason to. If it was away for more than 3 days while something waited, the line "open me once a week" shows after all.
-- The logins come over in one QR code (`logins.py`, at most 1500 characters): checked strictly, held in memory until the person has said yes, then saved in one write. Never posts, videos or songs: each is on the calendar of one device only.
+- Once a day while a post waits (here, at Zernio or at its platform), Android starts it for a moment: `visit()` reads everything again, hands over what is due, uploads waiting videos again, and closes, after 8 minutes at the latest. It tells the phone with `daily(bool)` whether there is a reason to. If it was away for more than 3 days while something waited, the line "Your phone does not let me wake up" shows, with a button to the right page of the phone's settings. It stays until a `visit()` has worked (`_slept`). When the phone does allow it by then, the line "open me once a week" shows in its place until that visit.
+- The logins come over in one QR code (`logins.py`, at most 1500 characters): checked strictly, held in memory until the person has said yes, then saved in one write. It asks when another login, another account or another way to post was there. Without a clear answer about them because of the internet, it looks again every minute. Never posts, videos or songs: each is on the calendar of one device only.
 - Two copies: `...app` with the key for good, `...dev` for trying, which looks for a free port 100 further on.
 
 ## The screen (`postman/ui/index.html`)

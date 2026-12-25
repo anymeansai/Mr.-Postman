@@ -7,15 +7,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Intent
+import android.net.Uri
 import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.File
 import java.util.TimeZone
 import kotlin.concurrent.thread
@@ -79,6 +84,7 @@ class Program : Service() {
         tell = { startForeground(1, note()) }
         Daily.now?.done()
         begin()
+        if (address != null) screen?.show()  // it was here already, for its moment once a day, and has not looked for a window
         return START_STICKY
     }
 
@@ -134,7 +140,21 @@ class Program : Service() {
     /** Something still has to go out, or nothing any more. */
     fun daily(on: Boolean) = Daily.plan(this, on)
 
+    /** Does the phone let it wake up by itself? In its settings that is Battery, Unrestricted. */
+    fun free() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    /** The page about this app in the phone's settings. */
+    fun settings() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+
     fun scan() { main.post { screen?.scan() ?: scanned(null) } }
+
+    /** Google brings the scanner to the phone the first time an app asks for it. Asked early, it is there when it is needed. */
+    fun fetchScanner() {
+        ModuleInstall.getClient(this)
+            .installModules(ModuleInstallRequest.newBuilder().addApi(GmsBarcodeScanning.getClient(this)).build())
+            .addOnFailureListener { Log.w("postman", "the scanner does not come early", it) }  // then Screen.scan waits for it
+    }
 
     fun browse(url: String) { main.post { screen?.browse(url) } }
 

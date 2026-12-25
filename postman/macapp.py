@@ -25,6 +25,33 @@ def _wait(url, seconds=60):
     return None
 
 
+class Side:
+    """What the page can ask of its own window. Only that page can, through pywebview, and no other program on this Mac: there is no
+    address for it. Names with "_" stay off the page: for the others pywebview writes functions there, with the kind of code that
+    the page forbids (the policy in server.py)."""
+
+    def __init__(self, url):
+        self._url, self._window = url, None
+
+    def _logins(self):
+        """The logins as text for the QR code, after a yes to a question of the Mac itself, which no page can press."""
+        try:
+            answer = self._read() if self._window.create_confirmation_dialog(
+                "Show your logins as a code?", "Show your logins as a code?\n\nWhoever scans it can post for you. Only show it to "
+                "your own phone.\n\nPress OK to show it.") else {}
+        except Exception as problem:
+            from postman.engine import plain
+            answer = {"error": plain(problem, "That did not work. Try again.")}
+        self._window.run_js(f"devices.got({json.dumps(answer)})")
+        sys.exit()  # ends this thread. Or pywebview tries to hand over an answer, with that same kind of code
+
+    def _read(self):
+        """The same program file as the one that saved them, so the Keychain does not ask for each of the two."""
+        from postman import logins, secrets
+        secrets.look_again()
+        return logins.show(_get(self._url + "api/state", 20))
+
+
 def main():
     # The app file is also the program itself: the window starts a second copy with --serve,
     # so a stuck window can never interrupt an upload.
@@ -52,7 +79,9 @@ def main():
     page = dict(url=url) if ok else dict(html=(
         "<body style='font:20px -apple-system;background:#0d0d11;color:#fff;padding:60px'>"
         "<h2>Mr. Postman could not start.</h2><p>Quit it, then open it again. If it still happens, restart your Mac.</p>"))
-    window = webview.create_window("Mr Postman", width=1280, height=860, min_size=(380, 600), background_color="#0d0d11", **page)
+    side = Side(url)
+    window = side._window = webview.create_window("Mr Postman", width=1280, height=860, min_size=(380, 600), background_color="#0d0d11",
+                                                  js_api=side, **page)
 
     asking, sure = threading.Lock(), threading.Event()
 
