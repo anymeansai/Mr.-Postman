@@ -52,8 +52,9 @@ Ground rules
     windows(analysis, seconds) -> list[dict]      # every part of the song a video this long can show, best first. "drop_bar": the bar of the drop in it, or None. Always starts on a bar line, never runs past the end
     plan_batch(song: dict, analysis: dict, clips: list[dict], count: int, seed: int, options: dict) -> list[dict]   # VideoPlans
       song: "song_path" (or "path"), "cover_path" (or "cover"). options: "hooks" (one text per video), "seconds" (5 to 60, else 15), "pace" ("calm|auto|hard"), "transitions" (the allowed ones),
-      "art" = {"over": near the end, else true, "mixed": between the clips, else false}, "before" = facts() of the last 12 videos of this song, newest first, so that videos made one at a time differ too
-    replan(plan, song, analysis, clips, change, seed) -> VideoPlan          # a new one, the old one is left alone. PlanError says in plain words why something can't be done
+      "art" = {"over": near the end, else true, "mixed": between the clips, else false}, "before" = facts() of the last 12 videos of this song, newest first, so that videos made one at a time differ too,
+      "shown" = what every earlier video shows of the clips, of all songs, oldest first: for each a list of shown_in(), one that is open in the editor has two. What nobody saw yet always comes first. Once there is nothing left: what was shown least and the longest ago, and not the same opening, the same shot on the drop or the same two shots in a row, as long as there is another
+    replan(plan, song, analysis, clips, change, seed, shown=()) -> VideoPlan          # a new one, the old one is left alone. PlanError says in plain words why something can't be done
       change, one or more of:
         {"start_bar"} {"seconds"} {"pace"} {"transitions"} {"flow": name | "other"}      new cuts, the same pictures as far as they fit
         {"sections": [{"beats", "level": 0..4 | null}] | "auto"}      all parts at once, after one was stretched, split or joined. {"section": i, "level"}: only that one. null and "auto" = the way the song wants it
@@ -62,6 +63,7 @@ Ground rules
         {"hook": {"text"?,"style"?,"pos"?,"until": "end|drop"?}}      the first text, the way Review sends it
     words_of(model, plan) -> dict                 # {"hook", "texts"} of the first for the second: words that go when the big artwork comes go when it comes there
     describe(plan, analysis, clips=()) -> dict    # the plan part of EditView, see the HTTP API. clips: only for the length of the clips in a plan from before 1.1
+    shown_in(plan) -> dict                        # {"shots": [[clip_id, first frame, frames], ...], "drop": which of them, or None, "frames"}. A stutter and a freeze are one shot. new_footage(clips, shown) says how many seconds of every clip are left, and how many one second of video takes
     facts(plan) -> dict                           # what "before" wants to know about one finished plan. main: its transitions, without cut and fade. The engine keeps the same facts of deleted and older versions itself (engine._short_facts)
     FLOWS                                         # {name: short label for the screen}
 
@@ -170,7 +172,7 @@ Older plans stay in the db as they are, and still come out the same: a plan with
 SQLite, one writer lock, JSON columns. Tables: songs, batches (what was asked for, so a remix or a restart knows), videos, posts, settings, events.
     A video has its words (hook, captions) from the moment it is asked for. Its plan comes later, after the clips: `planned` in the view. Words typed in between count, and make another rev so that a plan with the old ones is thrown away.
     video.status: queued rendering ready failed
-    1.1 added columns: songs.caption, videos.cover (what was chosen, null = the usual moment), videos.pictured (which cover the JPG shows), videos.draft (the unsaved plan), videos.past (short facts of earlier versions, for "before"). An old database gets them by itself, and null always means "as before".
+    1.1 added columns: songs.caption, videos.cover (what was chosen, null = the usual moment), videos.pictured (which cover the JPG shows), videos.draft (the unsaved plan), videos.past (short facts of earlier versions, for "before", and since 1.5 what they showed of the clips. A posted video that is deleted keeps it there, one that never went out gives it back). An old database gets them by itself, and null always means "as before".
     1.2 added settings.stock_skip (stock clips that were left out, the last 500), and `stock_first` in what was asked for (the order that was on the screen). `cadence` in last_post is dropped at the first start, and a `vary` of true becomes 15 minutes.
     videos.edited = what the person typed, so that nothing automatic goes over it: a platform's name for the caption there, "title" and "tags" for YouTube's.
     posts.options = what the post was approved with: duration, rev (of the video), account, cover, for YouTube tags, for TikTok its answers. "again" is added by Try again.
@@ -236,7 +238,7 @@ What people see on the profile. videos.cover = {"kind":"frame","frame"} | {"kind
 Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET needs header `X-Postman: <token>`; the token is in the page (`<meta name="postman-token">`, filled in by the server where the file has `__TOKEN__`). JSON in and out. Errors: `{"error": "plain words"}` with 4xx/5xx.
 
     GET  /                       the screen (postman/ui/index.html)
-    GET  /api/state              { "version", "home", "timezone", "songs":[Song], "clips":{"count","seconds","problems":[{name,why}],"reading":bool}, "videos":[Video], "posts":[Post], "jobs":{"rendering": id|null,"queued": n,"sending": n,"renewing": n,"message": str|null}, "connections":{platform: {"route","ok","name","detail","account": id or null, tiktok: "privacy_options":[...]?}}, "keys":{"pixabay":bool,"zernio":bool,"youtube_client":bool,"facebook":bool}, "settings":Settings, "other": bool, "alerts":[{"id","level":"info|warn|error","text","action"?:{"label","view"}}] }
+    GET  /api/state              { "version", "home", "timezone", "songs":[Song], "clips":{"count","seconds","problems":[{name,why}],"reading":bool,"fresh","shown","takes"}, "videos":[Video], "posts":[Post], "jobs":{"rendering": id|null,"queued": n,"sending": n,"renewing": n,"message": str|null}, "connections":{platform: {"route","ok","name","detail","account": id or null, tiktok: "privacy_options":[...]?}}, "keys":{"pixabay":bool,"zernio":bool,"youtube_client":bool,"facebook":bool}, "settings":Settings, "other": bool, "alerts":[{"id","level":"info|warn|error","text","action"?:{"label","view"}}] }
                                  clips.count and .seconds are what mode "folder" would use. connections stay ok through a passing failure. jobs.renewing: waiting videos to upload again now, also counted in jobs.sending. other: a second device got the logins of this one, or the other way round
     POST /api/songs              multipart: file, cover?, title?, artist?   -> Song (without title and artist they come from the file name, minus "master", "final", "v3" and the like, but never half a bracket and not the last word of "Dungeon Master"; analysis runs in the background; song.status analysing|ready|failed)
     PATCH /api/songs/{id}        {title, artist, link, hashtags:[...], caption}
@@ -289,7 +291,7 @@ Every request must have Host 127.0.0.1:<port> or localhost:<port>. Every non-GET
     GET  /{file}                 other files in postman/ui and the fonts
 
 Song  {id,title,artist,link,hashtags,caption,status,error,has_cover,analysis:{bpm,beat,first_downbeat,duration,drops,bars,energy,busy,waveform,tempo_ok,bar_ok,drop_ok},confirmed,created, progress while analysing}
-Clip  {id,name,duration,width,height,hdr,source,thumb}
+Clip  {id,name,duration,width,height,hdr,source,thumb,fresh}      fresh: how many seconds of it no video showed yet. In "clips" of the state: of all of them, with how many were "shown" and how many one second of video "takes"
 Video {id,song_id,batch_id,status,error,progress,hook,captions:{platform:{title,caption, youtube: tags:[]}},duration,bars,kind,rev,created,cover:{kind,frame?},picture,unsaved}      rev goes up with every new version of the file. picture: another text = another picture at /thumb and /cover. unsaved: there is a draft
 EditView {n (0 = as saved), changed, can_undo, film:{key, state: making|ready|failed, progress, error}, start_bar, last_start_bar, seconds, most_seconds, frames, fps, bpm, beat, beats, drop_frame, flow, flows:{name:label}, pace, transitions,
           sections:[{at,frames,beats,level,auto,own,name}], segments:[{at,frames,beats,clip_id,src_start,clip_seconds,into}], texts:[{id,text,TEXT,w,h,at,frames}] (the first is the hook), art:{ART,w,h,at,frames,soft} or null (no artwork), has_art,

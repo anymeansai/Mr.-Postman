@@ -27,7 +27,7 @@ import time
 import unicodedata
 import webbrowser
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, time as clock_time, timedelta, timezone
 from functools import lru_cache
@@ -353,6 +353,8 @@ class Engine:
         self._clip_problems: list[dict] = []
         self._clips_read = 0.0
         self._clips_began: float | None = None
+        self._looks: dict[str, tuple] = {}  # video -> (which version of it, what that one shows of the clips)
+        self._new_left: tuple = (None, {})  # which clips and videos there were, and what that means for the screen
         self._stock_note: str | None = None
         self._stock_asked = 0  # how often somebody asked what there is: only the newest question gets a full answer
         self._stock_shown: tuple[str, list[int]] = ("", [])  # the last one, and the clips the screen shows for it
@@ -767,7 +769,7 @@ class Engine:
         if files and not added:
             first = problems[0]["why"]
             raise Refused(first if len(problems) == 1 else f"None of those {len(problems)} files could be added. {first}")
-        return {"added": len(added), "clips": [self.clip_view(c) for c in added], "problems": problems}
+        return {"added": len(added), "clips": self.clip_views(added), "problems": problems}
 
     def grab_downloads(self) -> dict:
         added = part("clips").grab_downloads()
@@ -900,9 +902,12 @@ class Engine:
         self._message = "Choosing the cuts"
         # A video has its words from the start, except one that was waiting when 1.1.0 was closed.
         hooks = [v["hook"] for v in videos if v["hook"] is not None] or self._hooks(song, request, count)
+        # A new version has to differ from the earlier ones of this video. Other videos do not have to, as nobody gets to see those.
+        shown = self._shown([v["id"] for v in videos]) + [
+            facts["shown"] for v in videos for facts in reversed(v["past"] or []) if facts.get("shown")]
         plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed, {
             "hooks": hooks, **{k: request.get(k) or usual for k, usual in LOOK.items()},  # a remix of an older one knows less
-            "before": self._before(song["id"], videos)})
+            "before": self._before(song["id"], videos), "shown": shown})
         out = []
         for video, plan, hook in zip(videos, plans, hooks, strict=False):
             plan["hook"]["text"] = hook
@@ -924,7 +929,42 @@ class Engine:
         for video in self.store.rows("videos", "song_id = ?", (song_id,), order="created DESC, n DESC"):
             if video["id"] not in ids and len(found) < REMEMBERED:
                 found += [_short_facts(video["plan"])] if video["plan"] else (video["past"] or [])[:1]
-        return found[:REMEMBERED]
+        return [{k: v for k, v in facts.items() if k != "shown"} for facts in found[:REMEMBERED]]
+
+    def _seen_videos(self) -> list[tuple]:
+        """(video, its version) of all videos that somebody may see or has seen, the oldest first: those that are here, and
+        those that were posted before they were deleted. One that never went out gives back what it showed."""
+        posted = {post["video_id"] for post in self.store.rows("posts", "status = 'posted'", only=("video_id",))}
+        videos = self.store.rows("videos", "plan IS NOT NULL OR deleted = 1", order="created, n", only=("id", "rev", "deleted"))
+        return [(v["id"], (v["rev"], v["deleted"], getattr(self._top(v["id"]), "n", 0)))
+                for v in videos if not v["deleted"] or v["id"] in posted]
+
+    def _look_of(self, video_id: str, version: tuple) -> list[dict]:
+        """What a video shows of which clip, as it was saved and as it is open in the editor."""
+        known, looks = self._looks.get(video_id, (None, []))
+        if known != version:
+            video, top = self.store.get("videos", video_id), self._top(video_id)
+            if video["deleted"]:
+                looks = next(iter(video["past"] or []), {}).get("shown") or []  # one deleted before 1.5 did not keep it
+            else:
+                looks = [part("planner").shown_in(plan) for plan in (video["plan"], top and top.plan) if plan]
+            self._looks[video_id] = version, looks
+        return looks
+
+    def _shown(self, but: Collection[str] = ()) -> list[list[dict]]:
+        """What the videos show of the clips, over all songs and days, the oldest first: a new one has to show something else."""
+        return [*filter(None, (self._look_of(*seen) for seen in self._seen_videos() if seen[0] not in but))]
+
+    def _new_footage(self, clips: list[dict]) -> dict:
+        """How many seconds of these clips are new and how many were shown, and what a second of video takes. The screen asks
+        every second, so it is only worked out again when something changed."""
+        now = [(c["id"], c["duration"]) for c in clips], self._seen_videos()
+        if self._new_left[0] != now:
+            left, takes = part("planner").new_footage(clips, self._shown())
+            whole, fresh = sum(c["duration"] or 0 for c in clips), sum(left.values())
+            # The last bit of a clip is never used, so only what is more than that was shown.
+            self._new_left = now, {"fresh": round(fresh, 1), "shown": round(max(0, whole - fresh - .1 * len(clips)), 1), "takes": round(takes, 3)}
+        return self._new_left[1]
 
     def _choose_clips(self, request: dict, song: dict, count: int, shuffle: random.Random | None) -> list[dict]:
         """shuffle: for a new version of a video, which should not get the same stock clips again."""
@@ -1022,10 +1062,12 @@ class Engine:
         return self.store.setting("stock_skip") or []
 
     def _used_stock(self) -> set[int]:
-        """Those that are in a video already: the next videos get other ones first."""
+        """Those that are in a video already, or were in one that went out: the next videos get other ones first."""
         number = part("pixabay").number
-        videos = self.store.rows("videos", "plan IS NOT NULL")
-        return {number(shot.get("path") or "") for v in videos for shot in v["plan"]["segments"]} - {None}
+        videos = self.store.rows("videos", "plan IS NOT NULL", only=("plan",))
+        seen = {shot[0] for looks in self._shown() for look in looks for shot in look["shots"]}
+        paths = [shot.get("path") or "" for v in videos for shot in v["plan"]["segments"]]
+        return {number(path) for path in [*paths, *(c["path"] for c in self._clips if c["id"] in seen)]} - {None}
 
     def _song_facts(self, song: dict) -> dict:
         """The same facts under the names the other modules may look for."""
@@ -1544,10 +1586,12 @@ class Engine:
         for words in (change.get("hook"), change.get("set")):
             if isinstance(words, dict) and "text" in words:
                 words["text"] = _video_text(words["text"])
-        clips = self._clips_for(video, plan, song, change) if _needs_clips(change) else self._clips
+        clips, shown = self._clips, []
+        if _needs_clips(change):
+            clips, shown = self._clips_for(video, plan, song, change), self._shown([video["id"]])
         try:
             return part("planner").replan(_with_art(plan, song), self._song_facts(song), song["analysis"], clips, change,
-                                          random_bits.randbits(31))
+                                          random_bits.randbits(31), shown)
         except Exception as problem:
             log.warning("could not change a plan", exc_info=True)
             raise Refused(plain(problem, "That did not work. Try something else, or press Undo.")) from problem
@@ -2827,9 +2871,11 @@ class Engine:
             view["progress"] = round(self._progress.get(song["id"], 0.0), 3)
         return view
 
-    def clip_view(self, clip: dict) -> dict:
-        kept = ("id", "name", "duration", "width", "height", "hdr", "source")
-        return {**{k: clip.get(k) for k in kept}, "thumb": f"/api/clips/{clip['id']}/thumb"}
+    def clip_views(self, clips: list[dict]) -> list[dict]:
+        """fresh: how many seconds of it no video showed yet."""
+        kept, (fresh, _) = ("id", "name", "duration", "width", "height", "hdr", "source"), part("planner").new_footage(clips, self._shown())
+        return [{**{k: clip.get(k) for k in kept}, "thumb": f"/api/clips/{clip['id']}/thumb", "fresh": round(fresh[clip["id"]], 1)}
+                for clip in clips]
 
     def video_view(self, video: dict) -> dict:
         kept = ("id", "song_id", "batch_id", "status", "error", "hook", "captions", "duration", "bars", "kind", "rev",
@@ -2867,7 +2913,7 @@ class Engine:
             "version": VERSION, "home": str(self.paths.home()), "timezone": str(self.tz),
             "songs": [self.song_view(s) for s in self.store.rows("songs", "deleted = 0", order="created, rowid")],
             "clips": {"count": len(clips), "seconds": round(sum(c["duration"] or 0 for c in clips), 1),
-                      "problems": self._clip_problems, "reading": reading},
+                      "problems": self._clip_problems, "reading": reading, **self._new_footage(clips)},
             "videos": [self.video_view(v) for v in here],
             "posts": [self.post_view(p, by_id.get(p["video_id"])) for p in posts],
             "jobs": {"rendering": next((v["id"] for v in here if v["status"] == "rendering"), None),
@@ -3063,7 +3109,9 @@ def _short_facts(plan: dict) -> dict:
 
 
 def _with_past(video: dict) -> list[dict]:
-    return ([_short_facts(video["plan"])] if video["plan"] else []) + (video["past"] or [])[:5]
+    """The versions of a video that are over now, the newest first: how they looked, and what they showed of the clips."""
+    looks = [part("planner").shown_in(plan) for plan in (video["plan"], video["draft"]) if plan]
+    return ([{**_short_facts(video["plan"]), "shown": looks}] if video["plan"] else []) + (video["past"] or [])[:5]
 
 
 def _shrink(picture: Path, out: Path, draft: Path) -> None:

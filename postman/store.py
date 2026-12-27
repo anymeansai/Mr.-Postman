@@ -23,7 +23,7 @@ TABLES: dict[str, dict[str, str]] = {
     },
     # cover = the picture people see on the profile, as chosen (NULL = the usual moment), pictured = which one the JPG and
     # the thumb show by now. draft = the plan as changed in the editor and not saved yet. past = what earlier versions of
-    # the video looked like, so that a new one looks different.
+    # the video looked like and showed, so that a new one looks different, and the last version of a deleted one.
     "videos": {
         "id": "TEXT PRIMARY KEY", "song_id": "TEXT", "batch_id": "TEXT", "n": "INTEGER", "status": "TEXT",
         "error": "TEXT", "hook": "TEXT", "captions": "json", "edited": "json", "plan": "json", "seed": "INTEGER",
@@ -109,9 +109,10 @@ class Store:
 
     # rows
 
-    def rows(self, table: str, where: str = "1", args: tuple = (), order: str = "rowid") -> list[dict]:
+    def rows(self, table: str, where: str = "1", args: tuple = (), order: str = "rowid", only: tuple = ("*",)) -> list[dict]:
+        """only: these columns. A plan is long, and reading 300 of them takes a while."""
         with self._lock:
-            found = self._db.execute(f"SELECT * FROM {table} WHERE {where} ORDER BY {order}", args).fetchall()
+            found = self._db.execute(f"SELECT {', '.join(only)} FROM {table} WHERE {where} ORDER BY {order}", args).fetchall()
         return [_decode(table, row) for row in found]
 
     def get(self, table: str, row_id: str) -> dict | None:

@@ -764,6 +764,158 @@ def test_plenty_of_clips_never_repeats_anything():
     assert all(a[0] != b[0] or a[1] + a[2] / FPS <= b[1] + 1e-3 for a, b in zip(moments, moments[1:]))
 
 
+# ---------------------------------------------------------------- what earlier videos showed
+
+def pictures(plan):
+    """[(clip, first frame, end)] of everything somebody sees in a video, a stutter and a freeze once."""
+    return [(clip, a, a + n) for clip, a, n in planner.shown_in(plan)["shots"]]
+
+
+def frames_of(plans):
+    return {(clip, f) for p in plans for clip, a, z in pictures(p) for f in range(a, z)}
+
+
+def a_video_a_day(songs, lengths, days, seed=0, **options):
+    """The way it goes with somebody who posts every day: always one video, now of this song and then of that one."""
+    plans, shown = [], []
+    for day in range(days):
+        a = songs[day % len(songs)]
+        before = [planner.facts(p) for p in plans[::-1][len(songs) - 1::len(songs)]][:12]
+        plans += planner.plan_batch(SONG, a, clips(lengths), 1, 100 * seed + day, {"before": before, "shown": shown, **options})
+        shown.append([planner.shown_in(plans[-1])])
+    return plans
+
+
+def seen_before(plans):
+    """Per video: how much of it was in an earlier one, from 0 to 1."""
+    mine = [frames_of([p]) for p in plans]
+    return [len(now & set().union(*mine[:k])) / len(now) for k, now in enumerate(mine)]
+
+
+def same_moment(x, y):
+    return x[0] == y[0] and x[1] < y[2] and y[1] < x[2]
+
+
+def frames_in(lengths):
+    return sum(int((s - planner.TAIL) * FPS) for s in lengths)
+
+
+@pytest.mark.parametrize("songs", [1, 2])
+def test_no_video_shows_what_an_earlier_one_showed(songs):
+    """Eight clips of 12 s have 2864 frames, and a video takes 440 of them. So the sixth one is the last that can be all new."""
+    lengths, both = [12] * 8, [lively(), song()][:songs]
+    for seed in range(3):
+        plans = a_video_a_day(both, lengths, 8, seed)
+        for p in plans:
+            check(p, both[plans.index(p) % songs], lengths)
+        fits = int(np.searchsorted(np.cumsum([len(frames_of([p])) for p in plans]), frames_in(lengths), "right"))
+        again = seen_before(plans)
+        assert fits == 6 and max(again[:5]) == 0 and again[5] < .15, again           # a long shot may find no long gap at the very end
+        assert len(frames_of(plans[:7])) > .97 * frames_in(lengths)                  # nothing is left lying around
+
+
+def test_a_big_library_lasts_as_long_as_it_can():
+    rng = random.Random(5)
+    lengths = [round(rng.uniform(5, 40), 2) for _ in range(30)]                      # room for 46 videos
+    plans = a_video_a_day([lively(), song()], lengths, 30)
+    assert max(seen_before(plans)) == 0
+    shots = [(k, x) for k, p in enumerate(plans[:15]) for x in pictures(p)]          # and with a distance, while there is a lot of it
+    close = [k for k, (c, a, z) in shots if any(j < k and same_moment((c, a - 15, z + 15), y) for j, y in shots)]
+    assert len(close) <= .02 * len(shots)
+    assert np.mean([len({c for c, *_ in pictures(p)}) for p in plans]) >= 10         # still many clips in one video
+
+
+def test_when_everything_was_seen_it_comes_in_another_place():
+    lengths = [12] * 8
+    plans = a_video_a_day([lively()], lengths, 24)
+    everything = [pictures(p) for p in plans]
+    for k, now in enumerate(everything):
+        for then in everything[:k]:
+            assert not same_moment(now[0], then[0]), "the same opening"
+            assert not any(same_moment(a, c) and same_moment(b, d) for a, b in zip(now, now[1:]) for c, d in zip(then, then[1:]))
+    drops = [pictures(p)[planner.shown_in(p)["drop"]] for p in plans]
+    assert not any(same_moment(x, y) for x, y in itertools.combinations(drops, 2)), "the same shot on the drop"
+    # What was there the longest time ago comes first: hardly ever something from the last two videos, and from many videos at once.
+    late = range(8, 24)
+    assert np.mean([len(frames_of([plans[k]]) & frames_of(plans[k - 2:k])) / len(frames_of([plans[k]])) for k in late]) < .06
+    assert max(len(frames_of([plans[k]]) & frames_of([p])) / len(frames_of([plans[k]])) for k in late for p in plans[:k]) < .5
+
+
+def test_a_month_in_one_go_after_other_videos():
+    lengths = [30] * 20
+    first = batch(lively(), lengths, 14)
+    plans = batch(song(), lengths, 20, shown=[[planner.shown_in(p)] for p in first])
+    assert not frames_of(first) & frames_of(plans) and max(seen_before(plans)) == 0
+
+
+def test_what_a_video_shows():
+    a, plans = one_of_each()
+    for p in plans:
+        look = planner.shown_in(p)
+        assert look["frames"] == p["frames"] and json.loads(json.dumps(look)) == look
+        assert look["drop"] is None or p["drop_frame"] is not None and look["shots"][look["drop"]][0] == next(
+            s["clip_id"] for at, s in zip(cut_frames(p), p["segments"]) if at == p["drop_frame"])
+        assert len(look["shots"]) == 1 + sum(not same_picture(p, k) for k in range(1, len(p["segments"])))
+        assert len(frames_of([p])) <= p["frames"] + 2
+    mixed = batch(a, count=6, art={"over": False, "mixed": True})
+    assert all(clip != "artwork" for p in mixed for clip, *_ in pictures(p))
+    # A video that is open in the editor is there twice, and what both show counts once.
+    p, q = plans[0], change(plans[0], a, clips="other")
+    left, takes = planner.new_footage(clips(TWELVE), [[planner.shown_in(p), planner.shown_in(q)]])
+    assert abs(sum(left.values()) * FPS - (frames_in(TWELVE) - len(frames_of([p, q])))) < 60 and takes == len(frames_of([q])) / q["frames"]
+    assert planner.new_footage(clips([9]), [])[1] == 1
+
+
+@pytest.mark.parametrize("kw", [dict(clips="other"), dict(flow="other"), dict(pace="hard"), dict(pace="calm"), dict(seconds=22), dict(start_bar=60),
+                                dict(section=0, level=4),
+                                dict(sections=[{"beats": 9, "level": 3}, {"beats": 8, "level": 4}, {"beats": 9, "level": 1}]),
+                                dict(segment=0, clip="other"), dict(segment=3, clip="other")], ids=str)
+def test_a_change_takes_moments_nobody_saw(kw):
+    a, lengths = lively(), [12] * 10
+    plans = a_video_a_day([a], lengths, 4)
+    others, p = [[planner.shown_in(q)] for q in plans[:3]], plans[3]
+    for seed in range(4):
+        q = planner.replan(p, ART, a, clips(lengths), kw, seed, others)
+        assert moments(q) != moments(p)
+        assert not frames_of([q]) & frames_of(plans[:3])
+
+
+def test_other_clip_finds_something_nobody_saw():
+    """Pressed for every picture of a video. A clip that has nothing new for it is left out, as long as another one has."""
+    a, lengths = lively(), [12] * 10 + [3]
+    plans = a_video_a_day([a], lengths, 4)
+    others, p, tried = [[planner.shown_in(q)] for q in plans[:3]], plans[3], set()
+    worn = [{"shots": [["c10", 0, 90]], "drop": None, "frames": 450}]                # the short one was in another video from start to end
+    for k in range(len(p["segments"])):
+        q = planner.replan(p, ART, a, clips(lengths), {"segment": k, "clip": "other"}, k, [*others, worn])
+        assert not frames_of([q]) & frames_of(plans[:3]) and q["segments"][k]["clip_id"] not in ("c10", p["segments"][k]["clip_id"])
+        tried.add(q["segments"][k]["clip_id"])
+    assert len(tried) >= 7
+    # Picked by hand it may be anything.
+    assert planner.replan(p, ART, a, clips(lengths), {"segment": 2, "clip_id": "c10"}, 1, [*others, worn])["segments"][2]["clip_id"] == "c10"
+
+
+def test_artwork_that_goes_makes_room_for_something_new():
+    a, lengths = lively(), [12] * 10
+    first = batch(a, lengths, 4)
+    p = planner.plan_batch(SONG, a, clips(lengths), 1, 9, {"art": {"mixed": True}, "shown": [[planner.shown_in(q)] for q in first]})[0]
+    q = planner.replan(p, ART, a, clips(lengths), {"art": {"mixed": False}}, 1, [[planner.shown_in(q)] for q in first])
+    assert len(pictures(q)) > len(pictures(p)) and not frames_of([q]) & frames_of(first)
+
+
+def test_planning_stays_quick_after_a_year():
+    """It runs on a phone. Far more than it takes."""
+    rng = random.Random(1)
+    a, lengths = lively(), [round(rng.uniform(5, 40), 2) for _ in range(500)]
+    some = batch(a, lengths, 30)
+    shown = [[planner.shown_in(p)] for p in some] * 10
+    clock = time.perf_counter()
+    p = batch(a, lengths, 1, shown=shown)[0]
+    planner.replan(p, ART, a, clips(lengths), {"section": 0, "level": 3}, 1, shown)
+    planner.new_footage(clips(lengths), shown)
+    assert time.perf_counter() - clock < 3
+
+
 def test_order_of_the_clips_does_not_matter():
     a, c = song(), clips(TWELVE)
     mixed = random.Random(4).sample(c, len(c))
