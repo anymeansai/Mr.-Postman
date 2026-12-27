@@ -562,7 +562,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 }
 @media (max-width: 1240px) {
   .cal, .post { grid-template-columns: minmax(0, 1fr); }
-  #panel, .sum { position: static; max-height: none; }
+  #panel, .sum { position: static; max-height: none; } #panel { overflow: visible; overscroll-behavior: auto; } /* else it keeps every swipe to itself, and the page stands still */
 }
 @media (max-width: 960px) {
   nav.main { display: none; }

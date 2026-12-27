@@ -2,6 +2,7 @@
 the whole scenario of tests/test_whole.py, against the app instead of the program on this computer. run.sh starts this."""
 import json
 import re
+import threading
 import time
 
 import pytest
@@ -219,6 +220,29 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     picture("18 connected")
     assert page.js("window.mark") == "still the same page"
 
+    # While a video is being uploaded, over a slow line, the page follows the finger as always, wherever that is.
+    take, line = world.youtube.receive, threading.Event()
+    world.youtube.receive = lambda r: (line.wait(180), take(r))[1]
+    ask("POST", "/api/approve", {"video_ids": [first["id"]], "platforms": ["youtube"], "when": "now", "previewed": True, "consent": True})
+    page.js("refresh().then(() => { C.go(dayKey(new Date())); go('calendar') })")
+    page.wait("S.posts.some(p => p.status === 'sending') && $('pn-list').children.length", 60)
+    picture("18b being uploaded")
+    page.js("""(() => { window.gap = 0; let was = performance.now(); (function look(now) { gap = Math.max(gap, now - was); was = now; requestAnimationFrame(look) })(was) })()""")
+    left, top = page.place()
+    for _ in range(3):
+        page.js("$('pn-list').scrollIntoView({ block: 'center', behavior: 'instant' })")
+        before, room, x, y, much = page.js("""(() => { const r = $('pn-list').getBoundingClientRect();
+            return [scrollY, document.documentElement.scrollHeight - innerHeight - scrollY, r.x + r.width / 2, r.y + r.height / 2, devicePixelRatio] })()""")
+        x, y, way = left + x * much, top + y * much, -450 if room > before else 450
+        shell(f"input swipe {x:.0f} {y:.0f} {x:.0f} {y + way:.0f} 300")
+        time.sleep(1)
+        assert abs(page.js("scrollY") - before) > 40, f"the page stands still at {before}, with {room} to go"
+    print(f"while it was being uploaded, the page stood still for {page.js('gap'):.0f} ms at the longest")
+    assert page.js("gap") < 1500 and page.js("S.posts.some(p => p.status === 'sending')")
+    line.set()
+    page.wait("S.posts.every(p => p.status === 'posted')", 90)
+    world.youtube.receive = take
+
     # In a pocket: the screen off, no cable, and Android saving battery as hard as it can. Made and sent all the same.
     song = ask("GET", "/api/state")["songs"][0]["id"]
     shell("dumpsys battery unplug; input keyevent KEYCODE_SLEEP")
@@ -230,7 +254,7 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     print(f"with the screen off it took {time.monotonic() - began:.0f} s;", shell("dumpsys deviceidle get deep"))
     ask("POST", "/api/approve", {"video_ids": [second], "platforms": ["youtube"], "when": "now", "previewed": True, "consent": True})
     posts = phone.settled()
-    assert len(world.youtube.live()) == 1, posts
+    assert len(world.youtube.live()) == 2, posts
     assert shell("dumpsys deviceidle get deep") == "IDLE"
     shell("dumpsys deviceidle unforce; dumpsys battery reset; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
 

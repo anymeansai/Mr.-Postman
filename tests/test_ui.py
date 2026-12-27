@@ -2442,6 +2442,30 @@ def test_artwork_that_is_added_here(pretend):
 """)
 
 
+def test_every_page_follows_the_finger(pretend):
+    """On a phone, right after scheduling, nothing moved any more when the finger was on the list of the day: that kept the swipe to itself, though
+    it had nothing to scroll. Browsers do that since the end of 2025."""
+    tell(pretend, r"""
+  if (chosen.name() !== 'chromium') return await browser.close(); // only there a test has fingers
+  await it(s => { s.posts = ['tiktok', 'instagram', 'youtube'].map((platform, i) => ({ id: 'n' + i, video_id: 'v0', platform, status: i ? 'approved' : 'sending', when: null, created: new Date().toISOString(), route: 'zernio', url: null, detail: null, hook: '' })); s.jobs.sending = 3; });
+  const p = await browser.newPage({ viewport: { width: 412, height: 780 }, hasTouch: true, isMobile: true, locale: 'en-US' }), cdp = await p.context().newCDPSession(p); p.on('pageerror', e => wrong.push(e.message));
+  await p.goto(base); await p.waitForFunction(() => S);
+  const finger = (type, ...at) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at.map(([x, y], i) => ({ x, y, id: i })) }), top = () => p.evaluate(() => scrollY), stuck = [];
+  const rests = () => p.evaluate(async () => { for (let same = 0, was; same < 5;) { await new Promise(requestAnimationFrame); same = scrollY === was ? same + 1 : 0; was = scrollY; } }); // it still glides after a swipe
+  for (const view of ['make', 'review', 'review/post', 'calendar', 'connections']) {
+    await p.evaluate(v => go(v), view); await p.waitForFunction(v => location.hash === '#' + v && !document.getElementById(v.split('/')[0]).hidden, view);
+    const tall = await p.evaluate(() => document.documentElement.scrollHeight - innerHeight); if (view === 'calendar') assert(tall > 400, 'nothing to scroll there');
+    for (let at = 0; at < tall; at += 300) for (const y of [250, 450, 650]) {
+      await p.evaluate(t => scrollTo(0, t), at); await rests(); const from = await top(), by = from < tall / 2 ? -150 : 150, on = await p.evaluate(y => document.elementFromPoint(206, y)?.closest('[id]')?.id, y);
+      await finger('touchStart', [206, y]); for (let i = 1; i <= 6; i++) await finger('touchMove', [206, y + by * i / 6]);
+      const moved = await p.waitForFunction(from => Math.abs(scrollY - from) > 20, from, { timeout: 1500 }).catch(() => 0); await finger('touchEnd');
+      if (!moved) stuck.push(`${view}, ${on}`);
+    }
+  }
+  assert.deepEqual(stuck, []);
+""")
+
+
 def test_two_fingers_on_a_text(pretend):
     edit(pretend, r"""
   if (chosen.name() !== 'chromium') return await browser.close(); // only there a test has fingers
