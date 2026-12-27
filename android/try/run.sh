@@ -65,6 +65,7 @@ if [[ $abis == *arm64* ]]; then
   fi
   adb shell am start -W -n $APP/io.github.anymeansai.mrpostman.Screen > /dev/null
   begin $before $app $port || exit 1
+  adb shell pm grant $app android.permission.POST_NOTIFICATIONS  # else that question stays open in front of the app: nobody is there to answer it
   COOKIE="key=$(its_key $app)" uv run --no-sync python packaging/mac/try_it.py --keep http://127.0.0.1:$port || code=1
   key=$(its_key $app) had=$(library $app $port)
   begin $file $app $port || exit 1
