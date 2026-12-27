@@ -2310,6 +2310,24 @@ def test_a_moment_of_what_is_open_in_the_editor(app):
     assert not first.exists()
 
 
+def test_a_picture_that_is_drawn_anew_while_it_is_asked_for(app, monkeypatch):
+    """Its file is found, and gone before it is opened."""
+    (video,) = app.videos(1)
+    for name, path in (("cover_picture", "cover"), ("frame_picture", "frame/12"), ("look_picture", "edit/look/mono.jpg")):
+        real, asked = getattr(app.engine, name), []
+
+        def gone_once(*wish, real=real, asked=asked):
+            file = real(*wish)
+            asked.append(file)
+            if len(asked) == 1:
+                file.unlink()
+            return file
+        monkeypatch.setattr(app.engine, name, gone_once)
+        answer = app.http.get(f"/api/videos/{video}/{path}")
+        assert answer.status_code == 200 and answer.headers["content-type"] == "image/jpeg" and len(asked) == 2, path
+        Image.open(io.BytesIO(answer.content)).load()
+
+
 def test_asking_for_the_cover_while_the_video_is_made_again(app):
     """Not one broken picture on the way, and at the end the one of the last version."""
     (video,) = app.videos(1)

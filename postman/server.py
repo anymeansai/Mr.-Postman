@@ -7,6 +7,7 @@ pointing their name at us, and the token (known only to our page) stops them fro
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import html
@@ -195,6 +196,18 @@ def send_file(path: str | Path | None, missing: str, keep: str = "no-cache") -> 
     return FileResponse(path, media_type=kind, headers={"cache-control": keep})
 
 
+def send_picture(find: Callable[[], str | Path | None], missing: str) -> Response:
+    """For the small pictures that are drawn anew now and then. The old file can be gone in the moment between finding it and
+    opening it, so it is read here, and when it is gone the new one is asked for."""
+    for _ in range(5):
+        path = find()
+        if not path:
+            break
+        with contextlib.suppress(FileNotFoundError):
+            return Response(Path(path).read_bytes(), media_type="image/jpeg", headers={"cache-control": "no-cache"})
+    raise Refused(missing, 404)
+
+
 def policy(page: str) -> str:
     """Only scripts that were in our own page may run, each known by its fingerprint."""
     scripts = re.findall(r"<script(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script\s*>", page, re.S | re.I)
@@ -342,7 +355,7 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
     simple("GET", "/api/videos/{id}/file", lambda id: send_file(
         engine.video_file(id, "path"), "The video file is gone from your Videos folder. Press New version to make it again."))
     simple("GET", "/api/videos/{id}/thumb",
-           lambda id: send_file(engine.video_file(id, "thumb"), "This video has no picture yet."))
+           lambda id: send_picture(lambda: engine.video_file(id, "thumb"), "This video has no picture yet."))
     simple("PATCH", "/api/videos/{id}", engine.change_video)
     simple("POST", "/api/videos/{id}/remix", lambda id, body: engine.remix(id))
     simple("POST", "/api/videos/{id}/share", engine.share)
@@ -353,13 +366,13 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
     simple("DELETE", "/api/videos/{id}/edit", engine.forget_edit)
 
     asked("/api/videos/{id}/edit/film", lambda id, wish: send_file(engine.film_file(id, wish.get("key")), "This is not ready yet."))
-    asked("/api/videos/{id}/edit/look/{grade}.jpg", lambda id, grade, wish: send_file(
-        engine.look_picture(id, grade, wish), "Try that again."))
+    asked("/api/videos/{id}/edit/look/{grade}.jpg", lambda id, grade, wish: send_picture(
+        lambda: engine.look_picture(id, grade, wish), "Try that again."))
     asked("/api/text.png", lambda wish: Response(
         engine.text_png(wish), media_type="image/png", headers={"cache-control": "max-age=600"}))
-    simple("GET", "/api/videos/{id}/cover", lambda id: send_file(engine.cover_picture(id), "This video has no cover yet."))
+    simple("GET", "/api/videos/{id}/cover", lambda id: send_picture(lambda: engine.cover_picture(id), "This video has no cover yet."))
     simple("PUT", "/api/videos/{id}/cover", engine.change_cover)
-    simple("GET", "/api/videos/{id}/frame/{n}", lambda id, n: send_file(engine.frame_picture(id, n), "Try that again."))
+    simple("GET", "/api/videos/{id}/frame/{n}", lambda id, n: send_picture(lambda: engine.frame_picture(id, n), "Try that again."))
 
     @route("POST", "/api/videos/{id}/cover")
     async def own_cover(request: Request):
