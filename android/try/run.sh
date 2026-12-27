@@ -19,14 +19,17 @@ crashed() {
   echo "--- Android itself crashed and started again"; system=$now
   adb logcat -b all -d | grep -E "Abort message|Cmdline:|FATAL EXCEPTION|init *: Service .*(signal|exited)|Watchdog.*(KILL|GOODBYE)" | cut -c1-260 | tail -40
 }
-# Installs a file (over the one that is there), opens it, and waits until its log says what it is made of.
+# Installs a file (over the one that is there), opens it, and waits until its log says what it is made of. The app that is there may
+# still be open, but not on top: a person comes from the browser. Never "incremental", as adb likes to: no phone gets it that way.
 begin() {  # file, app, port
   adb logcat -c
-  adb install -r "$1" || return 1
+  adb shell "input keyevent KEYCODE_WAKEUP; input keyevent KEYCODE_HOME"; sleep 2
+  adb install --no-incremental -r "$1" || return 1
   adb shell am start -W -n $2/io.github.anymeansai.mrpostman.Screen | grep TotalTime
   adb forward tcp:$3 tcp:$3 > /dev/null
   for _ in $(seq 120); do adb logcat -d --pid="$(adb shell pidof $2)" 2> /dev/null | grep -m1 "FreeType" && return; sleep 1; done
-  echo "it did not start"; return 1
+  echo "it did not start"; adb shell "dumpsys power | grep -m1 mWakefulness=; dumpsys activity activities | grep -E 'ResumedActivity|Hist '; pidof $2"
+  adb logcat -d | grep -E "ActivityManager|ActivityTaskManager|WindowManager" | grep "$2" | cut -c1-300 | tail -30; return 1
 }
 # What a person has in it: every clip, song and video by its content, and what the app says about them.
 library() {  # app, port
@@ -63,7 +66,7 @@ if [[ $abis == *arm64* ]]; then
   adb shell am start -W -n $APP/io.github.anymeansai.mrpostman.Screen > /dev/null
   begin $before $app $port || exit 1
   COOKIE="key=$(its_key $app)" uv run --no-sync python packaging/mac/try_it.py --keep http://127.0.0.1:$port || code=1
-  key=$(its_key $app) had=$(library $app $port); adb shell am force-stop $app
+  key=$(its_key $app) had=$(library $app $port)
   begin $file $app $port || exit 1
   [ -n "$key" ] && [ "$(its_key $app)" = "$key" ] || { echo "the update lost what was in the app"; code=1; }
   echo "in the library before the update:"; echo "$had"
