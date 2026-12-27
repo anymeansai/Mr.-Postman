@@ -4,7 +4,7 @@ Drop in a song. It cuts your clips to the beat, adds your cover art and your own
 
 ## Install (Mac)
 
-1. [Download Mr. Postman](https://github.com/anymeansai/Mr.-Postman/releases/latest/download/Mr-Postman.dmg) and open it. It is for Macs with an Apple chip, macOS 13 or newer.
+1. [Download Mr. Postman](https://github.com/anymeansai/Mr.-Postman/releases/download/v1.4.0/Mr-Postman.dmg) and open it. It is for Macs with an Apple chip, macOS 13 or newer.
 2. Drag **Mr Postman** onto **Applications**.
 3. Open it from Applications.
 

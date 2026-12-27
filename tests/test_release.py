@@ -41,6 +41,41 @@ def test_a_release_only_when_every_check_passed():
     assert not goes_out("1.2.3: better", "yes", test="success", app="success", key="success", android="success")
 
 
+def give_out(folder, message, readme) -> tuple[int, str, str, list[str]]:
+    """Does what the last step of "release" does, with a "gh" that only writes down what it was asked. (code, said, notes, files)"""
+    step = jobs("check")["release"].split("PHONE_ONLY: ")[1]
+    only = eval(re.match(r"\$\{\{ contains\(github\.event\.head_commit\.message, ('.*?')\) \}\}", step)[1]) in message  # noqa: S307
+    script = "\n".join(line[10:] for line in step.split("run: |\n")[1].splitlines())
+    for name in ("got", "bin", "postman", "packaging/mac", "android"):
+        (folder / name).mkdir(parents=True)
+    for name in ("postman/__init__.py", "packaging/mac/notes.md", "android/notes.md"):
+        (folder / name).write_text((ROOT / name).read_text())
+    (folder / "README.md").write_text(readme)
+    for name in ("Mr-Postman.dmg", "Mr-Postman.apk", "ffmpeg-sources.tar.xz"):
+        (folder / "got" / name).write_text(name)
+    gh = folder / "bin/gh"
+    gh.write_text('#!/bin/bash\n[ "$1" = api ] && echo v1.4.0\n[ "$2" = create ] && printf "%s\\n" "$@" > asked.txt\nexit 0\n')
+    gh.chmod(0o755)
+    done = subprocess.run(["bash", "-e", "-c", script], cwd=folder, capture_output=True, text=True, env={
+        **os.environ, "PATH": f"{folder / 'bin'}:{os.environ['PATH']}", "PHONE_ONLY": str(only).lower(), "GITHUB_REPOSITORY": "a/b", "GITHUB_SHA": "1" * 40})
+    asked = (folder / "asked.txt").read_text().split() if (folder / "asked.txt").exists() else []
+    return done.returncode, done.stdout + done.stderr, (folder / "notes.md").read_text(), [f for f in asked if f.endswith((".dmg", ".apk", ".xz"))]
+
+
+def test_a_release_for_the_phone_only(tmp_path):
+    """Then the Mac app stays as it is: it does not hear of a release without a file for it, and its link goes on giving the newest one there is."""
+    code, said, notes, files = give_out(tmp_path / "both", "9.9.9: better [release]", "")
+    assert code == 0 and files == ["Mr-Postman.dmg", "Mr-Postman.apk", "ffmpeg-sources.tar.xz"], said
+    assert "Mr-Postman.dmg" in notes and "On an Android phone?" in notes and "On a Mac?" not in notes
+
+    link = "https://github.com/a/b/releases/{}/Mr-Postman.dmg"
+    code, said, notes, files = give_out(tmp_path / "phone", "9.9.9: better [release] [phone only]", link.format("download/v1.4.0"))
+    assert code == 0 and files == ["Mr-Postman.apk", "ffmpeg-sources.tar.xz"], said
+    assert "On an Android phone?" in notes and "[1.4.0](https://github.com/a/b/releases/tag/v1.4.0)" in notes and "below.** For Macs" not in notes
+    code, said, _, files = give_out(tmp_path / "broken", "9.9.9: better [release] [phone only]", link.format("latest/download"))
+    assert code == 1 and "README.md has to point to v1.4.0" in said and not files, "the link for the Mac would give nothing"
+
+
 def test_the_key_is_only_where_nothing_else_runs():
     every = {(name, job): text for name in ("android", "check") for job, text in jobs(name).items()}
     assert [who for who, text in every.items() if "secrets." in text] == [("android", "key"), ("android", "sign")]

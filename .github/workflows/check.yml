@@ -59,6 +59,8 @@ jobs:
             dist/*.dmg
             ~/Library/Application Support/MrPostman/postman.log
   # Puts the app on the repo's download page. Only for a commit that asks for it, and only when every check passed.
+  # With [phone only] in the message as well, the release has just the app for the phone, and the Mac app that is out stays the newest: a Mac does
+  # not hear of a release without a file for it (postman/news.py). README.md then has to point to that older release for the Mac.
   # A release has the app for the phone too, once the fingerprint of its key is written down (android/README.md). Then it waits for
   # the whole try on a pretended phone.
   key:
@@ -98,6 +100,7 @@ jobs:
         with: {name: ffmpeg-sources, path: got}
       - env:
           GH_TOKEN: ${{ github.token }}
+          PHONE_ONLY: ${{ contains(github.event.head_commit.message, '[phone only]') }}
         run: |
           version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' postman/__init__.py)
           app=$(find got -name "*.dmg")
@@ -106,6 +109,12 @@ jobs:
           if [ -f got/Mr-Postman.apk ]; then
             mv got/Mr-Postman.apk got/ffmpeg-sources.tar.xz .
             files+=(Mr-Postman.apk ffmpeg-sources.tar.xz); cat android/notes.md >> notes.md
+          fi
+          if [ "$PHONE_ONLY" = true ]; then
+            files=(Mr-Postman.apk ffmpeg-sources.tar.xz)
+            mac=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(any(.assets[]; .name == "Mr-Postman.dmg"))][0].tag_name')
+            { sed '1,/^---$/d' android/notes.md; printf '\n**On a Mac?** Nothing new there this time. The newest one is [%s](https://github.com/%s/releases/tag/%s).\n' "${mac#v}" "$GITHUB_REPOSITORY" "$mac"; } > notes.md
+            grep -q "releases/download/$mac/Mr-Postman.dmg" README.md || { echo "::error::README.md has to point to $mac for the Mac"; exit 1; }
           fi
           gh release create "v$version" "${files[@]}" --target "$GITHUB_SHA" --title "Mr. Postman $version" --notes-file notes.md
           gh release view "v$version" --json assets,url --jq '.url, (.assets[] | "\(.name) \(.size)")'

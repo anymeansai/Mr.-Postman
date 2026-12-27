@@ -85,6 +85,21 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     ask = phone.ask
     picture("01 first start")
 
+    # Clips for the library, several at once, before there is a song.
+    def add_clips(field, which, shot):
+        page.tap(f"document.querySelector('{field}').closest('label')")
+        until(lambda: APP not in on_top(), 30, "the window for films")
+        time.sleep(3)
+        for n in which:
+            press("(Video|Media) taken|\\.mp4", which=n)
+        picture(shot)
+        press(f"^(Add|Done|Select|Open)( \\({len(which)}\\))?\\|")
+        until(lambda: len(ask("GET", "/api/clips")) == max(which) + 1, 90, "adding the clips")
+
+    add_clips("#f-lib", (0, 1, 2), "01b three clips chosen")
+    page.wait("$('m-lib-t').textContent.startsWith('3 clips ready')")
+    picture("01c three clips in the library")
+
     # A song, from the phone's downloads.
     page.tap("#f-song")
     choose(["^Nova - Night Bus"], "02 choosing a song")
@@ -99,16 +114,9 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     page.wait("!document.querySelector('#m-clips').hidden")
     picture("04 the clips")
 
-    # Several clips at once.
-    page.tap("document.querySelector('#f-clips').closest('label')")
-    until(lambda: APP not in on_top(), 30, "the window for films")
-    time.sleep(3)
-    picture("05 choosing clips")
-    for n in range(4):
-        press("(Video|Media) taken|\\.mp4", which=n)
-    picture("06 four chosen")
-    press("^(Add|Done|Select|Open)( \\(4\\))?\\|")
-    until(lambda: len(ask("GET", "/api/clips")) == 4, 90, "adding the clips")
+    # One more, where the clips for this video are chosen. The ones from before are there already.
+    page.wait("$('t-folder').textContent.startsWith('3 clips ready')")
+    add_clips("#f-clips", (3,), "06 one more chosen")
     picture("07 clips added")
 
     # The words, typed with the phone's keyboard.

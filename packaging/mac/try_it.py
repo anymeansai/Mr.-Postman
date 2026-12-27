@@ -54,7 +54,8 @@ with tempfile.TemporaryDirectory() as folder:
     here = {c["id"] for c in ask("GET", "/api/clips")}
     song_id = ask("POST", "/api/songs", files={"file": (song.name, song.read_bytes())})["id"]
     ask("POST", "/api/clips", files=[("files", (c.name, c.read_bytes())) for c in clips])
-    added = [c["id"] for c in ask("GET", "/api/clips") if c["id"] not in here]
+    # The same ones from a run with --keep, before an update, do not get in twice.
+    added = [c["id"] for c in ask("GET", "/api/clips") if c["id"] not in here or c["name"] in [clip.name for clip in clips]]
 
     def heard():
         found = next(s for s in ask("GET", "/api/state")["songs"] if s["id"] == song_id)

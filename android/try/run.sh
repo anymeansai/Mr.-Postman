@@ -28,6 +28,17 @@ begin() {  # file, app, port
   for _ in $(seq 120); do adb logcat -d --pid="$(adb shell pidof $2)" 2> /dev/null | grep -m1 "FreeType" && return; sleep 1; done
   echo "it did not start"; return 1
 }
+# What a person has in it: every clip, song and video by its content, and what the app says about them.
+library() {  # app, port
+  adb shell "cd /data/data/$1/files/home && find Clips Songs Videos -type f -exec sha256sum {} + | sort -k2"
+  for what in clips state; do curl -fsS -H "Cookie: key=$(its_key $1)" "http://127.0.0.1:$2/api/$what"; echo; done | python3 -c '
+import json, sys
+clips, state = map(json.loads, sys.stdin.read().strip().splitlines())
+for c in sorted(clips, key=lambda c: c["id"]): print("clip", c["id"], c["name"])
+for s in state["songs"]: print("song", s["id"], s["title"], s["status"])
+for v in state["videos"]: print("video", v["id"], v["status"])
+print("logins", json.dumps(state["keys"], sort_keys=True))'
+}
 its_key() { adb shell "sqlite3 /data/data/$1/files/data/postman.db \"SELECT value FROM settings WHERE key = '_token'\"" | tr -d '"\r'; }
 
 system=$(adb shell pidof system_server)
@@ -51,9 +62,13 @@ if [[ $abis == *arm64* ]]; then
   fi
   adb shell am start -W -n $APP/io.github.anymeansai.mrpostman.Screen > /dev/null
   begin $before $app $port || exit 1
-  key=$(its_key $app); adb shell am force-stop $app
+  COOKIE="key=$(its_key $app)" uv run --no-sync python packaging/mac/try_it.py --keep http://127.0.0.1:$port || code=1
+  key=$(its_key $app) had=$(library $app $port); adb shell am force-stop $app
   begin $file $app $port || exit 1
   [ -n "$key" ] && [ "$(its_key $app)" = "$key" ] || { echo "the update lost what was in the app"; code=1; }
+  echo "in the library before the update:"; echo "$had"
+  for _ in $(seq 60); do has=$(library $app $port); [ "$has" = "$had" ] && break; sleep 1; done  # the clips are read again at the start
+  [ "$(grep -c "Clips/" <<< "$had")" -ge 4 ] && [ "$has" = "$had" ] && echo "after it: all of it is still there" || { echo "the update changed the library:"; echo "$has"; code=1; }
   adb shell pidof $APP > /dev/null || { echo "the two do not run beside each other"; code=1; }
   COOKIE="key=$(its_key $app)" uv run --no-sync python packaging/mac/try_it.py http://127.0.0.1:$port || code=1
   echo "it takes, in MB:"; adb shell "du -sm /data/app/*/$app* /data/data/$app/files/* | sort -rn | head"

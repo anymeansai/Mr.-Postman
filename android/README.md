@@ -15,7 +15,7 @@ About 5 minutes. It needs Android 10 or newer and about 200 MB of free space, pl
 4. Open **Mr. Postman**.
 
 **A newer one:** the app says "New version" under **Connections**. Press **Get it** and install it the same way. Do not delete the
-old one first: everything in it stays, your logins, songs and planned posts too.
+old one first: everything in it stays, your clips, songs, videos, logins and planned posts.
 
 When the first video is being made it asks whether it may show notifications. Say yes: then you can see that it still works
 while you use another app or the screen is off.
@@ -54,7 +54,9 @@ Everything is as on the Mac, except:
 - **Finished videos** stay inside the app. The arrow under a video saves it to your gallery, in the album *Mr. Postman*.
 - **Back** closes what is open, then goes one page back.
 - **Closing:** swipe the app away. If something is still being made or sent, it finishes that first.
-- **Your logins** are in a file that only this app can read. Deleting the app deletes them, and its songs, clips and videos.
+- **Your logins** are in a file that only this app can read. When you delete the app, Android asks whether to keep its data. Without that
+  they are gone, and its songs, clips and videos too.
+- **Your clips** are copied into the app. You can add them on the first page, without a song, and delete them from your gallery after that.
 
 **Posts planned far ahead.** TikTok and Instagram posts wait at Zernio, which surely keeps a video for 7 days. While something
 waits, the phone wakes the app up for a moment once a day and uploads the video again when needed. You see nothing of it. It
@@ -151,6 +153,9 @@ A commit with `[release]` in its message, as for the Mac. It has to be the one t
 commit that only touches `android/` starts no release. When `fingerprint.txt` is there, `check.yml` also runs all of
 `android.yml`, with the try on the emulator, and the release waits for it. It then has `Mr-Postman.dmg`, `Mr-Postman.apk` and
 `ffmpeg-sources.tar.xz`, so the link at the top always gives the newest. If the try fails, nothing is released, for the Mac either.
+
+With `[release] [phone only]` the Mac app is left out, and the one that is out stays the newest: Macs do not hear of it. `README.md` in the
+main folder then has to point to that older release, or the link for the Mac would give nothing. The release says so and stops.
 
 Every build counts higher than the one before (minutes since 1970), or the phone would not take it as an update. The try installs
 the released app first and the new one over it, and looks whether everything is still there. For that both get the key of that run.

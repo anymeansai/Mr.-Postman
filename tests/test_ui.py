@@ -1471,6 +1471,23 @@ def test_a_folder_that_is_still_being_read_is_not_empty(pretend):
 """)
 
 
+def test_clips_can_be_added_without_a_song(pretend):
+    """The library grows whenever there is something new to put in, and nothing else has to be decided then."""
+    tell(pretend, r"""
+  const lib = () => page.innerText('#m-lib-t'), file = { name: 'a.mp4', mimeType: 'video/mp4', buffer: Buffer.from('x') };
+  await it(s => { s.clips = { count: 0, seconds: 0, problems: [], reading: false }; }); await at('make'); assert.equal(await page.innerText('#make-h'), 'Drop your song');
+  assert.equal(await lib(), 'None yet. Add them any time, without a song.');
+  await it(s => { s.clips.reading = true; }); assert.equal(await lib(), 'Reading your clips');
+  await it(s => { s.clips.reading = false; }); await answer('/api/clips', 200, { added: 2, clips: [], problems: [] }); await it(s => { s.clips.count = 2; }, false);
+  await page.setInputFiles('#f-lib', [file, { ...file, name: 'b.mp4' }]); await page.waitForSelector('text=2 clips added');
+  assert.equal((await asked('/api/clips')).length, 1); assert.equal(await lib(), '2 clips ready'); assert.equal(await page.innerText('#make-h'), 'Drop your song', 'it went somewhere else');
+  await answer('/api/clips', 200, { added: 0, clips: [], problems: [{ name: 'c.mp4', why: 'It has no picture.' }] }); await page.setInputFiles('#f-lib', { ...file, name: 'c.mp4' });
+  await seen('text=1 file left out. c.mp4: It has no picture.'); // what is wrong is told on this step
+  await page.setViewportSize({ width: 360, height: 780 }); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'wider than the phone');
+  const b = await page.locator('#m-lib .btn').boundingBox(); assert(b.height >= 44, 'too small for a thumb');
+""")
+
+
 def test_the_whole_song_name_can_be_read(pretend):
     """It goes into every post, so what is wrong with it must not hide behind three dots."""
     tell(pretend, r"""

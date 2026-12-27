@@ -687,6 +687,10 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
           <input type="file" id="f-cover" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp">
         </label>
       </div>
+      <div class="card row between" id="m-lib">
+        <div><p class="label">Your clips</p><p class="small dim" id="m-lib-t"></p></div>
+        <label class="btn" style="position:relative"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add clips<input type="file" id="f-lib" accept="video/*,.mov,.mp4,.m4v" multiple class="sr"></label>
+      </div>
       <div id="m-up" class="card tight" hidden><p class="label" id="m-up-t" role="status"></p><div class="bar"><i></i></div></div>
       <div id="m-old" class="tight" hidden><h2>Or use one again</h2><ul class="songs" id="m-songs"></ul></div>
     </div>
@@ -1387,6 +1391,7 @@ paintView.make = () => {
   if (step === 'clips') paintClips();
 };
 function paintSongs() {
+  const c = S.clips; txt($('m-lib-t'), c.count ? `${plural(c.count, 'clip')} ready` : c.reading ? 'Reading your clips' : 'None yet. Add them any time, without a song.');
   show($('m-old'), S.songs.length);
   sync($('m-songs'), S.songs, s => s.id + s.has_cover, s => h('li', {}, h('button', { class: 'song', onclick: () => { M.song = s.id; recheck = false; keepM(); paint(); scrollTo(0, 0); } },
     picture(s), h('span', { class: 'grow' }, h('b', { class: 'cut' }), h('span', { class: 'dim small cut', style: 'display:block' })))), (li, s) => {
@@ -1444,7 +1449,7 @@ async function sendClips(files) {
 }
 $('f-song').onchange = e => { if (e.target.files[0]) sendSong(e.target.files[0]); e.target.value = ''; };
 $('f-cover').onchange = e => { if (e.target.files[0]) holdCover(e.target.files[0]); e.target.value = ''; };
-$('f-clips').onchange = e => { sendClips([...e.target.files]); e.target.value = ''; };
+$('f-clips').onchange = $('f-lib').onchange = e => { sendClips([...e.target.files]); e.target.value = ''; };
 $('m-other').onclick = () => { M.song = null; keepM(); paint(); };
 $('m-for').querySelector('button').onclick = () => { P.wish = null; paint(); };
 
