@@ -1493,15 +1493,15 @@ class Engine:
         written."""
         if video["status"] == "rendering":
             self._abandoned.add((video["id"], video["rev"]))
-        self._forget_no_video(video["id"])
+        self._forget_failed(video["id"])
         self.store.update("videos", video["id"], status="queued", error=None, rev=video["rev"] + 1, draft=None, **new)
 
-    def _forget_no_video(self, video_id: str) -> None:
-        """Posts that failed because their video could not be made. Now it is made anew or gone, so nobody has to hear about
-        them any more."""
+    def _forget_failed(self, video_id: str) -> None:
+        """Failed posts of a video that is made anew, or deleted. What was approved is gone, so Try again can't help any more,
+        and nobody has to hear about them. One that may be out all the same stays."""
         for post in self.store.rows("posts", "video_id = ? AND status = 'failed'", (video_id,)):
-            if (post["extra"] or {}).get("no_video"):
-                self._set_post(post, "cancelled", detail="Its video could not be made.")
+            if not _may_be_out(post["resume"]):
+                self._set_post(post, "cancelled", detail="Its video was made anew or deleted.")
 
     def remix(self, video_id: str) -> dict:
         with self._draft_lock:
@@ -1530,7 +1530,7 @@ class Engine:
             with self.store.tx():
                 video = self._video(video_id)
                 self._must_be_free(video, "delete")
-                self._forget_no_video(video_id)
+                self._forget_failed(video_id)
                 self.store.update("videos", video_id, deleted=True, plan=None, draft=None, past=_with_past(video))
                 if video["status"] == "rendering":
                     self._abandoned.add((video_id, video["rev"]))
@@ -1999,7 +1999,9 @@ class Engine:
         file = self._cover_file(video["id"], key)
         # A moment comes out of the finished file, so with that one, see _render and _send.
         soon = kind == "frame" and (_in_work(video) or not video["pictured"] and (video["id"], key) not in self._no_cover)
-        if not soon and (video["pictured"] != key or not file.exists()):
+        # The artwork or an own picture is what it was, also when the video was finished just now and pictured is empty.
+        there = file.exists() and (video["pictured"] == key or kind != "frame")
+        if not soon and not there:
             if (video["id"], key) in self._no_cover or not video["plan"]:
                 return {}
             raise Refused(f"The cover of {_named(video)} was changed just now. Press the button again.", 409)
@@ -2155,14 +2157,20 @@ class Engine:
         before = dict(post["resume"] or {})
         if not _may_be_out(before):  # else the sender has to look first
             if video and video["status"] == "failed":  # then there may still be a file, but of the version before
-                self._set_post(post, "failed", extra={**(post["extra"] or {}), "no_video": True}, detail=(
-                    f"The video could not be made. {video['error'] or ''} You find it in Review. Schedule it again after that."))
+                self._set_post(post, "failed", extra={**(post["extra"] or {}), "no_video": True},
+                               detail=f"The video {_what_helps(video)}")
                 return True
-            if not _in_work(video) and not _has_file(video):
+            making = bool(video) and video["status"] in ("queued", "rendering")
+            if not making and not _has_file(video):
                 self._set_post(post, "failed", detail=f"The video file is gone from your Videos folder. {PUT_BACK}")
                 return True
             if at and now - at > LATE:  # a pile of late posts all at once is not what was approved
                 self._set_post(post, "failed", detail=TOO_LATE)
+                return True
+            if making:  # it was too late a moment ago, and was moved since. Its file is not there yet, or is the one from before
+                if not self.store.swap("posts", post["id"], {"status": "sending", "cancel": False}, status="approved",
+                                       tries=post["tries"] - 1):
+                    self._set_post(post, "cancelled", cancel=False, detail="Cancelled before it went out.")
                 return True
 
         def stop_here() -> None:
@@ -3010,7 +3018,12 @@ class Engine:
                       f"{NAMES[post['platform']]}. Look there, then tell me.", "Answer", "calendar")
         failed: dict[tuple, list] = {}
         for post in posts:
-            if post["status"] == "failed":
+            if post["status"] == "failed" and (post["extra"] or {}).get("no_video"):
+                video = videos[post["video_id"]]
+                key = f"failed-video-{video['id']}-{video['rev']}"
+                if not any(a["id"] == key for a in out):  # once for the video, not for every place
+                    alert(key, "error", f"{_named(video)} {_what_helps(video)}", "Show", "calendar")
+            elif post["status"] == "failed":
                 failed.setdefault((post["platform"], post["detail"] or ""), []).append(post)
         for (platform, why), group in failed.items():  # one line per cause, not one per post
             alert(f"failed-{group[0]['id']}-{len(group)}", "error",
@@ -3287,6 +3300,12 @@ def _named(video: dict | None) -> str:
 def _in_work(video: dict | None) -> bool:
     """It has its cuts, so the editor can play it. Only the finished file is not there yet."""
     return bool(video and video["status"] in ("queued", "rendering") and video["plan"])
+
+
+def _what_helps(video: dict) -> str:
+    """For a video that could not be made: the end of a sentence that begins with its name."""
+    space = "free up some space, " if re.search("out of (disk )?space", video["error"] or "") else ""
+    return f"could not be made: {space}press New version, then schedule it again."
 
 
 def _has_file(video: dict | None) -> bool:

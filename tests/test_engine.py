@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import errno
 import http.client
 import io
 import json
@@ -3329,8 +3330,7 @@ def test_a_video_that_can_not_be_made_after_all(app):
     app.parts.render_gate.set()
     app.wait_post(posts[good], "posted")
     failed = app.wait_post(posts[bad], "failed")
-    assert failed["detail"] == ("The video could not be made. Something went wrong while making this video. Press New version to "
-                                "try again. You find it in Review. Schedule it again after that.")
+    assert failed["detail"] == "The video could not be made: press New version, then schedule it again."
     assert [o.video_path for o in app.world.sent if "01" in o.video_path] == []
     assert "Press New version on it" in app.no("POST", f"/api/posts/{posts[bad]}/retry", status=409)
     app.ok("PATCH", f"/api/videos/{bad}", {"hook": "mended"})
@@ -3340,6 +3340,105 @@ def test_a_video_that_can_not_be_made_after_all(app):
     (again,) = app.approve([bad], ["instagram"])
     app.wait_post(again["id"], "posted")
     assert Counter(p for _, p in app.world.made.elements()) == {"instagram": 2} and len(app.world.sent) == 2
+
+
+def test_what_helps_when_videos_could_not_be_made(app, monkeypatch):
+    """One short sentence that is right for every cause, and one alert for each video, not for each place."""
+    causes = {"one": PlainError("“clip2.mp4” is not there any more. It may have been moved, renamed or deleted."),
+              "two": OSError(errno.ENOSPC, "No space left on device"),
+              "three": PlainError("This computer has run out of disk space. Free up a few gigabytes and try again.")}  # ff says it so
+
+    def breaks(plan, *_, **__):
+        app.parts.render_gate.wait(8)
+        raise causes[plan["hook"]["text"]]
+
+    monkeypatch.setattr(engine_module.part("render"), "render", breaks)
+    gone, *full = being_made(app, 3, hooks=["one", "two", "three"])
+    app.approve([gone, *full], ["tiktok", "instagram", "youtube"], tiktok=TIKTOK)
+    app.parts.render_gate.set()
+    until(lambda: {p["status"] for p in app.state()["posts"]} == {"failed"})
+    helps = "could not be made: press New version, then schedule it again."
+    space = "could not be made: free up some space, press New version, then schedule it again."
+    assert {(p["video_id"], p["detail"]) for p in app.state()["posts"]} == {
+        (gone, f"The video {helps}"), *((video, f"The video {space}") for video in full)}
+    assert [a["text"] for a in app.state()["alerts"]] == [f"“one” {helps}", f"“two” {space}", f"“three” {space}"]
+
+
+def test_the_old_file_stays_here_when_the_new_one_fails(app):
+    """It is still in the folder, but it is not what was approved. And once the video is deleted nobody hears about it any more."""
+    (video,) = app.videos(1)
+    app.parts.render_gate = threading.Event()
+    app.ok("PATCH", f"/api/videos/{video}", {"hook": "break it"})
+    (post,) = app.approve([video], ["instagram"])
+    app.parts.render_gate.set()
+    app.wait_post(post["id"], "failed")
+    assert Path(app.engine.store.get("videos", video)["path"]).exists() and not app.world.sent
+    assert app.state()["alerts"]
+    app.ok("DELETE", f"/api/videos/{video}")
+    assert app.post(post["id"])["status"] == "cancelled" and not app.state()["alerts"]
+
+
+def test_moved_at_the_very_moment_it_was_too_late(start, monkeypatch):
+    """Too late is said without waiting for the file. Moved, it is on time again, and the file that is there is the old one."""
+    clock = Clock("2027-01-10T12:00:00+00:00")
+    app = start(tz=UTC, now=clock)
+    (video,) = app.videos(1)
+    app.parts.render_gate = threading.Event()
+    app.ok("PATCH", f"/api/videos/{video}", {"hook": "the new words"})
+    (post,) = app.approve([video], ["instagram"], **app.on([video], "2027-01-10", "13:00"))
+    due, send, moved, seen = app.engine._due, Publisher.send, [], []
+
+    def slip():
+        found = due()
+        if found and not moved:
+            moved.append(app.ok("POST", f"/api/posts/{post['id']}/move", {"when": "2027-01-12T18:00"}))
+        return found
+
+    def look(self, o):
+        seen.append(json.loads(Path(o.video_path).read_text())["hook"]["text"])
+        return send(self, o)
+
+    monkeypatch.setattr(app.engine, "_due", slip)
+    monkeypatch.setattr(Publisher, "send", look)
+    clock.at += timedelta(hours=5)
+    app.engine._wake["send"].set()
+    until(lambda: moved)
+    time.sleep(.2)
+    assert not seen and app.post(post["id"])["status"] == "approved"
+    app.parts.render_gate.set()
+    app.wait_post(post["id"], "scheduled")
+    assert seen == ["the new words"] and app.engine.store.get("posts", post["id"])["tries"] == 1  # that round was no try
+
+
+def test_a_late_post_of_a_version_that_is_gone(start):
+    """It said to press Try again, and that can only answer that there is another version now."""
+    clock = Clock("2027-01-10T12:00:00+00:00")
+    app = start(tz=UTC, now=clock)
+    (video,) = being_made(app, hooks=["break it"])
+    (post,) = app.approve([video], ["instagram"], **app.on([video], "2027-01-10", "13:00"))
+    clock.at += timedelta(hours=5)
+    app.engine._wake["send"].set()
+    assert "time went by" in app.wait_post(post["id"], "failed")["detail"]
+    app.parts.render_gate.set()
+    until(lambda: app.video(video)["status"] == "failed")
+    app.ok("PATCH", f"/api/videos/{video}", {"hook": "mended"})
+    assert app.post(post["id"])["status"] == "cancelled" and not app.state()["alerts"]
+
+
+def test_finished_in_the_middle_of_an_approval(app, monkeypatch):
+    """Then the program has yet to look at its cover again. The artwork is there all the same, and nobody changed it."""
+    song = app.add_song()
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    (video,) = being_made(app, song=song)
+    app.ok("PUT", f"/api/videos/{video}/cover", {"kind": "art"})
+    made = app.engine._picture_cover
+
+    def finished(video_id):
+        made(video_id)
+        app.engine.store.update("videos", video_id, pictured=None)  # as _keep_video does
+
+    monkeypatch.setattr(app.engine, "_picture_cover", finished)
+    app.approve([video], ["instagram"])
 
 
 def test_a_little_late_goes_out_hours_late_does_not(start):

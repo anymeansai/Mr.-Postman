@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import wave
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -308,7 +309,7 @@ def in_browser(script: str, base: str, engine: str | None = None) -> str:
 def pretend():
     """A server that knows one song and three videos, and writes down what the page asks for."""
     box = {"state": example(), "log": [], "answers": {"/api/approve": [409, {"error": "The pretend server says no."}]}}
-    sound, studio, office = tune(), Studio(box), PostOffice(box)
+    sound, studio, office, counting = tune(), Studio(box), PostOffice(box), threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -343,6 +344,16 @@ def pretend():
                 return self.answer(box["log"])
             if path == "/api/songs/s1/audio":
                 return self.answer(sound, kind="audio/wav")
+            if "/frame/" in path and "drawing" in box["state"]:  # drawn on request, and that takes until the test says so
+                with counting:
+                    box["at_once"] = box.get("at_once", 0) + 1
+                    box["log"].append({"path": "/frame", "body": box["at_once"]})
+                end = time.monotonic() + 60
+                while box["state"]["drawing"] and time.monotonic() < end:
+                    time.sleep(0.01)
+                with counting:
+                    box["at_once"] -= 1
+                return self.answer(b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="16"/>', kind="image/svg+xml")
             if box["answers"].get("GET " + path):
                 status, answer = box["answers"]["GET " + path]
                 return self.answer(answer, status)
@@ -586,7 +597,7 @@ def test_planning_while_the_videos_are_being_made(pretend):
     tell(pretend, DAYS + r"""
   const making = n => it(s => { s.videos.forEach((v, i) => Object.assign(v, i < n ? { status: i ? 'queued' : 'rendering', planned: true, cover: { kind: 'frame', frame: 12 } } : { status: 'ready' })); });
   await making(2); await at('review'); assert.equal(await page.innerText('#r-count'), 'Still finishing them'); await next(); assert.equal(await page.innerText('#p-title'), '2 videos');
-  const line = () => page.innerText('#p-still'), pics = () => page.$$eval('#p-fan img', all => all.map(i => new URL(i.src).pathname));
+  const line = () => page.innerText('#p-still'), pics = async () => { await page.waitForFunction(() => [...document.querySelectorAll('#p-fan img')].every(i => i.src)); return page.$$eval('#p-fan img', all => all.map(i => new URL(i.src).pathname)); }; // they come one by one
   assert.equal(await line(), 'Still finishing your videos. You can schedule them now, they go out by themselves.'); assert.deepEqual(await pics(), ['/api/videos/v0/frame/12', '/api/videos/v1/frame/12'], 'a picture that is not there yet');
   await press(key(4)); await press(key(6)); await page.fill('#p-time', '19:30'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#tt-comment'); await page.check('#p-seen');
   const places = () => page.evaluate(() => ['p-title', 'p-facts', 'p-seen', 'p-go', 'p-rows'].map(id => { const r = $(id).getBoundingClientRect(); return [id, r.top, r.left, r.height]; })), was = await places();
@@ -598,6 +609,19 @@ def test_planning_while_the_videos_are_being_made(pretend):
   await it(s => { s.posts = s.posts.filter(p => p.video_id === 'v2'); }); await making(2); await at('review'); await next(); await page.check('#p-seen'); await it(s => { s.videos[0].rev = 2; }); assert(!await page.isChecked('#p-seen'));
   await it(s => { Object.assign(s.videos[0], { status: 'failed', error: 'No space left.' }); }); assert.equal(await page.innerText('#p-title'), '1 video'); assert.equal(await line(), 'Still finishing your video. You can schedule it now, it goes out by itself.');
   await it(s => { Object.assign(s.videos[1], { status: 'failed', error: 'No space left.' }); }); await page.waitForFunction(() => location.hash === '#review'); await seen('text=No space left.');
+""")
+
+
+def test_nothing_that_is_pressed_waits_behind_small_pictures(pretend):
+    """The program draws the picture of an unfinished video on request, and a browser has only six lines to it."""
+    tell(pretend, DAYS + r"""
+  const making = s => s.videos.forEach(v => Object.assign(v, { status: 'queued', planned: true, cover: { kind: 'frame', frame: 12 } }));
+  await some(12, s => { making(s); s.drawing = true; }); await at('review'); await next(); await page.waitForFunction(() => document.querySelectorAll('#r-post img[src]').length === 1);
+  const spots = () => page.evaluate(() => ['p-title', 'p-days', 'p-rows', 'p-seen', 'p-go'].map(id => { const r = $(id).getBoundingClientRect(); return [id, r.top + scrollY, r.height]; })), was = await spots();
+  await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.equal((await send()).video_ids.length, 12); assert.equal(Math.max(...await asked('/frame')), 1, 'they take the lines');
+
+  // they come one after the other, and nothing moves
+  await some(12, making); await at('review'); await next(); await it(s => { s.drawing = false; }); await page.waitForFunction(() => [...document.querySelectorAll('#p-fan img, #p-rows img, #p-days .got img')].every(i => i.naturalWidth)); assert.deepEqual(await spots(), was, 'it jumps');
 """)
 
 
@@ -626,6 +650,32 @@ def test_a_post_whose_video_is_still_being_made(pretend):
   // it could not be made: what helps is a new version, and trying the same again does not
   await it(s => { s.videos[0].status = 'failed'; Object.assign(s.posts[0], { status: 'failed', detail: 'The video could not be made. Press New version.' }); }); await seen('.pr >> text=The video could not be made.'); assert.equal(await page.locator('.pr >> text=Try again').count(), 0);
   await page.click('.pr button >> text=New version'); await page.waitForFunction(() => location.hash === '#review/edit/m0'); assert.equal((await asked('/api/videos/m0/remix')).length, 1);
+""")
+
+
+def test_its_time_goes_by_while_it_is_being_made(pretend):
+    tell(pretend, DAYS + r"""
+  await itIs(2026, 11, 10, 9); await some(1, s => { Object.assign(s.videos[0], { status: 'rendering', planned: true }); s.posts = [{ ...post(0), video_id: 'm0', status: 'approved', when: new Date(2026, 11, 10, 12).toISOString() }]; });
+  await at('calendar'); await seen('.pr >> text=It still goes out at this time, by itself.');
+  await page.clock.setFixedTime(new Date(2026, 11, 10, 12, 1)); await it(s => { s.videos[0].progress = 0.7; }); await seen('.pr >> text=It goes out by itself as soon as it is finished.');
+""")
+
+
+def test_a_video_that_fails_while_the_days_are_picked(pretend):
+    """It goes from the page, and somebody has to say why."""
+    tell(pretend, DAYS + r"""
+  await some(3, s => { for (const v of s.videos) Object.assign(v, { status: 'queued', planned: true }); }); await at('review'); await next(); await press(key(4)); await press(key(6)); await press(key(8)); assert(await page.isHidden('#toast'));
+  await it(s => { Object.assign(s.videos[1], { status: 'failed', error: 'A clip was gone.' }); }); await seen("#toast >> text=1 video didn't work. You find it in Review."); assert.deepEqual(await days(), [key(4), key(8)]);
+  await page.evaluate(() => show($('toast'), false)); await it(s => { s.videos[0].progress = 0.5; }); assert(await page.isHidden('#toast'), 'said again and again');
+""")
+
+
+def test_a_video_that_failed_is_said_once_for_all_places(pretend):
+    tell(pretend, DAYS + r"""
+  const failed = p => ({ ...post(2, p, 'failed'), video_id: 'm0', detail: 'The video could not be made: press New version, then schedule it again.' });
+  await some(1, s => { s.videos[0].status = 'failed'; s.posts = ['tiktok', 'instagram', 'youtube'].map(failed); }); await at('calendar'); await page.click(`#cal-days [data-day="${key(2)}"]`);
+  const all = sel => page.locator(sel + ' >> visible=true').count(); assert.deepEqual([await all('.pr .st'), await all('.pr >> text=could not be made'), await all('.pr button >> text=New version'), await all('.pr button >> text=Leave it')], [3, 1, 1, 1]);
+  await page.click('.pr button >> text=Leave it'); await page.waitForFunction(() => !document.querySelector('.pr [aria-busy]')); for (const p of ['tiktok', 'instagram', 'youtube']) assert.equal((await asked(`/api/posts/w2${p}/cancel`)).length, 1, p);
 """)
 
 
