@@ -158,7 +158,7 @@ def closed_while_uploading(phone, page, youtube):
         page.there()
         assert next(p for p in ask("GET", "/api/state")["posts"] if p["video_id"] == video)["status"] in ("processing", "posted")
     # Opened again just when it closes: then it is open, and stays that.
-    for moment in (0, .4, 1):
+    for moment in (0, .5, 3):
         shell(f"am stack remove {card()}")
         time.sleep(moment)
         phone.launch()
@@ -166,6 +166,17 @@ def closed_while_uploading(phone, page, youtube):
         assert pid() and APP in on_top(), f"opened again after {moment} s, it closed under the finger"
         phone.open_page()
         page.there()
+    # Something goes wrong while nobody looks: the phone says so, until the app is opened.
+    post = ask("GET", "/api/state")["posts"][0]
+    key("HOME")
+    sql(f"UPDATE posts SET status = 'failed' WHERE id = '{post['id']}'")
+    until(lambda: "1 video needs you" in notes(), 40, "saying that a video needs somebody")
+    shell("cmd statusbar expand-notifications")
+    picture("18f a video needs you")
+    shell("cmd statusbar collapse")
+    phone.launch()
+    until(lambda: "needs you" not in notes(), 20, "the notification going away")
+    sql(f"UPDATE posts SET status = '{post['status']}' WHERE id = '{post['id']}'")
 
 
 def test_by_hand(world, tmp_path):  # noqa: F811

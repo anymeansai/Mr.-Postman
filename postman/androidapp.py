@@ -19,7 +19,7 @@ from postman.store import iso, parse_iso
 
 log = logging.getLogger("postman")
 _engine = _server = None
-_unseen = False  # it is closing because it was done, and not because somebody pressed Close
+_pressed = False  # it ends because somebody pressed Close, and not because it was done
 VISIT = 8 * 60  # seconds. After 10 minutes Android ends it, and lets an app that needs that long come less often
 
 
@@ -57,7 +57,7 @@ class PhoneEngine(Engine):
         super().__init__(**more)
         self._phone, self.awake = phone, Awake(phone)
         self.scans, self._brought = queue.Queue(), None
-        self.for_trying = _for_trying(str(self.paths.data()))
+        self.for_trying, self.visiting = _for_trying(str(self.paths.data())), False
         self._daily, self._net, last = None, None, self.store.setting("_alive")
         # The phone should have woken it up every day since then. When it did not, the person has to know, until it has worked once.
         if last and self.now() - parse_iso(last) > 3 * DAY and self._posts_wait():
@@ -72,11 +72,15 @@ class PhoneEngine(Engine):
 
     def _tend(self) -> bool:
         self._plan_visits()
+        self._speak_up()
         return super()._tend()
 
     def stop(self, timeout: float = 8) -> None:
         super().stop(timeout)
+        if not self.visiting or self._phone.seen():  # a wake-up that did not get everything done waits longer and longer for the next one
+            self._net = None
         self._plan_visits()  # something may have been approved a moment ago
+        self._speak_up()
 
     def _plan_visits(self) -> None:
         """While something still has to go out, Android wakes the app up once a day (Daily.kt), so that nobody has to open it."""
@@ -95,6 +99,7 @@ class PhoneEngine(Engine):
         try:
             return super().approve(request)
         finally:
+            self._net = None  # told again: the net begins anew with its first minute
             self._plan_visits()
 
     def busy(self) -> bool:
@@ -104,10 +109,18 @@ class PhoneEngine(Engine):
         later = lambda p: (p["extra"] or {}).get("attention") and p["next_try"] and parse_iso(p["next_try"]) > now
         return bool(jobs["rendering"] or jobs["queued"] or jobs["renewing"] or [p for p in self._on_the_way() if not later(p)])
 
-    def troubles(self) -> dict[str, str]:
-        """The posts that need the person, and whose video it is."""
-        return {p["id"]: p["video_id"] for p in self.store.rows("posts") if p["status"] in ("failed", "unsure")
-                or p["status"] == "approved" and (p["extra"] or {}).get("attention")}
+    def _speak_up(self) -> None:
+        """A video needs the person, and nobody looks at the app: the phone says so, once. Who looks sees it there."""
+        posts, told = self.store.rows("posts", "status IN ('failed', 'unsure', 'approved', 'sending')"), self.store.setting("_told", [])
+        need = {p["id"] + (" waits" if p["status"] == "approved" else ""): p["video_id"] for p in posts
+                if p["status"] in ("failed", "unsure") or p["status"] == "approved" and (p["extra"] or {}).get("attention")}
+        if need.keys() - set(told) and not self._phone.looking():
+            n = len(set(need.values()))
+            self._phone.notice(f"{many(n, 'video')} {'needs' if n == 1 else 'need'} you")
+        # One that waits for a payment is tried again and again. That is no news.
+        known = sorted(need.keys() | {k for k in told if k in {p["id"] + " waits" for p in posts if p["status"] in ("approved", "sending")}})
+        if known != told:
+            self.store.set_setting("_told", known)
 
     def _stay_open(self, videos: int, making: int) -> str:
         return f"{many(videos, 'video')} {'being finished and uploaded' if making else 'uploading'}. You can close the app, it keeps going."
@@ -217,7 +230,7 @@ def start(phone, home: str, data: str, ffmpeg: str) -> str:
     sock = desk._open_port(desk.PORT + (100 if _for_trying(data) else 0))  # the copy for trying can be open at the same time
     port = sock.getsockname()[1]
     server = _server = uvicorn.Server(uvicorn.Config(
-        Ours(create_app(engine, port, token, stop), token), log_config=None, access_log=False, server_header=False, lifespan="off",
+        Ours(create_app(engine, port, token, close), token), log_config=None, access_log=False, server_header=False, lifespan="off",
         timeout_graceful_shutdown=2))
 
     def run() -> None:
@@ -229,10 +242,7 @@ def start(phone, home: str, data: str, ffmpeg: str) -> str:
                 log.exception("the server stopped")
             finally:
                 engine.stop()
-        if _unseen and phone.seen():
-            phone.again()  # opened while it was closing
-        else:
-            phone.closed()
+        phone.closed(_pressed)
 
     if phone.seen() and not engine.store.setting("_other"):
         phone.fetchScanner()  # its logins are still to come
@@ -251,34 +261,41 @@ def stop() -> None:
         _server.should_exit = True
 
 
+def close() -> None:
+    """Somebody pressed Close on the page."""
+    global _pressed
+    _pressed = True
+    stop()
+
+
 def leave() -> None:
     """The person has swiped the app away. What is being made or sent is finished first, then it closes."""
-    threading.Thread(target=_close_when_done, args=(_engine.troubles(),), name="leave", daemon=True).start()
+    threading.Thread(target=_close_when_done, name="leave", daemon=True).start()
 
 
 def visit() -> None:
     """Android has woken it up for a moment, and nobody looks. It looks at everything that waits, sends what is due, and closes."""
     def look() -> None:
-        before, end, done = _engine.troubles(), time.monotonic() + VISIT, False
+        end, done = time.monotonic() + VISIT, False
         while not (done or _engine._phone.seen()) and time.monotonic() < end:
             done = _engine.refresh()["done"]
         if done:
             _engine.woke_up()
-        _close_when_done(before, end)
+        _close_when_done(end)
 
+    _engine.visiting = True
     threading.Thread(target=look, name="visit", daemon=True).start()
 
 
-def _close_when_done(before: dict, end: float = float("inf")) -> None:
-    """before: what needed the person already. What is new they hear from the phone, as nobody looks at the app."""
-    global _unseen
-    phone = _engine._phone
-    while not phone.seen():
-        if time.monotonic() > end or not _engine.busy():
-            if n := len({video for post, video in _engine.troubles().items() if post not in before}):
-                phone.notice(f"{many(n, 'video')} {'needs' if n == 1 else 'need'} you")
-            _unseen = True
-            phone.closing()
+def _close_when_done(end: float = float("inf")) -> None:
+    while not _engine._phone.seen():
+        try:
+            busy = _engine.busy()
+        except Exception:  # better closed than open for good: what is left is finished by the net
+            log.exception("could not see whether something is left")
+            busy = False
+        if time.monotonic() > end or not busy:
+            _engine._phone.closing()
             return stop()
         time.sleep(3)
 

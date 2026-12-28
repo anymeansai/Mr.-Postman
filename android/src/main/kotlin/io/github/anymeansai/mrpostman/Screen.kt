@@ -131,11 +131,13 @@ class Screen : Activity() {
 
     override fun onStop() {
         super.onStop()
+        Program.visible = false
         web.onPause()  // no sound from an app that is not there
     }
 
     override fun onStart() {
         super.onStart()
+        Program.visible = true
         web.onResume()
     }
 

@@ -22,11 +22,14 @@ import android.os.IBinder
 class Daily : JobService(), ServiceConnection {
     companion object {
         var now: Daily? = null  // while it is at it
+        private var planned = true  // the moment once a day, until the program has said that it is not needed
 
         fun plan(context: Context, on: Boolean) {
             val jobs = context.getSystemService(JobScheduler::class.java)
-            if (!on) jobs.cancel(1)
-            else if (jobs.getPendingJob(1) == null) jobs.schedule(  // a new one would begin the day from the start
+            planned = on
+            if (!on) {
+                if (now?.job?.jobId != 1) jobs.cancel(1)  // or it would end the program in the middle of this very moment, see done
+            } else if (jobs.getPendingJob(1) == null) jobs.schedule(  // a new one would begin the day from the start
                 JobInfo.Builder(1, ComponentName(context, Daily::class.java))
                     .setPeriodic(AlarmManager.INTERVAL_DAY, AlarmManager.INTERVAL_HALF_DAY)  // in the second half of every day
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -34,11 +37,12 @@ class Daily : JobService(), ServiceConnection {
                     .build())
         }
 
+        /** A new one takes the place of the one before, which may have been waiting longer and longer. */
         fun soon(context: Context, on: Boolean) {
             val jobs = context.getSystemService(JobScheduler::class.java)
-            if (!on) {
-                if (now?.job?.jobId != 2) jobs.cancel(2)  // that one ends by itself
-            } else if (jobs.getPendingJob(2) == null) jobs.schedule(
+            if (now?.job?.jobId == 2) return  // it goes by Program.left when it is done
+            if (!on) jobs.cancel(2)
+            else jobs.schedule(
                 JobInfo.Builder(2, ComponentName(context, Daily::class.java))
                     .setMinimumLatency(60_000)
                     .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_LINEAR)  // when it has to look again: a minute more each time
@@ -64,12 +68,13 @@ class Daily : JobService(), ServiceConnection {
     fun done() {
         now = null
         jobFinished(job, job?.jobId == 2 && Program.left)
+        if (!planned) getSystemService(JobScheduler::class.java).cancel(1)
         unbindService(this)
     }
 
     /** It took too long, the internet is gone, or nothing is left to do. What was begun goes on the next time. */
     override fun onStopJob(job: JobParameters): Boolean {
-        if (now != null) {
+        if (now != null && this.job?.jobId == job.jobId) {
             now = null
             Program.stop()
             unbindService(this)

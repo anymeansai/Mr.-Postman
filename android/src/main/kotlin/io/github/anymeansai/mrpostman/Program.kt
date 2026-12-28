@@ -45,11 +45,19 @@ class Program : Service() {
         var screen: Screen? = null  // the window, while there is one
         var tell = {}  // shows the notification, once that is allowed
         var left = true  // something still has to be handed over. Until the program has said that there is nothing
+        var visible = false  // somebody looks at the window
+        private var ending = false  // the program is about to end
 
         private fun python(what: String) = Python.getInstance().getModule("postman.androidapp").callAttr(what)
 
         /** Closes it, also in the middle of something: that goes on the next time. */
-        fun stop() { if (address != null) python("stop") else exitProcess(0) }
+        fun stop() {
+            if (address != null) {
+                ending = true
+                address = null  // who opens the app from here on waits for the next start
+                python("stop")
+            } else if (!ending) exitProcess(0)
+        }
 
         /** From the scanner: what it read, "" when the person went back, null when it did not open. */
         fun scanned(text: String?) { Python.getInstance().getModule("postman.androidapp").callAttr("scanned", text) }
@@ -57,6 +65,7 @@ class Program : Service() {
 
     private var working = false
     private var noted = false  // there is a notification
+    private var over = false  // the program has ended. Python can only start once in a process, so that has to end too
     private val main = Handler(Looper.getMainLooper())
     private val notes by lazy { getSystemService(NotificationManager::class.java) }
     private val awake by lazy {
@@ -87,7 +96,10 @@ class Program : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (open) notes.cancel(2)
+        if (open) {
+            notes.cancel(2)
+            if (over) again()  // opened while it was closing
+        }
         noted = true
         tell = { startForeground(1, note()) }
         Daily.now?.done()
@@ -111,7 +123,7 @@ class Program : Service() {
                 }
             } catch (e: Throwable) {
                 Log.e("postman", "could not start", e)
-                main.post { trouble = e.toString(); if (open) screen?.show() else closed() }
+                main.post { trouble = e.toString(); if (open) screen?.show() else closed(false) }
             }
         }
     }
@@ -121,7 +133,7 @@ class Program : Service() {
         open = false
         screen = null  // it may be told a moment later than this
         if (noted) notes.notify(1, note())
-        if (address != null) python("leave") else if (trouble != null) closed()
+        if (address != null) python("leave") else if (trouble != null) closed(false)
     }
 
     private fun note(): Notification = Notification.Builder(this, "open")
@@ -148,6 +160,8 @@ class Program : Service() {
     fun zone(): String = TimeZone.getDefault().id
 
     fun seen() = open
+
+    fun looking() = visible
 
     /** Something still has to go out, or nothing any more. */
     fun daily(on: Boolean) = Daily.plan(this, on)
@@ -203,26 +217,38 @@ class Program : Service() {
         }
     }
 
-    /** It is done and ends in a moment. Who opens the app from here on waits for the next start. */
-    fun closing() { address = null }
+    /** It is done and ends in a moment. */
+    fun closing() {
+        ending = true
+        address = null
+    }
 
-    /** That somebody is here now. Python can only start once in a process, so there has to be a new one. */
-    fun again() {
+    /** The program has ended. pressed: because somebody pressed Close. Otherwise whoever has opened the app meanwhile stays. */
+    fun closed(pressed: Boolean) {
         main.post {
+            over = true
+            address = null
             Daily.now?.done()
-            stopSelf()
-            startActivity(Intent.makeRestartActivityTask(ComponentName(this, Screen::class.java)))
-            exitProcess(0)
+            val window = screen
+            if (!pressed && open) again()
+            else if (!pressed && window != null) main.postDelayed({ again() }, 3000)  // onStartCommand comes any moment, and is faster
+            else {
+                noted = false  // or it would say once more that it finishes, when Android tells it that the window is gone
+                open = false
+                screen = null
+                window?.finishAndRemoveTask()
+                stopSelf()
+                // A swipe by mistake is put right within seconds. Until then the process stays: Android would drop a window that
+                // is just being opened in one that ends.
+                main.postDelayed({ if (!open && screen == null) exitProcess(0) }, 5000)
+            }
         }
     }
 
-    /** The program has ended. Python can only start once in a process, so that ends too. */
-    fun closed() {
-        main.post {
-            Daily.now?.done()
-            screen?.finishAndRemoveTask()
-            stopSelf()
-            main.postDelayed({ exitProcess(0) }, 500)
-        }
+    /** From the start, in a new process, for somebody who is here now. */
+    private fun again() {
+        stopSelf()
+        startActivity(Intent.makeRestartActivityTask(ComponentName(this, Screen::class.java)))
+        exitProcess(0)
     }
 }
