@@ -2856,8 +2856,39 @@ def test_songs_from_before_are_heard_again(app):
     app.ok("POST", f"/api/songs/{song['id']}/beat", {"nudge": 0.25})  # meanwhile the person works on it
     go_on.set()
     until(lambda: app.song(song["id"])["analysis"]["busy"] == [0.3, 0.4])
-    assert app.song(song["id"])["analysis"]["first_downbeat"] == 0.25 and len(app.parts.heard_again) == 1
-    assert app.song(song["id"])["analysis"]["drops"] == [22.0]  # with the beat as it is now, the drops of before may be wrong too
+    # The beat stays where it was put, and the song is heard once more with that: the drop at 22 s was none all the same.
+    assert app.song(song["id"])["analysis"]["first_downbeat"] == 0.25 and len(app.parts.heard_again) == 2
+    assert app.song(song["id"])["analysis"]["drops"] == [44.0]
+
+
+def test_the_editor_does_not_wait_for_songs_that_are_heard_again(app):
+    """After an update that is every old song, one after the other, and a phone takes ten seconds for each."""
+    songs = [app.add_song(f"Nova - {name}.wav") for name in ("Done", "Old", "Older", "Oldest")]
+    done, old = (app.videos(1, song)[0] for song in songs[:2])
+    heard, go_on = [], threading.Event()
+
+    def slow(path, analysis):
+        heard.append(Path(path).stem.split(" - ")[1])
+        go_on.wait(5)
+        return {**analysis, "full": [[22.0, 60.0]]}
+
+    app.parts.listen_again = slow
+    for song in songs[1:]:
+        app.engine.store.update("songs", song["id"], analysis={k: v for k, v in app.parts.analysis().items() if k != "full"})
+    app.engine._wake["listen"].set()
+    until(lambda: heard)
+    edit(app, done, start_bar=3)
+    for change in ({"grade": "mono"}, {"hook": {"text": "Out now"}}, {"seconds": 16}, {"segment": 0, "clip": "other"}, {"undo": True}):
+        edit(app, old, **change)
+    assert len(heard) == 1
+    # Another part of the song needs its real drops. Then it is the next one, however many others are waiting.
+    move = threading.Thread(target=edit, args=(app, old), kwargs={"start_bar": 3})
+    move.start()
+    until(app.engine._hear_turn.locked)
+    go_on.set()
+    move.join(5)
+    until(lambda: len(heard) == 3)
+    assert heard[1] == "Old"
 
 
 def test_a_song_from_1_4_loses_its_false_drops_when_a_video_is_made(app, monkeypatch):

@@ -56,6 +56,7 @@ MOST_WORDS = 200  # characters in one text on a video
 FPS = 30
 MOST_VIDEOS = 30  # in one go: a month
 NOTED = ("pulse", "full")  # what is noted about every song now. An older one is listened to again when one of them is missing
+DROPS = ("drops", "heard_drops", "drop_ok", "by_hand", "past")  # what may be another then
 REMEMBERED = 12  # how many earlier videos of a song a new one has to look different from
 UNDO = 200  # changes in the editor that can be taken back
 FILMS = 12  # how many quick films stay, so that Undo, or the next video and back, shows one at once
@@ -344,7 +345,7 @@ class Engine:
         self._no_cover: set[tuple[str, str]] = set()  # did not work, so only tried again when somebody asks
         self._two_looks = threading.Semaphore(2)  # single pictures being made at once
         self._beat_lock = threading.Lock()
-        self._hear_lock = threading.Lock()
+        self._hear_lock, self._hear_turn = threading.Lock(), threading.Lock()
         self._heard_again: set[str] = set()
         self._post_lock = threading.Lock()  # one person-made change to posts at a time
         self._soon = self._staying_up = False  # a post is waiting for its video or its minute, see _due and _stay_up
@@ -699,23 +700,34 @@ class Engine:
     def _with_pulse(self, song: dict) -> dict:
         """How busy each part of the track is was not noted before 1.1, and where bass and drums play together not before
         1.5, so a stop inside a drop looked like the next one. Quietly: without it the videos still work."""
-        with self._hear_lock:
+        done = lambda song: _all_noted(song) or song["id"] in self._heard_again
+        song = self.store.get("songs", song["id"])
+        if done(song):  # and no waiting for another one
+            return song
+        with self._hear_turn:  # so that nobody waits for all the other songs, only for the one that is being heard now
+            self._hear_lock.acquire()
+        try:
             song = self.store.get("songs", song["id"])
-            if _all_noted(song) or song["id"] in self._heard_again:
-                return song
-            self._heard_again.add(song["id"])
-            before = song["analysis"]
-            try:
+            while not done(song):
+                before = song["analysis"]
                 heard = part("beats").listen_again(song["audio"], before)
-            except Exception:
-                log.warning("could not listen to a song again", exc_info=True)
-                return song
-            with self._beat_lock:  # the beat may have been moved meanwhile, and that counts
-                song = self.store.get("songs", song["id"])
-                news = NOTED if song["analysis"] != before else (*NOTED, "drops", "heard_drops", "drop_ok", "past")
-                song["analysis"] = {**song["analysis"], **{k: heard[k] for k in news if k in heard}}
-                self.store.update("songs", song["id"], analysis=song["analysis"])
+                with self._beat_lock:
+                    song = self.store.get("songs", song["id"])
+                    if song["analysis"] == before:  # else the beat was moved meanwhile: once more, with that one
+                        self._heard_again.add(song["id"])
+                        song["analysis"] = {**before, **{k: heard[k] for k in (*NOTED, *DROPS) if k in heard}}
+                        self.store.update("songs", song["id"], analysis=song["analysis"])
+        except Exception:
+            self._heard_again.add(song["id"])
+            log.warning("could not listen to a song again", exc_info=True)
+        finally:
+            self._hear_lock.release()
         return song
+
+    def _heard_for(self, song: dict, change: dict) -> dict:
+        """The song for this change of a video. Only another part of the song has to wait until its drops are the right ones: a
+        video keeps its own when it gets longer, other words or another clip."""
+        return song if song["analysis"].get("pulse") and "start_bar" not in change else self._with_pulse(song)
 
     def _playable(self, song: dict) -> str | None:
         """Chrome does not play AIFF, which is what music programs like to export. WAV has the same timing."""
@@ -1570,7 +1582,7 @@ class Engine:
     def edit_video(self, video_id: str, change: dict) -> dict:
         """One change, or {"undo": true}. "n" may come with it: the number of what the person was looking at, so that a
         change meant for another version (a second window) does not hit the wrong picture."""
-        song = self._with_pulse(self.store.get("songs", self._video(video_id)["song_id"]))
+        song = self._heard_for(self.store.get("songs", self._video(video_id)["song_id"]), change)
         if _needs_clips(change) and not self._clips_read:  # the program was just opened
             self.clips()
         with self._draft_lock:
@@ -1840,7 +1852,7 @@ class Engine:
         if same_words and not change:
             return None
         song = self._song_of(video)
-        new = self._replan(video, self._with_pulse(song), plan, change) if change else _with_art(plan, song)
+        new = self._replan(video, self._heard_for(song, change), plan, change) if change else _with_art(plan, song)
         return new if same_words else words_for(new)
 
     def _share_post_words(self, source: dict, video: dict, hook: str, what: set[str]) -> None:
