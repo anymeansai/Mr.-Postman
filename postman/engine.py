@@ -2943,8 +2943,17 @@ class Engine:
     def uploading(self) -> int:
         """Posts this Mac still has to hand over or to take back, or whose video it has to upload again. Staying open does
         not help one that waits for a sign-in."""
-        return len(self._to_renew()) + sum(p["status"] == "sending" or p["cancel"] or not self._signed_out(p)
-                                           for p in self.store.rows("posts", "status IN ('sending', 'approved')"))
+        return len(self._to_renew()) + len(self._on_the_way())
+
+    def _on_the_way(self) -> list[dict]:
+        return [p for p in self.store.rows("posts", "status IN ('sending', 'approved')")
+                if p["status"] == "sending" or p["cancel"] or not self._signed_out(p)]
+
+    def _stay_open(self, videos: int, making: int) -> str:
+        """What to do while videos are on their way. making: how many of them are not finished yet."""
+        what = "uploading finishes" if not making else "your video is finished and uploaded" if making == 1 else (
+            "your videos are finished and uploaded")
+        return f"Keep Mr. Postman open until {what}: {many(videos, 'video')} to go."
 
     def quit(self, force: bool) -> dict:
         n = self.uploading()
@@ -3083,9 +3092,7 @@ class Engine:
             alert("stuck", "warn", f"{many(len({p['video_id'] for p in stuck}), 'video')} not uploaded yet. {stuck[0]['detail']}", "Show", "calendar")
         if going:
             making = {p["video_id"] for p in busy if _in_work(videos.get(p["video_id"]))}
-            what = "uploading finishes" if not making else "your video is finished and uploaded" if len(making) == 1 else (
-                "your videos are finished and uploaded")
-            alert("uploading", "info", f"Keep Mr. Postman open until {what}: {many(going, 'video')} to go.")
+            alert("uploading", "info", self._stay_open(going, len(making)))
         held: dict[tuple, int] = {}
         for post in posts:
             extra = post["extra"] or {}

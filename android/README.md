@@ -53,7 +53,9 @@ Everything is as on the Mac, except:
 - **Files:** pressing Song, Cover art or Add clips opens the phone's own window for files. You can pick several clips at once.
 - **Finished videos** stay inside the app. The arrow under a video saves it to your gallery, in the album *Mr. Postman*.
 - **Back** closes what is open, then goes one page back.
-- **Closing:** swipe the app away. If something is still being made or sent, it finishes that first.
+- **Closing:** swipe the app away, whenever you like. If videos are still being made or uploaded, it finishes them first, says so in a
+  notification, and then closes by itself. If the phone ends it before that, it comes back about a minute later and goes on. When
+  a video needs you, you get a notification.
 - **Your logins** are in a file that only this app can read. When you delete the app, Android asks whether to keep its data. Without that
   they are gone, and its songs, clips and videos too.
 - **Your clips** are copied into the app. You can add them on the first page, without a song, and delete them from your gallery after that.

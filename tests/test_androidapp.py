@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.etree import ElementTree
 
+import pytest
+
 from postman import androidapp, engine
 from postman.store import iso
 
@@ -27,6 +29,9 @@ class Phone:
     def zone(self): return "Europe/Lisbon"
     def seen(self): return somebody[0]
     def daily(self, on): told.append(["daily", on])
+    def soon(self, on): told.append(["soon", on])
+    def closing(self): told.append(["closing"])
+    def notice(self, what): told.append(["notice", what])
     def fetchScanner(self): told.append(["scanner"])
     def settings(self): told.append(["settings"])
     def scan(self): androidapp.scanned("no code of ours")
@@ -78,9 +83,10 @@ def test_the_program_inside_the_app(tmp_path):
     assert done.returncode == 0, done.stderr
     got = json.loads(done.stdout.splitlines()[-1])
     assert got["page"] == [True, False, True] and got["zone"] == "Europe/Lisbon" and got["tool"] == "/bin/echo"
-    told = [x for x in got["told"] if x[0] != "daily"]
+    told = [x for x in got["told"] if x[0] not in ("daily", "soon")]
     assert told.pop(0) == ["scanner"], "on its way before anybody asks for it"
     assert ["daily", False] in got["told"] and ["daily", True] not in got["told"]  # nothing is planned
+    assert ["soon", False] in got["told"] and ["soon", True] not in got["told"] and got["told"][-1] == ["closing"]
     assert told[:4] == [["browse", "https://www.pexels.com/search/videos/fog/?orientation=portrait"], ["settings"], ["save", "a film", "Nova - Night Bus 01.mp4"],
                                ["busy", True]], told
     assert ["busy", False] in got["told"] and got["saved"] == {"ok": True}
@@ -107,6 +113,9 @@ class Phone:
     def zone(self): return "Europe/Lisbon"
     def seen(self): return False
     def daily(self, on): told.append(["daily", on])
+    def soon(self, on): told.append(["soon", on])
+    def closing(self): told.append(["closing"])
+    def notice(self, what): told.append(["notice", what])
     def closed(self):
         told.append(["slept", androidapp._engine.store.setting("_slept")])
         over.set()
@@ -143,27 +152,40 @@ print(json.dumps({"told": told, "over": done, "beside": 8274 <= int(port) < 8324
     done = subprocess.run([sys.executable, "-c", script, tmp_path / "home", tmp_path / "a.name.dev" / "data"], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     got = json.loads(done.stdout.splitlines()[-1])
-    assert got == {"told": [["daily", True], ["busy", True], ["again", "post_old", "a film"], ["busy", False], ["slept", False]], "over": True,
-                   "beside": True}, done.stderr  # the copy for trying never takes the place of the real one
+    assert [t for t in got["told"] if t[0] not in ("soon", "closing")] == [
+        ["daily", True], ["busy", True], ["again", "post_old", "a film"], ["busy", False], ["slept", False]], (got, done.stderr)
+    assert got["over"] and got["beside"], "the copy for trying never takes the place of the real one"
+    assert [t[1] for t in got["told"] if t[0] == "soon"] in ([False], [False, True, False], [True, False]) and ["closing"] in got["told"]
 
 
-def test_swiped_away_while_a_post_waits_for_its_video(tmp_path):
-    """It stays, and stays awake in one go, until the video is finished and handed over. Then it closes by itself."""
+@pytest.mark.parametrize("way,after", [("fine", [["closing"]]), ("opened", [["closing"], ["again"]]), ("refused", [["notice", "1 video needs you"], ["closing"]]),
+                                       ("to pay", [["notice", "1 video needs you"], ["closing"]])])
+def test_swiped_away_while_a_post_waits_for_its_video(tmp_path, way, after):
+    """It stays, and stays awake in one go, until the video is finished and handed over. Then it closes by itself. What needs the
+    person does not keep it open, but they hear of it. And who opens it just then does not lose it a moment later."""
     script = """
 import json, sys, threading, time
+from datetime import timedelta
 from pathlib import Path
 import postman
 postman.DEVICE = "phone"
 from postman import androidapp, publish, render
 from postman.store import iso
 
-told, over = [], threading.Event()
+way, home, data = sys.argv[1:]
+told, over, somebody = [], threading.Event(), []
 class Phone:
     def busy(self, now): told.append(["busy", now])
     def zone(self): return "Europe/Lisbon"
-    def seen(self): return False
+    def seen(self): return bool(somebody)
     def daily(self, on): told.append(["daily", on])
+    def soon(self, on): told.append(["soon", on])
+    def closing(self):
+        told.append(["closing"])
+        somebody.extend([1] * (way == "opened"))
+    def notice(self, what): told.append(["notice", what])
     def closed(self): over.set()
+    def again(self): told.append(["again"]), over.set()
 
 class Zernio:
     def __init__(self, platform): self.platform = platform
@@ -172,36 +194,46 @@ class Zernio:
     def status(self, remote_id, extra): return publish.Result(state="posted", remote_id=remote_id)
     def send(self, out):
         told.append(["sent", open(out.video_path).read()])
+        if way == "refused":
+            raise publish.PublishError("TikTok says no.")
+        if way == "to pay":
+            raise publish.PublishError("Zernio wants to check your card.", url="https://zernio.com")
         return publish.Result(state="posted", remote_id="r")
 publish.get = lambda platform, settings: Zernio(platform)
 
 def make(plan, path, on_progress):
     while androidapp._engine.state()["jobs"]["rendering"] is None:
         time.sleep(0.01)
+    told.append(["line", [a["text"] for a in androidapp._engine.state()["alerts"] if a["id"] == "uploading"]])
     androidapp.leave()
     time.sleep(1)
     Path(path).write_text("the new film")
     return {"path": path}
 render.render = make
 
-home, data = sys.argv[1:]
 androidapp.PhoneEngine.start = lambda self, start=androidapp.PhoneEngine.start: (fill(self), start(self))
 def fill(engine):
     now, film = iso(engine.now()), engine.paths.videos_dir() / "one.mp4"
+    engine._connections["tiktok"] = {"route": "zernio", "ok": True, "name": "@nova", "detail": "", "account": "a"}  # known from before
     film.write_text("the film from before the change")
     engine.store.insert("songs", id="s", title="Night Bus", audio="x", status="ready", created=now)
     engine.store.insert("videos", id="v", song_id="s", batch_id="b", n=1, status="queued", rev=2, plan={"duration": 15, "segments": []}, path=str(film), created=now,
                         captions={place: {"title": "", "caption": ""} for place in ("tiktok", "instagram", "youtube", "facebook")})
-    engine.store.insert("posts", id="p", video_id="v", platform="tiktok", route="zernio", status="approved", options={"rev": 2}, idem_key="k", resume={}, tries=0, cancel=False, seq=1, created=now, extra={})
+    engine.store.insert("posts", id="p", video_id="v", platform="tiktok", route="zernio", status="approved", options={"rev": 2}, idem_key="k", resume={}, tries=0, cancel=False, seq=1, created=now, extra={},
+                        at=iso(engine.now() + timedelta(days=2)) if way == "to pay" else None)
 androidapp.start(Phone(), home, data, "/bin/echo")
 done = over.wait(40)
 print(json.dumps({"told": told, "over": done}))
 """
     env = {k: v for k, v in os.environ.items() if not k.startswith("MRPOSTMAN")} | {"PYTHONPATH": str(ROOT)}
-    done = subprocess.run([sys.executable, "-c", script, tmp_path / "home", tmp_path / "data"], env=env, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-c", script, way, tmp_path / "home", tmp_path / "data"], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     got = json.loads(done.stdout.splitlines()[-1])
-    assert got["over"] and [t for t in got["told"] if t[0] != "daily"] == [["busy", True], ["sent", "the new film"], ["busy", False]], (got, done.stderr)
+    line = ["line", ["1 video being finished and uploaded. You can close the app, it keeps going."]]
+    assert got["over"] and [t for t in got["told"] if t[0] not in ("daily", "soon")] == [
+        ["busy", True], line, ["sent", "the new film"], ["busy", False], *after], (got, done.stderr)
+    # The phone knows that there is something to finish until there is nothing: what waits for the card is tried again later.
+    assert [t[1] for t in got["told"] if t[0] == "soon"] == ([True] if way == "to pay" else [True, False]), got
 
 
 def test_nothing_goes_along_to_another_phone():
@@ -224,6 +256,7 @@ def test_when_the_phone_wakes_it_up(monkeypatch, tmp_path):
 
     class Phone:
         def daily(self, on): told.append(on)
+        def soon(self, on): pass
         def zone(self): return "Europe/Lisbon"
         def busy(self, now): pass
         def free(self): return free[0]

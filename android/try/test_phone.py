@@ -70,6 +70,104 @@ def choose(names, shot):
         press(name)
 
 
+def card():
+    """Our app in the list of all apps, as Android itself has it: the number of its task."""
+    task = re.search(rf"Task\{{\S+ #(\d+) [^\n]*:{re.escape(APP)}\b", shell("dumpsys activity recents | grep Task{ || true"))
+    return task and task[1]
+
+
+def swipe_away(shot=None):
+    """Out of the list of all apps, with a finger."""
+    key("APP_SWITCH")
+    time.sleep(2)
+    if shot:
+        picture(shot)
+    for n in range(8):  # a hint of the phone's own may lie in the way of the first, and a slow emulator misses a quick finger
+        if not card():
+            break
+        if n and not n % 3:  # what a person does when that list does not listen: leave it and open it again
+            key("HOME")
+            key("APP_SWITCH")
+        if seen := find("Mr. Postman.*snapshot"):
+            shell(f"input swipe {seen[0][1]} {seen[0][2] + 200} {seen[0][1]} 60 {150 + 70 * n}")
+        time.sleep(3)
+        print(f"swipe {n + 1}: the app was {'' if seen else 'not '}in the list; {'still there' if card() else 'gone'}, {'running' if pid() else 'closed'}")
+    if task := card():  # some emulators do not feel the finger in that list. Android itself takes the app off it then, in the way the list does
+        print("taken off the list by Android itself:", shell(f"am stack remove {task}"))
+    until(lambda: not card(), 20, "leaving the list")
+
+
+def notes() -> str:
+    """What the phone shows of this app at the top."""
+    return shell(f"dumpsys notification --noredact | awk '/NotificationRecord\\(/ {{ ours = index($0, \"pkg={APP} \") }} ours && /android.title=/'")
+
+
+def net() -> str:
+    """What Android knows of the job that finishes what was left."""
+    return shell(f"dumpsys jobscheduler {APP} | grep -E 'JOB #u0a?[0-9/]*/2:? .*{APP}/[a-zA-Z.]*Daily' || true")
+
+
+def closed_while_uploading(phone, page, youtube):
+    """Swiped away in the middle of an upload: it goes on, says so, and closes by itself when that is handed over. Also when the phone
+    ends the program meanwhile, and when somebody ends it for good."""
+    ask, take = phone.ask, youtube.receive
+    song = ask("GET", "/api/state")["songs"][0]["id"]
+    made = ask("POST", "/api/batches", {"song_id": song, "count": 3, "mode": "folder", "hooks": ["on the way out"], "seconds": 5})["video_ids"]
+    phone.finished(made)
+    for how, video in zip(("left alone", "killed", "ended for good"), made):
+        there, line, began = len(youtube.live()), threading.Event(), time.monotonic()
+        youtube.receive = lambda r, line=line: (line.wait(180), take(r))[1]
+        ask("POST", "/api/approve", {"video_ids": [video], "platforms": ["youtube"], "when": "now", "previewed": True, "consent": True})
+        until(lambda: any(p["status"] == "sending" for p in ask("GET", "/api/state")["posts"]), 60, "sending")
+        until(net, 10, "the net")
+        if how == "left alone":
+            page.js("refresh()")
+            page.wait("$('alerts').textContent.includes('You can close the app, it keeps going.')")
+            picture("18d being uploaded")
+        was = pid()
+        if how == "ended for good":
+            ask("POST", "/api/quit", {"force": True})
+            until(lambda: not pid(), 60, "closing")
+            assert net(), "nobody would finish it"
+            line.set()
+            time.sleep(1)
+            shell(f"cmd jobscheduler run -f {APP} 2")
+            assert not notes(), "nobody looks, so there is nothing to say"
+        else:
+            swipe_away()
+            time.sleep(4)
+            assert pid() == was, "it was still being uploaded"
+            until(lambda: "Finishing your videos" in notes(), 10, "saying that it finishes")
+            if how == "left alone":
+                shell("cmd statusbar expand-notifications")
+                picture("18e it finishes by itself")
+                shell("cmd statusbar collapse")
+            else:
+                shell(f"kill -9 {was}")
+                line.set()
+                until(lambda: pid() not in ("", was), 150, "coming back by itself", .2)
+                assert APP not in on_top(), "nobody has opened it"
+            line.set()
+        until(lambda: len(youtube.live()) == there + 1 and not pid(), 150, "finishing and closing by itself")
+        youtube.receive = take
+        time.sleep(5)
+        assert not pid() and not net() and not notes(), (how, "it is not over", net(), notes())
+        print(f"{how}: over after {time.monotonic() - began:.0f} s")
+        phone.launch()
+        phone.open_page()
+        page.there()
+        assert next(p for p in ask("GET", "/api/state")["posts"] if p["video_id"] == video)["status"] in ("processing", "posted")
+    # Opened again just when it closes: then it is open, and stays that.
+    for moment in (0, .4, 1):
+        shell(f"am stack remove {card()}")
+        time.sleep(moment)
+        phone.launch()
+        time.sleep(12)
+        assert pid() and APP in on_top(), f"opened again after {moment} s, it closed under the finger"
+        phone.open_page()
+        page.there()
+
+
 def test_by_hand(world, tmp_path):  # noqa: F811
     phone, page = world.program, Page()
     files_on_the_phone(tmp_path)
@@ -265,6 +363,8 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     assert shell("dumpsys deviceidle get deep") == "IDLE"
     shell("dumpsys deviceidle unforce; dumpsys battery reset; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
 
+    closed_while_uploading(phone, page, world.youtube)
+
     # Closed by the phone while nobody looks, opened again: it is all there.
     key("HOME")
     shell(f"am kill {APP}; am force-stop {APP}")
@@ -272,24 +372,9 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     phone.launch()
     phone.open_page()
     page.there()
-    assert len(ask("GET", "/api/state")["videos"]) == 2 and page.js("S.connections.youtube.ok")
+    assert len(ask("GET", "/api/state")["videos"]) == 5 and page.js("S.connections.youtube.ok")
     # Swiped away: then it ends, and the notification goes.
-    key("APP_SWITCH")
-    time.sleep(2)
-    picture("19 all apps")
-    for n in range(8):  # a hint of the phone's own may lie in the way of the first, and a slow emulator misses a quick finger
-        if not pid():
-            break
-        if n and not n % 3:  # what a person does when that list does not listen: leave it and open it again
-            key("HOME")
-            key("APP_SWITCH")
-        if card := find("Mr. Postman.*snapshot"):
-            shell(f"input swipe {card[0][1]} {card[0][2] + 200} {card[0][1]} 60 {150 + 70 * n}")
-        time.sleep(3)
-        print(f"swipe {n + 1}: the app was {'' if card else 'not '}in the list; {'still running' if pid() else 'closed'}")
-    if pid():  # some emulators do not feel the finger in that list. Android itself takes the app off it then, in the way the list does
-        task = re.search(rf"Task\{{\S+ #(\d+) [^\n]*:{re.escape(APP)}\b", shell("dumpsys activity recents | grep Task{"))
-        print("taken off the list by Android itself:", task and task[0], shell(f"am stack remove {task[1]}") if task else "")
+    swipe_away("19 all apps")
     until(lambda: not pid(), 40, "closing")
     time.sleep(6)
     assert not pid(), "Android started it again"
@@ -321,7 +406,7 @@ def sql(line) -> str:
 
 def daily() -> str:
     """What Android knows of the moment once a day."""
-    return shell(f"dumpsys jobscheduler {APP} | grep -A25 -E 'JOB #u0a?[0-9/]+.*{APP}/[a-zA-Z.]*Daily' || true")
+    return shell(f"dumpsys jobscheduler {APP} | grep -A25 -E 'JOB #u0a?[0-9/]*/1:? .*{APP}/[a-zA-Z.]*Daily' || true")
 
 
 def scan(text, folder):

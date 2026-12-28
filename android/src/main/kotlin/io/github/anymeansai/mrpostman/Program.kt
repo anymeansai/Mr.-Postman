@@ -1,10 +1,12 @@
 package io.github.anymeansai.mrpostman
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
@@ -42,6 +44,7 @@ class Program : Service() {
         var trouble: String? = null
         var screen: Screen? = null  // the window, while there is one
         var tell = {}  // shows the notification, once that is allowed
+        var left = true  // something still has to be handed over. Until the program has said that there is nothing
 
         private fun python(what: String) = Python.getInstance().getModule("postman.androidapp").callAttr(what)
 
@@ -61,8 +64,9 @@ class Program : Service() {
             .apply { setReferenceCounted(false) }
     }
 
-    override fun onCreate() =
-        notes.createNotificationChannel(NotificationChannel("open", "While it is open", NotificationManager.IMPORTANCE_LOW))
+    override fun onCreate() = notes.createNotificationChannels(listOf(
+        NotificationChannel("open", "While it is open", NotificationManager.IMPORTANCE_LOW),
+        NotificationChannel("needs", "A video needs you", NotificationManager.IMPORTANCE_DEFAULT)))
 
     /** For Daily. */
     override fun onBind(intent: Intent?): IBinder {
@@ -70,16 +74,20 @@ class Program : Service() {
         return Binder()
     }
 
-    /** Somebody opens the app. */
+    /** Somebody opens the app. Or Android brings it back after it had to end it, without an intent: swiped away before that, it
+     *  only finishes what is left. */
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+        val before = open
+        open = intent != null || getSystemService(ActivityManager::class.java).appTasks.isNotEmpty()
         try {
             startForeground(1, note())
         } catch (e: IllegalStateException) {  // brought back by Android while nobody looks, and not allowed to stay
             Log.w("postman", e)
+            open = before
             stopSelf()
             return START_NOT_STICKY
         }
-        open = true
+        if (open) notes.cancel(2)
         noted = true
         tell = { startForeground(1, note()) }
         Daily.now?.done()
@@ -99,7 +107,7 @@ class Program : Service() {
                 main.post {
                     address = "http://127.0.0.1:$port/"
                     cookie = "key=$key; HttpOnly; SameSite=Strict"
-                    if (open) screen?.show() else python("visit")
+                    if (open) screen?.show() else python(if (Daily.now != null) "visit" else "leave")
                 }
             } catch (e: Throwable) {
                 Log.e("postman", "could not start", e)
@@ -108,20 +116,24 @@ class Program : Service() {
         }
     }
 
-    /** The app was swiped away: that closes it, but not in the middle of something. */
+    /** The app was swiped away: that closes it, but not in the middle of something. While it still starts, `begin` sees to it. */
     override fun onTaskRemoved(intent: Intent?) {
         open = false
         screen = null  // it may be told a moment later than this
-        if (address != null) python("leave") else closed()
+        if (noted) notes.notify(1, note())
+        if (address != null) python("leave") else if (trouble != null) closed()
     }
 
     private fun note(): Notification = Notification.Builder(this, "open")
         .setSmallIcon(R.drawable.note).setColor(getColor(R.color.yellow)).setOngoing(true).setShowWhen(false)
-        .setContentTitle(if (working) "Working on it" else "Mr. Postman is open")
-        .setContentText(if (working) "You can use other apps or lock your phone meanwhile." else "Swipe the app away to close it.")
-        .setContentIntent(PendingIntent.getActivity(
-            this, 0, packageManager.getLaunchIntentForPackage(packageName), PendingIntent.FLAG_IMMUTABLE))
+        .setContentTitle(if (!open) "Finishing your videos" else if (working) "Working on it" else "Mr. Postman is open")
+        .setContentText(if (!open) "It closes by itself when it's done." else if (working) "You can close the app, it keeps going."
+            else "Swipe the app away to close it.")
+        .setContentIntent(toOpen())
         .build()
+
+    private fun toOpen() = PendingIntent.getActivity(
+        this, 0, packageManager.getLaunchIntentForPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
 
     // ---------------------------------------------------------------- for androidapp.py
 
@@ -139,6 +151,17 @@ class Program : Service() {
 
     /** Something still has to go out, or nothing any more. */
     fun daily(on: Boolean) = Daily.plan(this, on)
+
+    /** Something has to be handed over now, or nothing any more. */
+    fun soon(on: Boolean) {
+        left = on
+        Daily.soon(this, on)
+    }
+
+    /** For when nobody looks. It stays after the program has ended, until it is pressed or the app is opened. */
+    fun notice(what: String) = notes.notify(2, Notification.Builder(this, "needs")
+        .setSmallIcon(R.drawable.note).setColor(getColor(R.color.yellow)).setAutoCancel(true)
+        .setContentTitle(what).setContentText("Open the app to see why.").setContentIntent(toOpen()).build())
 
     /** Does the phone let it wake up by itself? In its settings that is Battery, Unrestricted. */
     fun free() = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
@@ -177,6 +200,19 @@ class Program : Service() {
         } catch (e: Exception) {
             contentResolver.delete(made, null, null)
             throw e
+        }
+    }
+
+    /** It is done and ends in a moment. Who opens the app from here on waits for the next start. */
+    fun closing() { address = null }
+
+    /** That somebody is here now. Python can only start once in a process, so there has to be a new one. */
+    fun again() {
+        main.post {
+            Daily.now?.done()
+            stopSelf()
+            startActivity(Intent.makeRestartActivityTask(ComponentName(this, Screen::class.java)))
+            exitProcess(0)
         }
     }
 

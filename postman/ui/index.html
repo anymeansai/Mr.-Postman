@@ -1360,7 +1360,7 @@ on('foot-quit', async () => {
   const left = S ? S.posts.filter(p => ['approved', 'sending'].includes(p.status)) : [], back = left.filter(p => p.cancelling).length, out = left.length - back;
   const must = (n, what, one = 'post') => n ? `${plural(n, one)} still ${n === 1 ? 'has' : 'have'} to be ${what}. ` : '';
   const todo = must(out, 'handed over') + must(back, 'taken back') + must(S?.jobs.renewing, 'uploaded again', 'waiting video');
-  const text = todo ? todo + 'That carries on the next time you open it.' : 'Posts marked Scheduled still go out while it is closed.';
+  const text = todo ? todo + (PHONE ? 'It does that by itself, a minute after you close it.' : 'That carries on the next time you open it.') : 'Posts marked Scheduled still go out while it is closed.';
   if (await ask({ title: 'Close Mr. Postman?', text, yes: 'Close it', no: 'Keep it open' })) { await call('POST', '/api/quit', { force: true }); refresh(); }
 });
 
