@@ -172,6 +172,7 @@ def closed_while_uploading(phone, page, youtube):
     sql(f"UPDATE posts SET status = 'failed' WHERE id = '{post['id']}'")
     until(lambda: "1 video needs you" in notes(), 40, "saying that a video needs somebody")
     shell("cmd statusbar expand-notifications")
+    time.sleep(2)  # it is still coming in
     picture("18f a video needs you")
     shell("cmd statusbar collapse")
     phone.launch()

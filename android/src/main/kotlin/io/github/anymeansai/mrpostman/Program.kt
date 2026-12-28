@@ -98,10 +98,7 @@ class Program : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (open) {
-            notes.cancel(2)
-            if (over) again()  // opened while it was closing
-        }
+        if (open && over) again()  // opened while it was closing
         noted = true
         tell = { startForeground(1, note()) }
         Daily.now?.done()

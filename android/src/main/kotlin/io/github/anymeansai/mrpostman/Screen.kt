@@ -3,6 +3,7 @@ package io.github.anymeansai.mrpostman
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -138,6 +139,7 @@ class Screen : Activity() {
     override fun onStart() {
         super.onStart()
         Program.visible = true
+        getSystemService(NotificationManager::class.java).cancel(2)  // that a video needs somebody: the page says it from here on
         web.onResume()
     }
 
