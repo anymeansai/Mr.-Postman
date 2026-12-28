@@ -101,6 +101,12 @@ jobs:
         include:
           - {api: "36", target: google_apis}  # the newest Android that a Nothing Phone (2) gets
           - {api: "36", target: google_apis_ps16k}  # with the big pages of newer phones
+          - {api: "36", target: google_apis, only: by_hand, again: "1"}
+          - {api: "36", target: google_apis, only: by_hand, again: "2"}
+          - {api: "36", target: google_apis, only: by_hand, again: "3"}
+          - {api: "36", target: google_apis, only: by_hand, again: "4"}
+          - {api: "36", target: google_apis, only: by_hand, again: "5"}
+          - {api: "36", target: google_apis, only: by_hand, again: "6"}
           # The newest there is, as far as it gets: this image of Android 17 crashes by itself on this emulator, already before
           # the app is there (hasReadColorBufferDma). It is not what decides here. To try again with a newer image.
           - {api: "37.2", target: google_apis_ps16k, buttons: true, only: from_a_song_to_posts, shaky: true}
@@ -128,7 +134,7 @@ jobs:
         env: {ONLY: "${{ matrix.only }}"}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}
+        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}${{ matrix.again }}", path: android/out/seen}
 
   # So that nobody waits for the try, and then the key was not copied as a whole.
   key:
