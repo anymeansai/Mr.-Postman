@@ -1,6 +1,7 @@
 """The beat finder against small made-up drum & bass tracks whose beats are known exactly."""
 import json
 import wave
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -17,10 +18,33 @@ PATTERNS = {                      # 16th-note steps: kicks, snares, quiet snares
 # Three minutes that change all the time, also inside a drop: (what plays, bars).
 LONG = [("intro", 24), ("build", 8), ("drop", 12), ("wild", 8), ("half", 4), ("drop", 6), ("wild", 2), ("pad", 16),
         ("build", 8), ("drop", 8), ("wild", 8), ("half", 4), ("drop", 8), ("wild", 4), ("intro", 8)]
+FULL = ("drop", "wild", "half", "soft", "stabs")          # bass and drums together: this is what a drop sounds like
+IN, BACK, OUT = [("intro", 16), ("build", 8)], [("pad", 16), ("build", 8)], [("intro", 8)]
+# The shapes that drum & bass really has.
+SHAPES = {
+    "plain": IN + [("drop", 32)] + BACK + [("drop", 32)] + OUT,
+    "stop of 1 bar": IN + [("drop", 16), ("break", 1), ("wild", 15)] + BACK + [("drop", 16), ("break", 1), ("drop", 15)] + OUT,
+    "stop of 2 bars": IN + [("drop", 16), ("break", 2), ("drop", 16)] + BACK + [("drop", 16), ("pad", 2), ("drop", 14)] + OUT,
+    "stop of 4 bars": IN + [("drop", 16), ("pad", 4), ("drop", 16)] + BACK + [("drop", 32)] + OUT,
+    "fill, then a second drop": IN + [("drop", 31), ("roll", 1), ("wild", 32)] + BACK + [("drop", 15), ("roll", 1), ("drop", 16)] + OUT,
+    "half time first": IN + [("half", 16), ("drop", 16)] + BACK + [("half", 15), ("roll", 1), ("drop", 16)] + OUT,
+    "drums for 16 bars": [("drums", 16), ("drop", 32)] + BACK + [("drop", 32), ("drums", 16)],
+    "drums for 32 bars": [("pad", 8), ("drums", 31), ("roll", 1), ("drop", 32)] + BACK + [("drop", 32), ("drums", 32)],
+    "fake drop": IN + [("pad", 4), ("build", 4), ("drop", 32), ("pad", 8), ("build", 8), ("drop", 2), ("pad", 2), ("build", 4), ("drop", 32)] + OUT,
+    "voice and light drums": [("intro", 8), ("vocal", 24), ("drop", 32), ("vocal", 16), ("build", 8), ("drop", 32)] + OUT,
+    "bass in the build": [("intro", 16), ("hum", 8), ("drop", 32), ("pad", 8), ("hum", 8), ("drop", 32)] + OUT,
+    "quiet, then heavy": IN + [("soft", 8), ("drop", 24)] + BACK + [("soft", 8), ("drop", 24)] + OUT,
+    "drums at the end": IN + [("drop", 32)] + BACK + [("drop", 32), ("drums", 32)],
+    "bass with rests": IN + [("stabs", 16), ("break", 2), ("stabs", 16)] + BACK + [("stabs", 32)] + OUT,
+    "kicks in the build": [("intro", 16), ("kicks", 8), ("drop", 32), ("pad", 16), ("kicks", 8), ("drop", 32)] + OUT,
+    "short builds": IN + [("drop", 32), ("pad", 2), ("build", 4), ("drop", 16), ("build", 2), ("drop", 16)] + OUT,
+    "all the time": LONG,
+}
 
 
-def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=False, seed=1, pickup=0, parts=None):
-    """A song of intro, drop, breakdown, drop, or of the `parts` given. Returns (audio, beat 1, [drop times], seconds per bar)."""
+def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=False, seed=1, pickup=0, parts=None, drive=1.5, glue=0.):
+    """A song of intro, drop, breakdown, drop, or of the `parts` given. Returns (audio, beat 1, [drop times], seconds per bar).
+    drive: how hard it is pushed. glue: how far the quiet parts are pulled up to the loud ones, up to 1 = all the way."""
     parts = parts or list(zip(("intro", "drop", "break", "drop"), plan))
     rng = np.random.default_rng(seed)
     beat = 60 / bpm
@@ -41,19 +65,28 @@ def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=F
         i, z = int(at * SR), int((at + bar) * SR)
         s = np.arange(z - i) / SR
         root = [55., 49., 65.4, 58.3][b // 2 % 4]
-        full = kind in ("drop", "wild", "half")
-        x[i:z] += (.02 if full else .2 if kind == "pad" else .06) * sum(np.sin(2 * np.pi * root * m * s) for m in (4, 4.8, 6))
+        full, size = kind in FULL, {"soft": .4, "vocal": .35}.get(kind, 1)
+        x[i:z] += (.02 if full else .2 if kind in ("pad", "vocal") else .06) * sum(np.sin(2 * np.pi * root * m * s) for m in (4, 4.8, 6))
         if full:
-            x[i:z] += .45 * np.tanh(2 * np.sin(2 * np.pi * root * s)) * np.minimum(1, s / .01)
-        if full or (kind == "intro" and drum_intro):
-            loud = 1 if full else .5
+            bass = .45 * size * np.tanh(2 * np.sin(2 * np.pi * root * s)) * np.minimum(1, s / .01)
+            # A bass that answers: a beat of it, a beat of rest.
+            x[i:z] += bass * (np.clip(1 - (s % (2 * beat) - .9 * beat) / .02, 0, 1) if kind == "stabs" else 1)
+        if kind == "hum":                                # the bass is there before the drop already, held and half as loud
+            x[i:z] += .22 * np.sin(2 * np.pi * root * s)
+        if kind == "vocal":                              # a voice: a tone with overtones that slides and stops for breath
+            tone = np.cumsum(220 * (1 + .12 * np.sin(2 * np.pi * s / beat / 3))) / SR
+            x[i:z] += .16 * sum(np.sin(2 * np.pi * m * tone) / m for m in (1, 2, 3, 4)) * (np.sin(2 * np.pi * s / beat / 2) > -.3)
+        if full or kind in ("drums", "vocal") or (kind == "intro" and drum_intro):
+            loud = size if full or kind != "intro" else .5
             for steps, sound, gain in zip(PATTERNS[{"wild": "wild", "half": "halftime"}.get(kind, pattern)], (kick, snare, snare), (1, .8, .2)):
                 for q in steps:
                     hit(sound, at + q * beat / 4, gain * loud * rng.uniform(.9, 1))
             for q in range(0, 16, {"wild": 1, "half": 16}.get(kind, 2)):
                 hit(hat, at + q * beat / 4, .25 * loud)
-        elif kind == "build":                            # a snare roll that gets faster and louder, over rising noise
-            k = kinds[:b][::-1].index(next(x for x in kinds[:b][::-1] if x != "build"))
+        elif kind in ("build", "hum", "kicks"):          # a snare roll that gets faster and louder, over rising noise
+            k = min(7, next((i for i, x in enumerate(kinds[:b][::-1]) if x != kind), b))
+            for q in range(0, 16, 4 if k < 6 else 2) if kind == "kicks" else ():
+                hit(kick, at + q * beat / 4, .8)
             for q in range(0, 16, (4, 4, 2, 1)[k // 2]):
                 hit(snare, at + q * beat / 4, .15 + .05 * k)
             x[i:z] += .01 * (k + 1) * rng.standard_normal(z - i)
@@ -66,8 +99,13 @@ def track(bpm=174., lead=.4, pattern="twostep", plan=(8, 16, 8, 8), drum_intro=F
     for k in range(pickup * 2):
         hit(hat, one - (k + 1) * beat / 2, .2)
     x[int(lead * SR):] += .002 * rng.standard_normal(len(x) - int(lead * SR))
-    x = np.tanh(1.5 * x)
-    drops = [one + b * bar for b in range(len(kinds)) if kinds[b] == "drop" and (b == 0 or kinds[b - 1] not in ("drop", "wild", "half"))]
+    if glue:
+        around = np.convolve(np.r_[0, np.cumsum(x ** 2)][::SR // 50], [1, -1], "valid") / (SR // 50)          # power, 50 a second
+        around = np.sqrt(np.convolve(np.pad(around, 25, mode="edge"), np.ones(51) / 51, "valid"))
+        x *= np.interp(np.arange(len(x)) / (SR // 50) - .5, np.arange(len(around)), np.maximum(around, .003 + .02 * around.max()) ** -glue)
+        x /= np.percentile(np.abs(x), 99.5)
+    x = np.tanh(drive * x)
+    drops = [one + b * bar for b in range(len(kinds)) if kinds[b] == "drop" and (b == 0 or kinds[b - 1] not in FULL)]
     return (.9 * x / np.abs(x).max()).astype(np.float32), one, drops, bar
 
 
@@ -297,9 +335,9 @@ def test_the_parts_of_a_song_are_heard(parts, edges):
 
 
 @pytest.mark.parametrize("parts, drops", [
-    # Two bars without drums between two halves of a drop: the second half starts right after them, not two bars later.
-    ([("intro", 16), ("build", 8), ("drop", 16), ("pad", 2), ("wild", 16), ("pad", 16), ("build", 8), ("drop", 16)], [24, 42, 82]),
-    ([("intro", 16), ("build", 8), ("half", 16), ("build", 2), ("drop", 16), ("pad", 16), ("build", 8), ("drop", 16)], [24, 42, 82]),
+    # Two bars without drums between two halves of a drop: the second half is no drop of its own, nobody was waiting for it.
+    ([("intro", 16), ("build", 8), ("drop", 16), ("pad", 2), ("wild", 16), ("pad", 16), ("build", 8), ("drop", 16)], [24, 82]),
+    ([("intro", 16), ("build", 8), ("half", 16), ("build", 2), ("drop", 16), ("pad", 16), ("build", 8), ("drop", 16)], [24, 82]),
     # A bar of drums after a quiet part is only the fill: the bass comes in one bar later.
     ([("intro", 15), ("roll", 1), ("drop", 32), ("pad", 8)], [16]),
     # Chords that come in after a quiet start are louder too, but the song has one drop, near its end.
@@ -310,6 +348,130 @@ def test_a_drop_is_where_the_drums_come_in(parts, drops):
     a = beats._analyse_audio(x)
     check_shape(a)
     assert np.allclose((np.array(a["drops"]) - one) / bar, drops, atol=.02) and a["drop_ok"]
+
+
+# ---------------------------------------------------------------- a build, and then the drop
+
+LOUD = {"as it is": {}, "loud": dict(drive=5.), "pulled up": dict(glue=.7, drive=1.2), "both": dict(glue=.85, drive=3.)}
+
+
+def real_drops(parts):
+    """{the bar where bass and drums come in after 4 bars or more without: how many those are}. And they have to stay."""
+    kinds, out, calm = [kind for kind, n in parts for _ in range(n)], {}, 0
+    for b, kind in enumerate(kinds):
+        if kind in FULL and calm >= 4 and all(k in FULL for k in kinds[b:b + 4]):
+            out[b] = calm
+        calm = 0 if kind in FULL else calm + 1
+    return kinds, out
+
+
+def videos(a, count=12, seconds=15, **options):
+    """So many videos of one song, one after the other, each knowing the ones before it."""
+    clips, made = [{"id": f"c{i}", "path": f"/clips/{i}.mp4", "duration": 30., "source": "mine"} for i in range(9)], []
+    for seed in range(count):
+        before = [planner.facts(p) for p in made[::-1]]
+        made += planner.plan_batch({"song_path": "/a.wav"}, a, clips, 1, seed, {"before": before, "seconds": seconds, **options})
+    return made
+
+
+def starts(a, one, bar, **options):
+    """Counter of (the bar a video starts in, the bar of its drop)."""
+    return Counter((round((p["start"] - one) / bar), round((p["start"] + p["drop_frame"] / 30 - one) / bar)) for p in videos(a, **options))
+
+
+def check_starts(a, one, bar, parts):
+    kinds, drops = real_drops(parts)
+    for seconds in (15, 30, 60):
+        for (start, drop), n in starts(a, one, bar, seconds=seconds).items():
+            assert drop in drops and not {*kinds[start:drop]} & {*FULL}, (seconds, start, drop, kinds[start])
+            assert drop - start in ((3, 4, 5) if seconds == 15 else (min(8, drops[drop]),)) and drop - start <= drops[drop]
+
+
+@pytest.mark.parametrize("shape, sound, kw", [
+    ("stop of 2 bars", "as it is", dict(bpm=170., pattern="amen")), ("stop of 4 bars", "loud", dict(seed=2)),
+    ("fill, then a second drop", "pulled up", {}), ("half time first", "both", dict(bpm=178.)), ("drums for 32 bars", "loud", {}),
+    ("fake drop", "as it is", dict(seed=3)), ("voice and light drums", "both", dict(bpm=172.5)), ("bass in the build", "as it is", {}),
+    ("bass in the build", "pulled up", {}), ("quiet, then heavy", "as it is", {}), ("quiet, then heavy", "both", dict(bpm=176.)),
+    ("drums at the end", "pulled up", dict(pattern="amen", seed=2)), ("bass with rests", "loud", {}), ("kicks in the build", "pulled up", {}),
+    ("short builds", "loud", dict(bpm=170.)),
+], ids=lambda x: x if isinstance(x, str) else "")
+def test_every_video_starts_in_the_build_before_a_real_drop(shape, sound, kw):
+    """Somebody got one that started half way through a drop. And what is no drop is not called one on the screen."""
+    parts = SHAPES[shape]
+    x, one, _, bar = track(parts=parts, **LOUD[sound], **kw)
+    a = beats._analyse_audio(x)
+    check_shape(a)
+    _, drops = real_drops(parts)
+    assert np.allclose((np.array(a["drops"]) - one) / bar, sorted(drops), atol=.05)
+    assert all(abs(build - drops[d]) <= 1 and lasts >= 4 for (build, lasts), d in zip(beats.builds(a), sorted(drops)))
+    check_starts(a, one, bar, parts)
+
+
+def test_good_places_come_back_before_a_bad_one_is_taken():
+    """Six places to start from, and thirty videos. Being different is what other clips, cuts and looks are for."""
+    x, one, _, bar = track(parts=SHAPES["stop of 2 bars"])
+    seen = starts(beats._analyse_audio(x), one, bar, count=30)
+    assert set(seen) == {(d - n, d) for d in (24, 82) for n in (3, 4, 5)}
+    assert min(seen.values()) >= 3 and sum(n for (start, drop), n in seen.items() if drop - start == 4) >= 12      # 4 bars most often
+
+
+def test_a_song_without_a_real_drop_has_to_do_with_what_there_is():
+    # Nothing but stops of two bars: then it starts in one of them, and has a drop.
+    parts = [("intro", 2), ("drop", 16), ("break", 2), ("drop", 16), ("pad", 2), ("drop", 16)]
+    x, one, _, bar = track(parts=parts)
+    a = beats._analyse_audio(x)
+    assert len(a["drops"]) >= 2 and max(build for build, _ in beats.builds(a)) <= 3
+    seen = starts(a, one, bar)
+    assert {start for start, _ in seen} <= {0, 18, 36} and all(drop - start == 2 for start, drop in seen)
+    # Full on from start to end: any part will do.
+    a = beats._analyse_audio(track(parts=[("drop", 48)])[0])
+    assert a["drops"] == [] and len(videos(a, 3)) == 3
+
+
+@pytest.fixture(scope="module")
+def stops(tmp_path_factory):
+    """A song with two stops, as 1.4 has it in the database: both are drops, and nothing says how much bass there is."""
+    x, one, _, bar = track(parts=SHAPES["stop of 2 bars"])
+    path = save(tmp_path_factory.mktemp("stops") / "song.wav", x)
+    new = beats.analyse(path)
+    old = beats._finish({k: v for k, v in new.items() if k != "full"} | {"heard_drops": [one + b * bar for b in (24, 42, 82, 100)]})
+    old["heard_drops"][0::2] = new["heard_drops"]
+    return path, new, json.loads(json.dumps(old)), one, bar
+
+
+def at_bars(a, one, bar):
+    return [round((d - one) / bar) for d in a["drops"]]
+
+
+def test_a_song_from_1_4_is_put_right(stops):
+    path, new, old, one, bar = stops
+    assert at_bars(old, one, bar) == [24, 42, 82, 100] and old["drop_ok"]
+    # Until it was listened to again it goes by the drums and by how loud it is.
+    assert {drop for _, drop in starts(old, one, bar)} == {24, 82}
+    a = beats.listen_again(path, old)
+    assert a == new and at_bars(a, one, bar) == [24, 82]
+    for unsure in ({**old, "drop_ok": False}, {**old, "heard_drops": [], "drops": [], "drop_ok": False}):
+        assert at_bars(beats.listen_again(path, unsure), one, bar) == [24, 82]
+    # The grid was moved by hand: that stays, and going back does not bring the false drops back.
+    moved = beats.nudge(beats.nudge(old, 1), .25)
+    a = beats.listen_again(path, moved)
+    assert a["first_downbeat"] == moved["first_downbeat"] and len(a["drops"]) == 2
+    a = beats.undo(beats.undo(a))
+    assert at_bars(a, one, bar) == [24, 82] and a["first_downbeat"] == pytest.approx(old["first_downbeat"])
+
+
+def test_a_drop_somebody_put_there_stays_the_first_one(stops):
+    """Also when it sounds like the middle of a drop. The ones after it still have to be real."""
+    path, new, old, one, bar = stops
+    for b, others in ((42, [82]), (50, [82]), (100, [])):
+        mine = beats.set_drop(old, one + b * bar + .1)
+        a = beats.listen_again(path, mine)
+        assert at_bars(a, one, bar) == [b, *others] and a["drop_ok"] and a["heard_drops"][0] == mine["heard_drops"][0]
+        for start, drop in starts(a, one, bar):
+            assert drop in (b, *others) and drop - start in ((3, 4, 5) if b == 50 or drop == 82 else (2,))    # in the stop, if there is one
+        assert at_bars(beats.undo(a), one, bar)[0] == 24
+    again = beats.listen_again(path, {k: v for k, v in beats.set_drop(new, one + 50 * bar).items() if k != "full"})
+    assert at_bars(again, one, bar) == [50, 82]
 
 
 # ---------------------------------------------------------------- the person's corrections

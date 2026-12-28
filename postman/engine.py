@@ -55,6 +55,7 @@ LOOK = {"pace": "auto", "transitions": list(TRANSITIONS), "seconds": 15, "art": 
 MOST_WORDS = 200  # characters in one text on a video
 FPS = 30
 MOST_VIDEOS = 30  # in one go: a month
+NOTED = ("pulse", "full")  # what is noted about every song now. An older one is listened to again when one of them is missing
 REMEMBERED = 12  # how many earlier videos of a song a new one has to look different from
 UNDO = 200  # changes in the editor that can be taken back
 FILMS = 12  # how many quick films stay, so that Undo, or the next video and back, shows one at once
@@ -690,26 +691,29 @@ class Engine:
 
     def _hear_the_next_again(self) -> bool:
         for song in self.store.rows("songs", "status = 'ready' AND deleted = 0", order="created DESC, rowid DESC"):
-            if not song["analysis"].get("pulse") and song["id"] not in self._heard_again:
+            if not _all_noted(song) and song["id"] not in self._heard_again:
                 self._with_pulse(song)
                 return True
         return False
 
     def _with_pulse(self, song: dict) -> dict:
-        """How busy each part of the track is was not noted before 1.1. Quietly: without it the cuts still work."""
+        """How busy each part of the track is was not noted before 1.1, and where bass and drums play together not before
+        1.5, so a stop inside a drop looked like the next one. Quietly: without it the videos still work."""
         with self._hear_lock:
             song = self.store.get("songs", song["id"])
-            if song["analysis"].get("pulse") or song["id"] in self._heard_again:
+            if _all_noted(song) or song["id"] in self._heard_again:
                 return song
             self._heard_again.add(song["id"])
+            before = song["analysis"]
             try:
-                heard = part("beats").listen_again(song["audio"], song["analysis"])
+                heard = part("beats").listen_again(song["audio"], before)
             except Exception:
                 log.warning("could not listen to a song again", exc_info=True)
                 return song
             with self._beat_lock:  # the beat may have been moved meanwhile, and that counts
                 song = self.store.get("songs", song["id"])
-                song["analysis"] = {**heard, **song["analysis"], "pulse": heard.get("pulse")}
+                news = NOTED if song["analysis"] != before else (*NOTED, "drops", "heard_drops", "drop_ok", "past")
+                song["analysis"] = {**song["analysis"], **{k: heard[k] for k in news if k in heard}}
                 self.store.update("songs", song["id"], analysis=song["analysis"])
         return song
 
@@ -2909,7 +2913,7 @@ class Engine:
         kept = ("id", "title", "artist", "link", "hashtags", "status", "error", "confirmed", "created")
         # The screen asks for this every second or two, so the finder's own notes (thousands of numbers) stay here.
         heard = song.get("analysis") and {k: v for k, v in song["analysis"].items()
-                                          if k not in ("level", "heard_drops", "pulse")}
+                                          if k not in ("level", "heard_drops", *NOTED)}
         if heard:
             heard["busy"] = part("beats").busy(song["analysis"])
         view = {**{k: song.get(k) for k in kept}, "caption": song.get("caption") or "", "has_cover": bool(song.get("cover")),
@@ -3150,6 +3154,10 @@ def _what_to_press(why: str, top: Try | None, video: dict, song: dict) -> str:
         return f"{why} Press Undo to take back the last change."
     finished = video["status"] == "ready" and _has_file(video)
     return f"{why} {'The finished video is still good. You can post it as it is.' if finished else 'Press New version to make it again.'}"
+
+
+def _all_noted(song: dict) -> bool:
+    return all(song["analysis"].get(k) is not None for k in NOTED)
 
 
 def _short_facts(plan: dict) -> dict:

@@ -16,6 +16,7 @@ DEFAULT_BPM = 174.0                  # only used when there is nothing to measur
 MIN_SECONDS = 6.0                    # about 4 bars; less than this says nothing about bars
 LEVEL_STEP = 0.1                     # seconds per value of analysis["level"]
 PULSE_STEP = 0.05                    # seconds per value of analysis["pulse"]
+BUILD = 4                            # bars without a drop's bass and drums: anything shorter is only a stop in it
 EARLY = 0.03                         # a downbeat may sit this much before the first audible sample
 ATTACK = 22                          # samples per attack value, 0.5 ms
 FREQS = np.arange(NFFT // 2 + 1) * SR / NFFT
@@ -229,6 +230,21 @@ def _with_drums(drops, pulse, beat):
     return [d for d, much in zip(drops, after) if much >= .25 * max(after)]
 
 
+def _with_a_build(drops, a):
+    """Only the drops that something leads up to. A stop of two bars inside a drop, a switch or a drop that gets heavier is
+    a big step up too, but nobody was waiting for it. And one that came in too softly to be noticed is added.
+    `a` is the answer so far: the grid and `full`."""
+    out = []
+    for b, z, build in _stretches(a):
+        if build >= BUILD and z - b >= BUILD:
+            at = a["first_downbeat"] + b * 4 * a["beat"]
+            # The steps are more exact when they are clear. A roll of kicks and snares makes them slow and early.
+            near = [d for d in drops if abs(d["at"] - at) < (4.4 if d["sharp"] else 1.2) * a["beat"]]
+            out.append(min(near, key=lambda d: abs(d["at"] - at)) if near else
+                       {"at": at, "step": 0., "moved": bool(drops) and drops[0]["moved"], "sharp": False})
+    return out
+
+
 def _bar_profile(env, ph, h, idx):
     """Average kick and snare strength on each 16th of the bar, over the half-beats in idx."""
     w = int(round(.018 * FPS))
@@ -330,6 +346,64 @@ def _detect(heard, bpm=None, tick=lambda f: None):
             "margin": float(order[-1] - order[-2])}      # how far the best bar position beats the next one
 
 
+# ---------------------------------------------------------------- where it is full on
+
+def _where_full(heard, d, pulse):
+    """[[from, to]] in seconds: where bass and drums play together, the way they do in the drops of this song. A riser, a
+    voice over light drums, a drum intro or a snare roll over a held note lack one of them, however loud they were made."""
+    (env, sub, total), bar = heard[:3], 240 / d["bpm"]
+    one = max(0, d["first_downbeat"])
+    bars = int((len(sub) / FPS - one) / bar)
+    if bars < 1:
+        return []
+    edges = ((one + np.arange(bars + 1) * bar) * FPS).astype(int)
+    per_bar = lambda x, how: np.array([how(x[y:z]) for y, z in zip(edges, edges[1:])], dtype=np.float64)
+    db = lambda power: 10 * np.log10(power + 1e-12 * sub.max() + 1e-20)
+    hits = between({"pulse": pulse, "first_downbeat": one, "beat": bar / 4}, np.arange(bars + 1) * 4)
+    busy = hits >= .5 * np.percentile(hits, 90)
+    level = db(per_bar(total, np.mean))
+    quiet = np.clip(np.percentile(level[busy], 90) - level, 0, 10)           # some drops start softly, with everything in it
+
+    # Bass is held. A kick is as loud down there, but gone again before the next one: so the quiet part of each half beat
+    # counts, and that of the fullest beats, for a bass line may rest for the others. Loud kicks ring on: they stand out more
+    # from what is held than they do where the bass is.
+    held = db(per_bar(dsp.percentile_filter(sub.astype(np.float64), 10, int(.18 * FPS)), lambda x: np.percentile(x, 90)))
+    kicks = db(per_bar(sub, lambda x: np.percentile(x, 95))) - held
+    less = np.percentile(held[busy], 90) - held
+    alone = kicks - np.median(kicks[busy & (less <= 2)])
+    bass = less + 2 * np.maximum(0, alone - 3) <= 6 + .6 * quiet
+    if not (bass & busy).any():
+        return []
+
+    # As busy as usual are the drums of a drop. With fewer hits they are when the snares sit where they do in the drops,
+    # or on the 3 for half time. The snares of a build come evenly.
+    hits = hits / (np.median(hits[bass & busy]) + 1e-9)
+    w = int(round(.018 * FPS))
+    at = ((one + np.arange(16 * bars) * bar / 16) * FPS).astype(int)[:, None] + np.arange(-w, w)
+    snare = env["snare"][np.clip(at, 0, len(sub) - 1)].max(1).reshape(bars, 16)
+    like = _like_them(snare, np.flatnonzero(bass & (hits >= .8)))
+    half = snare[:, 8] > 1.5 * np.maximum(snare[:, 4], snare[:, 12])
+    drums = (hits >= .8) | (hits >= .62) & (less <= 2) | (hits >= .3) & (like >= .87) | (hits >= .45) & half
+    return [[round(float(one + y * bar), 3), round(float(one + z * bar), 3)] for y, z in _rows(_smooth(bass & drums))]
+
+
+def _like_them(snare, sure):
+    """How much the snares of each bar sit where they do in the bars we are sure of, the next ones or all of them. 1 = the same."""
+    if not len(sure):
+        return np.zeros(len(snare))
+
+    def even(x):
+        x = x - x.mean(-1, keepdims=True)
+        return x / (np.sqrt((x ** 2).sum(-1, keepdims=True)) + 1e-9)
+    one, every = even(snare), even(snare[sure].mean(0))
+    out = one @ every
+    for b, row in enumerate(one):
+        soon = sure[sure > b][:16]
+        if len(soon) >= 4:
+            out[b] = max(out[b], row @ even(snare[soon].mean(0)))
+    return out
+
+
 # ---------------------------------------------------------------- second opinion
 
 def _jumps(sub, total, beat):
@@ -418,8 +492,8 @@ def analyse(path, bpm=None, on_progress=None):
     tempo_ok, bar_ok and drop_ok mean "the clues agree". When one is False, ask the person to check;
     when it is True the answer is very likely right, but still let them hear it.
     Besides the documented keys the answer holds "level" (loudness every 0.1 s, so the bar energies can
-    follow when the grid moves), "pulse" (how much is going on every 0.05 s, for `busy`) and "heard_drops"
-    (where the drops sounded, before snapping to bars).
+    follow when the grid moves), "pulse" (how much is going on every 0.05 s, for `busy`), "full" (from where to
+    where bass and drums play together, for `builds`) and "heard_drops" (where the drops sounded, before snapping to bars).
     """
     from . import ff
     tick = on_progress or (lambda f: None)
@@ -444,11 +518,39 @@ def _check_bpm(bpm):
 
 
 def listen_again(path, analysis):
-    """For songs analysed by an older version: the same answer with `pulse` added. The beat, the drops and everything
-    the person set stay as they are."""
+    """For songs analysed by an older version: the same answer with `pulse` and `full` added, and without the drops that are
+    none. The beat, the drop that was put somewhere by hand and everything else the person set stay as they are."""
     from . import ff
     y, seconds, peak = _measure(ff.decode_audio(path, SR))
-    return {**analysis, "pulse": _going_on(_listen(y) if _enough(seconds, peak) else None, seconds)}
+    heard = _listen(y) if _enough(seconds, peak) else None
+    a = {**analysis, "pulse": _going_on(heard, seconds), "full": []}
+    if heard is None:
+        return a
+    d, steps, real = _steps(heard, a, a["bpm"])
+    a["full"] = d["full"]
+    if not real:
+        return a
+    (_, then, _, sure_then), (_, now, _, sure_now) = (_settle({**d, "drops": x}, heard[1], heard[2]) for x in (steps, real))
+    was = a.get("heard_drops", a["drops"])
+    # Sure of its first drop, but it is not the one that was found: then somebody pointed at it.
+    by_hand = bool(a["drop_ok"] and was) and not (sure_then and abs(was[0] - then[0]) < .005)
+    now = [next((t for t in was if abs(t - at) < a["beat"]), at) for at in now]       # the ones that stay do not move
+    if by_hand:
+        now = [was[0], *(t for t in now if t > was[0] + 20 * a["beat"])]
+    if now == was:
+        return a
+    gone = set(was) - set(now)
+    past = [{**p, "heard_drops": [t for t in p["heard_drops"] if t not in gone] or now} for p in a.get("past", [])]
+    return _finish({**a, "heard_drops": now, "drop_ok": by_hand or bool(a["tempo_ok"] and sure_now), **({"past": past} if past else {})})
+
+
+def _steps(heard, a, bpm, tick=lambda f: None):
+    """(what the detector says, with `full`, its drops, only the ones with a build before them). `a` has `pulse`."""
+    d = _detect(heard, bpm, tick)
+    d["full"] = _where_full(heard, d, a["pulse"])
+    steps = _with_drums(d["drops"], a["pulse"], 60 / d["bpm"])
+    grid = {k: d[k] for k in ("bpm", "sound_start", "first_downbeat", "full")}
+    return d, steps, _with_a_build(steps, _finish({**a, "heard_drops": [], **grid}))
 
 
 def _measure(y):
@@ -464,7 +566,7 @@ def _enough(seconds, peak):
 def _analyse_audio(y, bpm=None, tick=lambda f: None):
     y, seconds, peak = _measure(y)
     out = {"bpm": bpm or DEFAULT_BPM, "duration": seconds, "level": _loudness(y), "waveform": _waveform(y, peak),
-           "pulse": _going_on(None, seconds),
+           "pulse": _going_on(None, seconds), "full": [],
            "first_downbeat": 0., "sound_start": 0., "heard_drops": [], "drops": [],
            "tempo_ok": False, "bar_ok": False, "drop_ok": False}
     if not _enough(seconds, peak):                       # a plain grid from the first sound
@@ -474,13 +576,13 @@ def _analyse_audio(y, bpm=None, tick=lambda f: None):
 
     heard = _listen(y)
     tick(.6)
-    d, pulse = _detect(heard, bpm, tick), _going_on(heard, seconds)
-    d["drops"] = _with_drums(d["drops"], pulse, 60 / d["bpm"])
-    first, drops, bar_ok, drop_ok = _settle(d, heard[1], heard[2])
+    out["pulse"] = _going_on(heard, seconds)
+    d, steps, real = _steps(heard, out, bpm, tick)       # a song without any real drop keeps the best it has
+    first, drops, bar_ok, drop_ok = _settle({**d, "drops": real or steps}, heard[1], heard[2])
     # Outside 160-180 there is no telling a tempo from its half or double, so ask.
     tempo_ok = d["tempo_ok"] and (bpm is not None or LO <= d["bpm"] <= HI)
-    out.update(bpm=d["bpm"], first_downbeat=first, sound_start=d["sound_start"], heard_drops=drops,
-               pulse=pulse, tempo_ok=tempo_ok, bar_ok=tempo_ok and bar_ok, drop_ok=tempo_ok and drop_ok)
+    out.update(bpm=d["bpm"], first_downbeat=first, sound_start=d["sound_start"], heard_drops=drops, full=d["full"],
+               tempo_ok=tempo_ok, bar_ok=tempo_ok and bar_ok, drop_ok=tempo_ok and drop_ok)
     return _finish(out)
 
 
@@ -556,6 +658,67 @@ def busy(analysis):
     return [round(float(x), 3) for x in v / (v.max(initial=0) + 1e-12)]
 
 
+# ---------------------------------------------------------------- build-ups
+
+def _full(a):
+    """For each bar: do bass and drums play together there? Songs that were analysed before `full` was noted have to do with
+    how loud and how busy they are."""
+    bars = a["bars"]
+    if a.get("full") is not None:
+        edges = a["first_downbeat"] + np.arange(bars + 1) * 4 * a["beat"]
+        inside = sum((np.clip(edges, y, z) for y, z in a["full"]), np.zeros(bars + 1))
+        return np.diff(inside) > 2 * a["beat"]
+    if not bars:
+        return np.zeros(0, bool)
+    level = np.asarray((list(a.get("energy") or []) + [1.] * bars)[:bars], dtype=float)
+    pulse = between(a, np.arange(bars + 1) * 4)
+    if not len(pulse):
+        pulse = np.ones(bars)
+    loud = level >= .63 * np.percentile(level, 90)       # 4 dB
+    usual = pulse[loud & (pulse >= .5 * np.percentile(pulse, 90))]
+    return loud & (pulse >= .54 * (np.median(usual) if len(usual) else 1))
+
+
+def _smooth(full):
+    """One bar alone says nothing, whether it is with or without drums."""
+    beside = lambda x: (np.r_[False, x[:-1]], np.r_[x[1:], False])
+    full = full | np.logical_and(*beside(full))
+    return full & np.logical_or(*beside(full))
+
+
+def _rows(full):
+    """[(first bar, bar after the last)] of the bars that are full."""
+    edges = np.flatnonzero(np.diff(np.r_[False, full, False])).tolist()
+    return list(zip(edges[::2], edges[1::2]))
+
+
+def _stretches(a):
+    """The drops as one hears them, stops and switches included: [(first bar, bar after the last, bars of build before it)]."""
+    out = []
+    for b, z in _rows(_smooth(_full(a))):
+        if out and b - out[-1][1] < BUILD:
+            out[-1][1] = z
+        else:
+            out.append([b, z, b - (out[-1][1] if out else 0)])
+    return [tuple(x) for x in out]
+
+
+def builds(analysis):
+    """For each of the `drops`: (how many bars of build are right before it, how many bars it lasts). 0 bars of build when
+    it comes in the middle of a drop, 1 to 3 when there is only a stop before it."""
+    full, stretches, out = _full(analysis), _stretches(analysis), []
+    for d in analysis["drops"]:
+        d = round((d - analysis["first_downbeat"]) / (4 * analysis["beat"]))
+        # Two bars early or late is the same drop: a fill of kicks and snares before it sounds nearly like one.
+        here = next(((b, z, build) for b, z, build in stretches if b - 2 <= d < z), None)
+        if here and d <= here[0] + 2:
+            out.append((max(0, here[2] + d - here[0]), here[1] - d))
+        else:
+            before = full[:d][::-1]
+            out.append((int(before.argmax()) if before.any() else d, here[1] - d if here else 0))
+    return out
+
+
 # ---------------------------------------------------------------- the person knows better
 
 STEPS = 40                                           # that many corrections can be undone
@@ -568,7 +731,7 @@ def _correct(analysis, **new):
     wander through the song, however often the grid is moved.
     """
     a = {"heard_drops": analysis["drops"], **analysis}
-    was = {k: a[k] for k in ("bpm", "tempo_ok", "first_downbeat", "heard_drops", "bar_ok", "drop_ok")}
+    was = {k: a[k] for k in ("bpm", "tempo_ok", "first_downbeat", "heard_drops", "bar_ok", "drop_ok", "full") if k in a}
     b = _finish({**a, **new})
     lines = lambda x: [x["bpm"], x["first_downbeat"], *x["drops"]]
     if len(b["drops"]) != len(a["drops"]) or max(map(abs, np.subtract(lines(b), lines(a)))) > .0005:   # else nobody sees a change
