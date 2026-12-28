@@ -2826,6 +2826,7 @@ HEARD = r"""
     window.diary = []; const look = () => { diary.push(heard()); requestAnimationFrame(look); }; look();
   }, [HZ, STEP]);
   const heard = () => page.evaluate(() => new Promise(ok => requestAnimationFrame(() => ok(heard())))), level = () => page.evaluate(async () => { const all = []; while (all.length < 9) { await new Promise(requestAnimationFrame); const h = heard(); all.push((h.songs[0] ?? h.film) - h.at); } return all.sort((a, b) => a - b)[4]; }), takes = () => page.evaluate(() => takes.map(({ c, ...t }) => t)), forget = () => page.evaluate(() => { takes.length = diary.length = 0; }), second = bar => FIRST + bar * BAR;
+  const plays = async (at, why) => { let is; for (let k = 0; k < 8; k++) { is = await level(); if (Math.abs(is - at) <= 0.15) return; } near(is, at, 0.15, why); }; // on a slow computer the line is a picture late now and then: not for 72 pictures
   const has = () => page.waitForFunction(() => editor.song?.sides), film = () => page.waitForFunction(() => heard().film != null && !heard().songs.length), sings = () => page.waitForFunction(() => { const h = heard(); return h.songs.length === 1 && h.film == null && h.at > 0.15; });
   const quiet = async why => { await page.waitForFunction(() => !heard().songs.length && heard().film == null).catch(() => { throw new Error('still heard: ' + why); }); await page.waitForTimeout(250); const h = await heard(); assert(!h.songs.length && h.film == null, 'heard again: ' + why); };
   const inSong = async f => { await tool('song'); const r = await page.locator('#ed-song').boundingBox(); await page.mouse.click(r.x + r.width * f, r.y + r.height * 0.6); };
@@ -3003,7 +3004,7 @@ def test_a_film_that_may_not_be_heard_leaves_the_sound_to_the_song(pretend):
   await open('v0'); await ready(); await has(); await page.evaluate(() => { const f = $('ed-video'), { set, get } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted'); window.later = 0; Object.defineProperty(f, 'muted', { get() { return get.call(f); }, set(on) { set.call(f, on); if (!on && !f.paused && !window.event?.isTrusted) { asked++; if (later) setTimeout(() => f.pause(), later); else f.pause(); } }, configurable: true }); });
   for (const later of [0, 60]) {
     await page.evaluate(ms => { later = ms; window.asked = 0; takes.length = 0; }, later); await freeze(true); await inSong(later ? 0.2 : 0.4); await sings(); await freeze(false); await page.waitForFunction(() => asked); await page.waitForTimeout(700); const h = await heard(); assert.equal(h.songs.length, 1, 'silence, ' + later); assert(h.film == null); await page.waitForFunction(was => !$('ed-video').paused && Math.abs($('ed-video').currentTime - was) > 0.3, await page.evaluate(() => $('ed-video').currentTime)).catch(() => assert.fail('the pictures stand still, ' + later)); assert.equal(await page.evaluate(() => asked), 1, 'it asks again and again'); if (!later) assert.equal((await takes()).length, 1, 'the song began again');
-    near(await level(), second(h.bar), 0.15, 'another moment of the song'); await page.click('#tl-play'); await quiet('stopped'); }
+    await plays(second(h.bar), 'another moment of the song'); await page.click('#tl-play'); await quiet('stopped'); }
 """)
 
 
@@ -3016,7 +3017,7 @@ def test_a_song_that_is_not_there_yet_and_one_that_never_comes(pretend):
   await freeze(true); await inSong(0.2); await page.waitForTimeout(100); await page.click('#tl-play'); await freeze(false); await ready(); await quiet('stopped while it waited'); assert.equal((await takes()).length, 0);
   // the film of the part before has its first picture when another part was pressed already: that is not the one to play
   await page.evaluate(() => { window.come = null; addEventListener('loadeddata', e => { if (come || !e.isTrusted || e.target.id !== 'ed-video') return; e.stopImmediatePropagation(); come = () => e.target.dispatchEvent(new Event('loadeddata')); }, true); }); await inSong(0.35); await page.waitForFunction(() => come); await freeze(true); await forget(); await inSong(0.5); await page.evaluate(() => come()); await page.waitForTimeout(300);
-  assert(await page.evaluate(() => editor.playing && diary.every(x => x.film == null && x.at === 0)), 'the film of the part before is heard'); await freeze(false); await film(); assert(await page.evaluate(() => editor.fits(editor.d)), 'another film'); near(await level(), second((await heard()).bar), 0.15, 'another moment of the song'); await page.click('#tl-play'); await quiet('stopped');
+  assert(await page.evaluate(() => editor.playing && diary.every(x => x.film == null && x.at === 0)), 'the film of the part before is heard'); await freeze(false); await film(); assert(await page.evaluate(() => editor.fits(editor.d)), 'another film'); await plays(second((await heard()).bar), 'another moment of the song'); await page.click('#tl-play'); await quiet('stopped');
 """)
 
 

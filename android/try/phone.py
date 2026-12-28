@@ -100,6 +100,10 @@ def calm():
         for button in find("aerr_wait" if "Responding: system" in said else "aerr_close"):
             shell(f"input tap {button[1]} {button[2]}")
             time.sleep(1)
+    if "com.android.chrome" in on_top() and (again := find("sad_tab_button")):  # Chrome itself crashed, on the page of the login
+        print("the browser crashed:", shell("logcat -b crash -d -t 40"))
+        shell(f"input tap {again[0][1]} {again[0][2]}")
+        time.sleep(3)
 
 
 def find(words):
