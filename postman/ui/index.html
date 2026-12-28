@@ -585,7 +585,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   .slots li { flex-wrap: wrap; } .slots .grow { flex-basis: 60%; } .slots input[type=date] { flex: 1.3; } .slots input[type=time] { flex: 1; }
   .pickable .day { flex-direction: column; min-height: 56px; } .was { display: none; } .pickable .got img { width: 20px; } .by { white-space: normal; }
   footer .grow { flex-basis: 100%; }
-  .dock .btn { flex: 1 1 auto; } .dock .grow { flex: 0 0 auto; } #r-dock { gap: 6px; } #r-dock .grow { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 14px; }
+  .dock .btn { flex: 1 1 auto; } .dock .grow { flex: 0 0 auto; } #pick .dock .grow { flex: 1 0 100%; } #r-dock { gap: 6px; } #r-dock .grow { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 14px; }
   .day { min-height: 56px; padding: 3px; align-items: center; gap: 2px; } .day .n { align-self: center; text-align: center; padding: 0 2px; }
   .day .chip, .day .more { display: none; } .dots { display: flex; }
   .days, .dow { gap: 4px; }
@@ -1850,9 +1850,9 @@ addEventListener('keydown', e => { // space plays, but never steals the key from
 /* ---------- choosing clips ---------- */
 const clips = { list: null, picked: new Set(M.picked), src: 'all' };
 // How far the clips go before a video has to show a moment that an earlier one showed. With footage for months there is nothing to say.
-function howNew({ fresh, shown }) {
-  const n = fresh / M.seconds / S.clips.takes;
-  return n >= 1 ? n < 61 ? `, enough new footage for about ${plural(Math.floor(n), 'video')}` : '' : shown > 1 ? `. ${n < 0.1 ? 'Every part was used before' : 'Not enough new footage for a whole video'}. Add clips to keep it fresh.` : '';
+function howNew({ fresh, shown, seconds }) {
+  const n = fresh / M.seconds;
+  return n >= 1 ? n < 61 ? `, enough new footage for about ${plural(Math.floor(n), 'video')}` : '' : shown > 1 ? `. ${seconds - shown < 1 ? 'Every part was used before' : 'Not enough new footage for a whole video'}. Add clips to keep it fresh.` : '';
 }
 function paintClips() {
   const c = S.clips, key = S.keys.pixabay, stock = M.mode === 'stock' || (M.mode === 'folder' && M.mix);
@@ -1989,7 +1989,7 @@ function paintPicker() {
     h('span', { class: 'len' }, clock(c.duration))), (el, c) => attr(el.querySelector('.sel'), 'aria-pressed', clips.picked.has(c.id)));
   const n = clips.picked.size;
   const mine = clips.list.filter(c => clips.picked.has(c.id)), sum = f => mine.reduce((all, c) => all + f(c), 0);
-  txt($('pk-n'), n ? `${n} picked${howNew({ fresh: sum(c => c.fresh), shown: sum(c => c.duration - c.fresh - 0.1) })}` : 'None picked yet'); txt($('pk-use'), n ? `Use ${plural(n, 'clip')}` : 'Use these'); show($('pk-del'), n); show($('pk-none'), n);
+  txt($('pk-n'), n ? `${n} picked${howNew({ fresh: sum(c => c.fresh), shown: sum(c => c.shown), seconds: sum(c => c.duration) })}` : 'None picked yet'); txt($('pk-use'), n ? `Use ${plural(n, 'clip')}` : 'Use these'); show($('pk-del'), n); show($('pk-none'), n);
 }
 function peek(box, clip) {
   const old = $('pk-grid').querySelector('video'), mine = old && old.parentElement === box;

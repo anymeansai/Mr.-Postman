@@ -657,18 +657,25 @@ def _change_pictures(shots, allowed, hit, mid, rng):
 # ---------------------------------------------------------------- which footage
 
 APART = .5                           # seconds: moments of a clip that are closer than this look the same to people
-ROOMY = .5                           # as long as this much of all footage is new, new videos keep that distance
-# What it costs to show one frame. The shot with the lowest sum wins, so one that costs more is only taken when there is nothing else.
-CLOSE, SHOWN, RECENT, SAME_PLACE, TWICE = 1, 10 ** 5, 15 * 10 ** 3, 10 ** 8, 10 ** 11
+ROOMY = .75                          # as long as this much of all footage is new, new videos keep that distance. With .5 the clips ended up
+                                     # in small pieces, and the footage lasted for a quarter fewer videos
+AWAY = 5                             # seconds: two pictures in a row from one clip are this far apart when they can. By then most scenes
+                                     # have moved on, and closer than that the cut is hardly seen
+SPARE = 1                            # seconds of every stretch nobody saw yet that no video can count on: the long pictures do not fit in there
+# What it costs to show one frame, and the shot with the lowest sum wins. Each is worth more than a whole shot full of the one before it, so
+# that one is only taken when there is nothing without it: next to what an earlier video showed, in an earlier version of this very video,
+# in another video (and more when that was not long ago), in this very place of another video, in this video already.
+CLOSE, TRIED, SHOWN, RECENT, SAME_PLACE, TWICE = 1, 10 ** 6, 10 ** 9, 15 * 10 ** 7, 10 ** 12, 10 ** 15
 
 
 class _Clips(list):
-    """The clips, and what the earlier videos showed of them, the oldest first. Every video is a list of what `shown_in` says
-    about it: one that is open in the editor is there as it was saved and as it looks now."""
+    """The clips, and what was shown of them. shown: by the other videos, the oldest first. Every video is a list of what
+    `shown_in` says about it: one that is open in the editor is there as it was saved and as it looks now. tried: by earlier
+    versions of the video that is made, in the same way. Nobody else saw those."""
 
-    def __init__(self, clips, shown=()):
+    def __init__(self, clips, shown=(), tried=()):
         super().__init__(clips)
-        self.shown = shown or ()
+        self.shown, self.tried = shown or (), tried or ()
 
 
 def shown_in(plan):
@@ -702,72 +709,76 @@ def _once_each(looks):
 
 
 def new_footage(clips, shown):
-    """For the screen: how many seconds of each clip no video showed yet, and how many of those one second of video takes, going
-    by the last videos: repeats inside a video and the artwork take none."""
-    new = {c["id"]: np.ones(max(0, int((float(c.get("duration") or 0) - TAIL) * FPS)), bool) for c in clips}
+    """For the screen: {clip_id: (seconds that are still new, seconds that some video showed)}. SPARE is left out of what is new,
+    so that nobody is promised more videos than there will be."""
+    seen = {c["id"]: np.zeros(max(1, int((float(c.get("duration") or 0) - TAIL) * FPS)), bool) for c in clips}
     for looks in shown:
         for clip, a, z in _once_each(looks):
-            if clip in new:
-                new[clip][a:z] = False
-    left = {}
-    for clip, free in new.items():
-        edges = np.flatnonzero(np.diff(np.r_[False, free, False]))
-        long = edges[1::2] - edges[::2]
-        left[clip] = int(long[long >= BLINK].sum()) / FPS                # what is too short for any picture does not help
-    last = [look for *_, look in shown[-12:]]
-    takes = sum(z - a for look in last for _, a, z in _once_each([look])) / max(1, sum(look["frames"] for look in last))
-    return left, takes or 1
+            if clip in seen:
+                seen[clip][a:z] = True
+    out = {}
+    for c in clips:
+        edges = np.flatnonzero(np.diff(np.r_[True, seen[c["id"]], True]))
+        fresh = np.maximum(edges[1::2] - edges[::2] - SPARE * FPS, 0).sum()
+        out[c["id"]] = float(fresh) / FPS, float(c.get("duration") or 0) * float(seen[c["id"]].mean())
+    return out
 
 
 class _Footage:
     """Remembers which frames of every clip were shown, in the earlier videos and in this batch. What nobody saw yet always
     comes first, and after that what was shown least and the longest time ago."""
 
-    def __init__(self, clips, longest, demand, rng):
-        """longest: the longest shot, demand: all shots of the batch together, both in frames."""
+    def __init__(self, clips, longest, rng):
+        """longest: the longest shot, in frames."""
         self.rng, self.longest, self.taken = rng, longest, 0
         self.gap = max(round(APART * FPS), longest // 4 + 1)             # two beats, so that a quick shot can still go in between
         self.clips = []
         for c in sorted(clips, key=lambda c: str(c["id"])):              # the order they came in must not matter
             n = int((float(c.get("duration") or 0) - TAIL) * FPS)
             if n > 0:
-                self.clips.append({"clip": c, "used": np.zeros(n, np.int64), "when": np.full(n, -9), "close": np.zeros(n, np.int64),
-                                   "whose": None, "sums": None, "fits": {}, "taken": 0, "shown": 0, "opened": 0, "lead": rng.uniform(.05, .25)})
+                self.clips.append({"clip": c, "used": np.zeros(n, np.int64), "tried": np.zeros(n, bool), "when": np.full(n, -9),
+                                   "close": np.zeros(n, np.int64), "whose": None, "sums": None, "fits": {}, "new": n, "shown": 0, "opened": 0})
         if not self.clips:
             raise PlanError("There are no video clips to use. Add some clips, then try again.")
         self.by_id = {c["clip"]["id"]: c for c in self.clips}
         self.size = self.fresh = sum(len(c["used"]) for c in self.clips)
         self.firsts, self.drops, self.after, self.ahead = [], [], {}, {}
         self.now = 0, True                               # which quarter of all footage is being shown, and is there still a lot of it
-        for looks in getattr(clips, "shown", ()):
+        earlier = [(looks, tried) for tried in (False, True) for looks in getattr(clips, "tried" if tried else "shown", ())]
+        for looks, tried in earlier:
             for clip, a, z in _once_each(looks):
                 if clip in self.by_id:
-                    self._show(self.by_id[clip], a, z)
+                    self._show(self.by_id[clip], a, z, tried)
             for look in looks:
+                if tried:                                # it may come back in the same place, but the opening is another clip
+                    for clip, *_ in look["shots"][:1]:
+                        self.by_id.get(clip, {})["opened"] = len(self.firsts) + 1
+                    continue
                 last = None
                 for k, (clip, a, n) in enumerate(look["shots"]):
                     now = clip, a, a + n
                     self.note(last, now, not k, k == look["drop"])
                     last = now
-        new = [int((c["used"] == 0).sum()) for c in self.clips]
-        for c, room in zip(self.clips, new):
-            c["room"] = room if self.fresh >= demand else len(c["used"])
-        self.goal, self.begun = max(1, min(demand, self.size)), self.taken
 
     def find(self, clip_id):
         return self.by_id.get(clip_id)
 
-    def _show(self, c, a, z):
-        """These frames are in a video now."""
+    def _show(self, c, a, z, tried=False):
+        """These frames are in a video now, or were in an earlier version of the one that is made."""
         used = c["used"][a:z]
-        self.fresh -= len(used) - np.count_nonzero(used)
-        used += 1
-        c["when"][a:z] = quarter = 4 * self.taken // self.size
+        new = int(((used == 0) & ~c["tried"][a:z]).sum())
+        self.fresh -= new
+        c["new"] -= new
+        if tried:
+            c["tried"][a:z] = True
+        else:
+            used += 1
+            c["when"][a:z] = 4 * self.taken // self.size
+            c["shown"] += len(used)
+            self.taken += len(used)
         c["close"][max(0, a - self.gap):z + self.gap] += 1
-        c["shown"] += len(used)
         c["sums"], c["fits"] = None, {}
-        self.taken += len(used)
-        now = quarter, self.fresh > ROOMY * self.size
+        now = 4 * self.taken // self.size, self.fresh > ROOMY * self.size
         if now != self.now:                              # what was new is not so new any more
             self.now = now
             for x in self.clips:
@@ -779,6 +790,7 @@ class _Footage:
             return
         self.firsts += [now] * first
         self.drops += [now] * drop
+        self.by_id[now[0]]["opened"] = len(self.firsts) if first else self.by_id[now[0]]["opened"]
         if last:
             self.after.setdefault(last[0], []).append((last, now))
             self.ahead.setdefault(now[0], []).append((now, last))
@@ -796,20 +808,25 @@ class _Footage:
     def _each(self, c, own):
         """What every frame of a clip costs in a video that shows `own` of it, [(from, to)], already."""
         quarter, roomy = self.now
-        each = c["used"] * SHOWN + np.clip(c["when"] - quarter + 2, 0, 2) * RECENT + c["close"] * (CLOSE if roomy else 0)
+        each = c["used"] * SHOWN + np.clip(c["when"] - quarter + 2, 0, 2) * RECENT + c["tried"] * TRIED + c["close"] * (CLOSE * roomy)
         for a, z in own:
             each[a:z] += TWICE
             if roomy:                                    # only what other videos show has to be far away
                 each[max(0, a - self.gap):z + self.gap] -= CLOSE
         return each
 
-    def _costs(self, c, n, seen, spoiled):
-        """What a shot of n frames costs, for every frame it can start on. A clip that is too short loops."""
+    def _costs(self, c, n, seen, spoiled, beside=()):
+        """What a shot of n frames costs, for every frame it can start on. A clip that is too short loops. beside: the
+        pictures next to it, (clip_id, from, to) each."""
         clip, size = c["clip"]["id"], len(c["used"])
-        if clip in spoiled:
-            each = self._each(c, seen.get(clip, ()))
-            for a, z in spoiled[clip]:
+        beside = [(a, z) for other, a, z in filter(None, beside) if other == clip]
+        if clip in spoiled or beside:
+            each, far = self._each(c, seen.get(clip, ())), AWAY * FPS
+            for a, z in spoiled.get(clip, ()):
                 each[a:z] += SAME_PLACE
+            for a, z in beside:                          # the further away the better
+                at = np.arange(size)
+                each += np.clip(far - np.maximum(a - at, at - z), 0, far) * CLOSE
             sums = np.cumsum(each)
         else:
             if c["sums"] is None:
@@ -821,29 +838,20 @@ class _Footage:
         costs[1:] -= sums[:-n]
         return costs
 
-    def _best(self, c, n, seen, spoiled):
-        """About the best n frames of this clip: (how often they were shown already, are they close to something that was, how
-        much is left over next to them where they fit best)."""
+    def worn(self, c, n, seen, spoiled):
+        """The best n frames of this clip: 0 when nobody saw them, .1 when they were only in an earlier version of this
+        video, or else how often they were shown."""
         clip, size = c["clip"]["id"], len(c["used"])
         whose = seen if clip in seen else None
         if c["whose"] is not whose:                      # another video has other plans with it
             c["whose"], c["sums"], c["fits"] = whose, None, {}
         if clip not in spoiled and n in c["fits"]:
             return c["fits"][n]
-        if not c["shown"] and n <= size:
-            best = 0, False, size - n
-        else:
-            costs = self._costs(c, n, seen, spoiled)
-            low = int(costs.min())
-            best = (math.ceil(4 * low / n / SHOWN) / 4 if low >= SHOWN else 0, 0 < low < SHOWN,
-                    min(z - a for a, z in self._runs(costs, n)) - n)
+        low = int(self._costs(c, n, seen, spoiled).min()) if c["new"] < size or n > size else 0
+        worn = 0 if low < TRIED else .1 if low < SHOWN else math.ceil(4 * low / n / SHOWN) / 4
         if clip not in spoiled:
-            c["fits"][n] = best
-        return best
-
-    def uses(self, c, n, seen, spoiled):
-        """How often the best n frames of this clip were shown already."""
-        return self._best(c, n, seen, spoiled)[0]
+            c["fits"][n] = worn
+        return worn
 
     @staticmethod
     def _runs(costs, n):
@@ -856,47 +864,57 @@ class _Footage:
         """A spot in the smallest gap it fits in, so that there is room for long shots for as long as possible, and one that
         leaves no gap too small for a later shot."""
         a, z = min(runs, key=lambda run: (run[1] - run[0], self.rng.random()))
+        # Mostly from the middle of a long clip: with nothing but beginnings and ends all videos would show the same scenes.
         if z - a - n >= 2 * self.longest and self.rng.random() < .7:
             return self.rng.randint(a + self.longest, z - n - self.longest)
         return self.rng.choice([a, z - n])
 
-    def take(self, n, near, seen, never=None, opens=False, spoiled=None, lately=()):
-        """The clip and moment for a shot of n frames. `near`: the clips next to it, the one before it first. `seen` has the
-        moments in this video so far. `never`: the clip on the other side of the drop. Any other one wins, even over fresh
-        footage: that cut is the one everybody waits for. `spoiled`: what an earlier video showed in this very place. `lately`:
-        clips that were there a moment ago, or it would go back and forth between two of them."""
-        progress, spoiled = (self.taken - self.begun) / self.goal, spoiled or {}
+    def take(self, n, near, seen, whole, video, never=None, opens=False, spoiled=None, beside=()):
+        """The clip and moment for a shot of n frames. `near`: the clips next to it. `seen` has the moments in this video so
+        far. `whole` and `video`: how many frames the shots need that will share this clip, and all shots of the video. `never`:
+        the clip on the other side of the drop. That cut is the one everybody waits for, so any other one wins that has
+        something as new. `spoiled`: what an earlier video showed in this very place. `beside`: the pictures next to it."""
+        spoiled, given = spoiled or {}, {clip: sum(z - a for a, z in own) for clip, own in seen.items()}
+        # All new footage has to last for the same number of videos, so this one takes the same share of what each clip has left.
+        # When there is not enough for a whole video, they give by their length.
+        new = self.fresh + sum(given.values())
+        # A clip with a share of half a shot or more left is behind, and it comes first. Shots shorter than three beats count as three:
+        # with many clips even the long ones are not in every video. An opening has to fit in whole, or it eats up a short clip.
+        due = whole if opens else max(whole, self.longest // 3) / 2
+        # Two videos in a row do not open with the same clip. One that has more than half of what is new may: the others are too
+        # short for that, and they are needed inside the videos.
+        latest = max(c["opened"] for c in self.clips)
+        last = [c for c in self.clips if opens and latest and c["opened"] == latest and c["new"] <= new / 2]
 
         def cost(c):
-            size, close = len(c["used"]), any(c is x for x in near)
-            uses, beside, left = self._best(c, n, seen, spoiled)
-            # Spread short clips over the whole batch, or the last videos would show nothing but the longest one.
-            early = c["taken"] > c["room"] * (progress + c["lead"])
-            tired = c["shown"] / size + .15 * len(seen.get(c["clip"]["id"], ())) + .1 * self.rng.random()
-            tired += min(1, left / self.longest) + any(c is x for x in lately)           # small gaps are filled first
-            if opens:
-                tired += .3 * c["opened"]
-            # Fresh footage always wins. Once there is none, better a third showing than the same clip twice in a row.
-            return c is never, uses and uses + 1.5 * close, close + 2 * early + .5 * beside, tired
+            clip, close = c["clip"]["id"], any(c is x for x in [*near, *last])
+            worn, had = self.worn(c, n, seen, spoiled), given.get(clip, 0)
+            left = ((c["new"] + had) / new if new >= video else len(c["used"]) / self.size) * video - had
+            # Long clips have the biggest share, so they get the long shots, which are handed out first. The short ones are there
+            # once each, and those that were used the least go first: so they take turns from day to day.
+            turn = (0, close, c["opened"] if opens else 0, -left) if left >= due else (1, close, len(seen.get(clip, ())), 0)
+            # What is new always wins, and then what only an earlier version showed. From a quarter on it was in another video, and
+            # then better a third showing than the same clip twice in a row. The .02 is a coin toss between clips that were used
+            # as much as each other.
+            return (min(worn, 1 / 4), c is never, worn and worn + 1.5 * close, opens and close, *turn,
+                    (c["shown"] + n) / len(c["used"]) + .02 * self.rng.random())
         c = min(self.clips, key=cost)
-        if opens:
-            c["opened"] += 1
-        return self.put(c, self.spot(c, n, seen, spoiled), n, seen)
+        return self.put(c, self.spot(c, n, seen, spoiled, beside), n, seen)
 
-    def spot(self, c, n, seen, spoiled=None):
+    def spot(self, c, n, seen, spoiled=None, beside=()):
         """Where the least used n frames of this clip are."""
-        return self._place(self._runs(self._costs(c, n, seen, spoiled or {}), n), n) if n <= len(c["used"]) else 0
+        return self._place(self._runs(self._costs(c, n, seen, spoiled or {}, beside), n), n) if n <= len(c["used"]) else 0
 
     def more_of(self, c, n, seen, after=None, until=None, spoiled=None):
         """Another moment of this clip: the next one a little further on (`after`), or the one that ends at `until`.
         None when all of it was used while other clips still have something new. Once everything was seen, the shape of
         the video counts more than one showing extra."""
         spoiled = spoiled or {}
-        least, uses = min(self.uses(x, n, seen, spoiled) for x in self.clips), self.uses(c, n, seen, spoiled)
-        if n > len(c["used"]) or uses > least + (least > 0):
+        least, worn = min(self.worn(x, n, seen, spoiled) for x in self.clips), self.worn(c, n, seen, spoiled)
+        if n > len(c["used"]) or worn > least + (least >= 1 / 4):
             return None
         costs = self._costs(c, n, seen, spoiled)
-        if until is not None and 0 <= until - n < len(costs) and costs[until - n] < max(SHOWN, costs.min() + 1):
+        if until is not None and 0 <= until - n < len(costs) and costs[until - n] < max(TRIED, costs.min() + 1):
             return self.put(c, until - n, n, seen)
         runs = self._runs(costs, n)
         for a, z in runs if after is not None else ():
@@ -910,19 +928,23 @@ class _Footage:
         end = min(start + n, len(c["used"]))
         again = n > len(c["used"]) or bool(c["used"][start:end].any())
         self._show(c, start, end)
-        c["taken"] += n
         seen.setdefault(c["clip"]["id"], []).append((start, end))
         return {"clip": c, "start": start, "again": again}
 
 
 def _needs(shots, k):
-    """How many frames of its clip a shot shows: a stutter may be a frame longer the next time, and a freeze holds the next one."""
-    n = most = shots[k]["frames"]
+    """How many frames of its clip a shot shows: a stutter may be a frame longer the next time, and a freeze holds the next one.
+    Quick ones in a row from one clip become a stutter when it has no other moment."""
+    n, who = shots[k]["frames"], shots[k]["who"]
+    most = n
     for s in shots[k + 1:]:
-        if s["who"] not in ("again", "still"):
+        if s["who"] in ("again", "still"):
+            n = s["frames"] if s["who"] == "again" else n
+            most = max(most, n + (s["who"] == "still"))
+        elif s["beats"] <= .5 and (s["who"] == "same" or s["who"] == who != "new"):
+            most = max(most, s["frames"])
+        else:
             break
-        n = s["frames"] if s["who"] == "again" else n
-        most = max(most, n + (s["who"] == "still"))
     return most
 
 
@@ -932,56 +954,88 @@ def _span(picture, frames):
     return (clip, picture["start"], picture["start"] + frames) if clip and clip != ARTWORK else None
 
 
-def _find_pictures(shots, footage, seen):
+def _groups(shots):
+    """[numbers of the shots that share a clip], a stutter and a freeze left out: they belong to the shot before them. What is
+    hardest to find something for comes first: the opening, the two at the drop, and then the long ones."""
+    groups, names, here, before = [], {}, None, None
+    for k, s in enumerate(shots):
+        who = s["who"]
+        if who in ("again", "still"):
+            if "picture" in s or not before or before.get("picture", {"clip": 1})["clip"]:
+                continue
+            who = s["who"] = "new"                       # more of a clip that was deleted since
+        if who != "same" or not here:
+            here = names.get(who) or []
+            if not here:
+                groups.append(here)
+                names |= {"open": here} if not k else {}
+                names |= {who: here} if who != "new" else {}
+        here.append(k)
+        before = s
+    drop = next((k for k, s in enumerate(shots) if s["drop"]), 0)
+    first = {drop: 1, _beside(shots, drop, -1): 1, 0: 0}
+    return sorted(groups, key=lambda ks: (min(first.get(k, 2) for k in ks), -sum(_needs(shots, k) for k in ks)))
+
+
+def _beside(shots, k, step):
+    """The number of the next picture (step 1) or the one before (-1), as people see it. None at both ends."""
+    return next((i for i in (range(k + 1, len(shots)) if step > 0 else range(k - 1, -1, -1))
+                 if shots[i]["who"] not in ("again", "still")), None)
+
+
+def _find_pictures(shots, footage, seen, only=None):
     """Gives every shot its "picture". One that has it already stays as it is. "keep" is what was there before a change:
-    it stays when it fits. "avoid" is a clip that is only used again when there is nothing else."""
-    clip_of, end_of = {}, {}                             # per name: its clip, and where the last shot from it ended
-    before = None                                        # the last one that was not simply more of the one before it
-
-    def find(k, s, last):
-        n, who, keep = _needs(shots, k), s["who"], s.get("keep")
-        if who in ("again", "still") and not last["clip"]:               # more of a clip that was deleted since
-            who = s["who"] = "new"
-        if who == "still":                               # the frame that was due next, held
-            end = min(last["start"] + shots[k - 1]["frames"], len(last["clip"]["used"]) - 1)
-            return {**last, "start": end, "exact": None}
-        if who == "again":
-            return _once_more(last, s["frames"])
-        # The next one that is not simply more of this one.
-        following = next((t for t in shots[k + 1:] if t["who"] not in ("again", "same", "still")), {})
-        due = following.get("picture") or following.get("keep")
-        near = [p["clip"] for p in (last, due) if p]
-        c = None if who == "new" else clip_of.get(who)
-        never = None                                     # whatever was planned, the drop shows somebody else
-        if s["drop"] and k:
-            never = last["clip"]
-        elif following.get("drop") and "picture" in following:
-            never = following["picture"]["clip"]
-        if never and len(footage.clips) > 1:
-            c = None if c is never else c
+    it stays when it fits. "avoid" is a clip that is only used again when there is nothing else. only: just that many of the
+    groups, the hardest ones."""
+    def find(k, clip, end, whole):
+        s, n, keep = shots[k], _needs(shots, k), shots[k].get("keep")
+        i, j = _beside(shots, k, -1), _beside(shots, k, 1)
+        last, due = (shots[x] if x is not None else {} for x in (i, j))
+        was, comes = last.get("picture"), due.get("picture") or due.get("keep")
+        beside = [was and _span(was, last["frames"]), comes and _span(comes, due["frames"])]
+        spoiled, never = footage.spoiled(*beside, not k, s["drop"]), None
+        other = beside[0] if s["drop"] else beside[1] if due.get("drop") and "picture" in due else None
+        if other and len(footage.clips) > 1:             # whatever was planned, the drop shows somebody else
+            never = footage.find(other[0])
+            clip = None if clip is never else clip
             keep = None if keep and keep["clip"] is never else keep
-        spoiled = footage.spoiled(before, _span(due, following["frames"]) if due else None, not k, s["drop"])
+            # When only this clip has something new: a second away at least, or nobody sees that anything happens.
+            spoiled.setdefault(other[0], []).append((max(0, other[1] - FPS), other[2] + FPS))
         picture = None
-        if keep and (c is None or c is keep["clip"]):
+        if keep and (clip is None or clip is keep["clip"]):
             picture = _keep(keep, n, footage, seen, spoiled)
-        elif c:                                          # "open" runs straight into the start: the video goes round
-            picture = footage.more_of(c, n, seen, **{"until" if who == "open" else "after": end_of[who]}, spoiled=spoiled)
-            if not picture and s["beats"] <= .5 and c is last["clip"]:
-                return _once_more(last, n)               # better a stutter than another clip for the blink of an eye
-        lately = [x["picture"]["clip"] for x in shots[max(0, k - 4):k]]
-        return picture or footage.take(n, near + [s.get("avoid")], seen, never, opens=not k, spoiled=spoiled, lately=lately)
+        elif clip:                                       # "open" runs straight into the start: the video goes round
+            goes_on = {"until": shots[0]["picture"]["start"]} if s["who"] == "open" else {"after": end}
+            picture = footage.more_of(clip, n, seen, **goes_on, spoiled=spoiled)
+            if not picture and s["beats"] <= .5 and was and clip is was["clip"]:
+                return _once_more(was, n)                # better a stutter than another clip for the blink of an eye
+        near = [p["clip"] for p in (was, comes) if p]
+        return picture or footage.take(n, near + [s.get("avoid")], seen, whole, video, never, not k, spoiled, beside)
 
+    video = sum(_needs(shots, k) for group in _groups(shots) for k in group if not _is_artwork(shots[k]))
+    for group in _groups(shots)[:only]:
+        clip, end, whole = None, None, sum(_needs(shots, k) for k in group)
+        for k in group:
+            s = shots[k]
+            if "picture" not in s:
+                s["picture"] = find(k, shots[0]["picture"]["clip"] if s["who"] == "open" else clip, end, whole)
+                if _span(s["picture"], 1) and (not k or s["drop"]):
+                    footage.note(None, _span(s["picture"], s["frames"]), not k, s["drop"])
+            whole -= _needs(shots, k)
+            clip, end = s["picture"]["clip"], s["picture"]["start"] + s["frames"]
+    if only:
+        return
+    before = None                                        # the last one that was not simply more of the one before it
     for k, s in enumerate(shots):
         if "picture" not in s:
-            s["picture"] = find(k, s, shots[k - 1]["picture"] if k else None)
-        now, end = s["picture"], s["picture"]["start"] + s["frames"]
-        if not k:
-            clip_of["open"], end_of["open"] = now["clip"], now["start"]
-        clip_of[s["who"]] = clip_of["same"] = now["clip"]
-        end_of[s["who"]] = end_of["same"] = end
-        if s["who"] not in ("again", "still") and _span(now, 1):
-            footage.note(before, _span(now, s["frames"]), not k, s["drop"])
-            before = _span(now, s["frames"])
+            last = shots[k - 1]["picture"]
+            # A freeze is the frame that was due next, held.
+            s["picture"] = _once_more(last, s["frames"]) if s["who"] == "again" else {
+                **last, "start": min(last["start"] + shots[k - 1]["frames"], len(last["clip"]["used"]) - 1), "exact": None}
+        if s["who"] not in ("again", "still") and _span(s["picture"], 1):
+            if before:
+                footage.note(before, _span(s["picture"], s["frames"]), False, False)
+            before = _span(s["picture"], s["frames"])
 
 
 def _once_more(picture, n):
@@ -999,7 +1053,7 @@ def _keep(picture, n, footage, seen, spoiled):
         return {**footage.put(c, 0, n, seen), "exact": picture["exact"] if start == 0 else None}
     here = any(a < start + n and start < z for a, z in seen.get(c["clip"]["id"], ()))
     # It is there for longer now, and what comes next in the clip was in another video.
-    known = c["used"][start + was:start + n].any() and any(not footage.uses(x, n, seen, spoiled) for x in footage.clips)
+    known = c["used"][start + was:start + n].any() and any(not footage.worn(x, n, seen, spoiled) for x in footage.clips)
     if start + n > size or here or known:
         return footage.more_of(c, n, seen, spoiled=spoiled)
     return {**footage.put(c, start, n, seen), "exact": picture["exact"]}
@@ -1267,7 +1321,8 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
     options: "hooks" (texts, one per video), "seconds" (how long the videos are), "pace" ("calm", "auto", "hard"),
     "transitions" (the allowed ones), "art" {"over": near the end, "mixed": between the clips},
     "before" (facts of the last videos of this song, newest first: "start", "bars", "flow", "style", "layout", "grade"),
-    "shown" (what every earlier video shows of the clips, of all songs, oldest first: for each a list of what `shown_in` says).
+    "shown" (what every earlier video shows of the clips, of all songs, oldest first: for each a list of what `shown_in` says),
+    "tried" (the same for earlier versions of this very video, which nobody else saw).
     """
     options = options or {}
     rng = random.Random(f"batch {seed}")
@@ -1307,16 +1362,13 @@ def plan_batch(song, analysis, clips, count, seed, options=None):
         _change_pictures(shots, allowed, *hits, dice)
         drafts.append((plan, shots, {}))
 
-    footage = _Footage(_Clips(clips, options.get("shown")), round(8 * beat * FPS) + 1, sum(p["frames"] for p, _, _ in drafts), rng)
-    # First shots are what people see first, so every video gets its own before anything else is handed out.
-    last = []
-    for _, shots, seen in drafts:
-        n, on_drop = _needs(shots, 0), shots[0]["drop"]
-        now = shots[0]["picture"] = footage.take(n, last, seen, opens=True, spoiled=footage.spoiled(None, None, True, on_drop))
-        footage.note(None, _span(now, n), True, on_drop)
-        last = [now["clip"]]
-    for plan, shots, seen in drafts:
-        _find_pictures(shots, footage, seen)
+    footage = _Footage(_Clips(clips, options.get("shown"), options.get("tried")), round(8 * beat * FPS) + 1, rng)
+    # The first shots are what people see first, and the drop is what they wait for. So all videos get those before anything else
+    # is handed out.
+    for only in (1, 3, None):
+        for _, shots, seen in drafts:
+            _find_pictures(shots, footage, seen, only)
+    for plan, shots, _ in drafts:
         plan["segments"] = _segments(shots, rng)
     return [plan for plan, _, _ in drafts]
 
@@ -1378,10 +1430,10 @@ CHANGES = {*OF_THE_VIDEO, "sections", "section", "segment", "clips", "hook", "te
 DETAILS = {"level", "clip_id", "src_start", "clip", "into", "set"}      # of a part, a picture or a text
 
 
-def replan(plan, song, analysis, clips, change, seed, shown=()):
+def replan(plan, song, analysis, clips, change, seed, shown=(), tried=()):
     """A new plan with one thing changed, or a few. The old plan is left alone, and so is everything not asked for.
-    shown: what the other videos show, as in plan_batch."""
-    clips = _Clips(clips, shown)
+    shown, tried: what the other videos show, and the earlier versions of this one, as in plan_batch."""
+    clips = _Clips(clips, shown, tried)
     if not isinstance(change, dict) or not set(change) & CHANGES or set(change) - CHANGES - DETAILS:
         raise PlanError(NOTHING)
     new, rng = _complete(plan, analysis, clips), random.Random(f"change {seed}")
@@ -1645,7 +1697,7 @@ def _recut(new, analysis, clips, stretches, rng, moved=False):
                 old.append((s["at"], s["segment"]))
             else:
                 rest.append(s)
-    footage, seen = _Footage(clips, round(8 * beat * FPS) + 1, new["frames"], rng), {}
+    footage, seen = _Footage(clips, round(8 * beat * FPS) + 1, rng), {}
     _hand_over(old, shots, footage)
     shots = _go_on(sorted(shots + rest, key=lambda s: s["at"]), _starts(new["sections"]))
     _no_blink(shots)
@@ -1768,10 +1820,11 @@ def _other_transitions(new, before, rng):
 def _other_pictures(new, clips, rng):
     """The same cuts with other clips. Clips that took turns still do, one clip in jump cuts becomes another one, and the
     artwork stays where it is."""
-    footage, seen = _Footage(clips, round(8 * 60 / new["bpm"] * FPS) + 1, new["frames"], rng), {}
+    clips = _Clips(clips, clips.shown, [*clips.tried, [shown_in(new)]])   # what is there now is an earlier version from here on
+    footage, seen = _Footage(clips, round(8 * 60 / new["bpm"] * FPS) + 1, rng), {}
     shots, before, zero = _as_shots(new), None, _drop_beat(new) or 0
     for s in shots:
-        s["avoid"] = _picture_of(s["segment"], footage, seen)["clip"]
+        s["avoid"] = footage.find(s["segment"]["clip_id"])
     for k, s in enumerate(shots):
         now = s["segment"]["clip_id"]
         if now == ARTWORK:
@@ -1851,22 +1904,20 @@ def _change_segment(new, clips, change, rng):
         if not new["cover_path"]:
             raise PlanError(NO_ART)
         return _show(segments[a:z + 1], _artwork(new["cover_path"])["clip"]["clip"], 0)
-    footage, seen = _Footage(clips, n, new["frames"], rng), {}
-    known = {c["clip"]["id"]: c["used"] > 0 for c in footage.clips}      # what other videos show
+    footage, seen = _Footage(clips, n, rng), {}
     for s in segments:
         _picture_of(s, footage, seen)
-    spoiled = _spoiled(footage, segments, a, z, new["drop_frame"])
+    beside = [next(((s["clip_id"], round(s["src_start"] * FPS), round(s["src_start"] * FPS) + s["frames"]) for s in one), None)
+              for one in (segments[max(0, a - 1):a], segments[z + 1:z + 2])]
+    spoiled = footage.spoiled(*beside, not a, _places(segments)[a] == new["drop_frame"])
     if "clip_id" in change:
         c = footage.find(change["clip_id"])
         if not c:
             raise PlanError("That clip is not with your clips any more. Choose another one.")
     elif "clip" in change:
         _only(change["clip"], ["other"])
-        beside = [s["clip_id"] for s in segments[max(0, a - 1):a] + segments[z + 1:z + 2]]
-        def worn(c):
-            start = footage.spot(c, n, seen, spoiled)
-            return bool(known[c["clip"]["id"]][start:start + n].any())
-        c = _other_clip(footage, now["clip_id"], beside, worn)
+        c = _other_clip(footage, now["clip_id"], [x[0] for x in beside if x], lambda c: footage.worn(c, n, seen, spoiled),
+                        _here_before(segments, a, z, clips.tried))
     elif now["clip_id"] == ARTWORK:                      # it has no other moments
         raise PlanError(NOTHING)
     else:
@@ -1877,7 +1928,7 @@ def _change_segment(new, clips, change, rng):
     elif c["clip"]["id"] == now["clip_id"] and "clip_id" in change:
         return
     else:
-        spots = [round(f / FPS, 4) for f in (footage.spot(c, n, seen, spoiled), 0, max(0, len(c["used"]) - n))]
+        spots = [round(f / FPS, 4) for f in (footage.spot(c, n, seen, spoiled, beside), 0, max(0, len(c["used"]) - n))]
         start = next((s for s in spots if (c["clip"]["id"], s) != (now["clip_id"], now["src_start"])), None)
         if start is None:
             raise PlanError("This is the only clip there is, and it is too short for another moment. Add more clips first.")
@@ -1910,21 +1961,20 @@ def _held(segment):
     return round(min(end, max(0, seconds - TAIL - 1 / FPS)) if seconds else end, 4)
 
 
-def _spoiled(footage, segments, a, z, drop_frame):
-    """What cannot be in segments a to z, which are one picture, without looking like an earlier video."""
-    before, after = ([(s["clip_id"], round(s["src_start"] * FPS), round(s["src_start"] * FPS) + s["frames"]) for s in beside]
-                     for beside in (segments[max(0, a - 1):a], segments[z + 1:z + 2]))
-    return footage.spoiled(before and before[0], after and after[0], not a, _places(segments)[a] == drop_frame)
+def _here_before(segments, a, z, tried):
+    """The clips that earlier versions of this video had where segments a to z are now, the oldest first. A version with more
+    pictures or less had other places."""
+    before, after = (len(shown_in({"segments": rest})["shots"]) for rest in (segments[:a], segments[z + 1:]))
+    return [look["shots"][before][0] for looks in tried for look in looks if len(look["shots"]) == before + 1 + after]
 
 
-def _other_clip(footage, now, near, worn):
-    """The clip after this one in a fixed order, so pressing again and again shows all of them. Not one that is next to it, and
-    one that has something no other video shows as long as there is one."""
-    ids = [c["clip"]["id"] for c in footage.clips]
-    k = ids.index(now) if now in ids else -1
-    turn = [footage.clips[(k + step) % len(ids)] for step in range(1, len(ids) + 1)]
-    others = [c for c in turn if c["clip"]["id"] != now]
-    return min(others or turn, key=lambda c: (worn(c), c["clip"]["id"] in near))
+def _other_clip(footage, now, near, worn, here):
+    """Pressed again and again it shows all clips: first those that were not here yet, and of those the ones with something new,
+    and then the one that was here the longest time ago. Never one that is next to it, while there is another."""
+    last, ids = {clip: k for k, clip in enumerate([*here, now])}, [c["clip"]["id"] for c in footage.clips]
+    k = ids.index(now) if now in ids else -1             # from this one on, so that not every picture gets the same clip
+    turn = [footage.clips[(k + step) % len(ids)] for step in range(1, len(ids) + (now not in ids))] or footage.clips
+    return min(turn, key=lambda c: (c["clip"]["id"] in near, last.get(c["clip"]["id"], -1), worn(c)))
 
 
 def _change_into(new, i, kind):
@@ -2048,18 +2098,14 @@ def _mix_again(new, clips, rng):
             if "picture" in s:
                 _show([s["segment"]], s["picture"]["clip"]["clip"], 0)
     else:
-        footage, seen, k = _Footage(clips, round(8 * 60 / new["bpm"] * FPS) + 1, new["frames"], rng), {}, 0
-        for s in segments:
-            _picture_of(s, footage, seen)
-        while k < len(segments):
-            a, z = _all_of_it(segments, k)
-            if segments[a]["clip_id"] == ARTWORK:
-                near = [footage.find(s["clip_id"]) for s in segments[max(0, a - 1):a] + segments[z + 1:z + 2]]
-                never = near[0] if near and any(s["drop"] for s in shots[a:z + 1]) else None
-                picture = footage.take(max(s["frames"] for s in segments[a:z + 1]), near, seen, never,
-                                       spoiled=_spoiled(footage, segments, a, z, new["drop_frame"]))
-                _show(segments[a:z + 1], picture["clip"]["clip"], round(picture["start"] / FPS, 4))
-            k = z + 1
+        footage, seen = _Footage(clips, round(8 * 60 / new["bpm"] * FPS) + 1, rng), {}
+        art = [k for k, s in enumerate(segments) if s["clip_id"] == ARTWORK and (not k or not _same_picture(segments[k - 1], s))]
+        for s in shots:
+            if s["segment"]["clip_id"] != ARTWORK:
+                s["picture"] = _picture_of(s["segment"], footage, seen)
+        _find_pictures(shots, footage, seen)
+        for a, z in [_all_of_it(segments, k) for k in art]:
+            _show(segments[a:z + 1], shots[a]["picture"]["clip"]["clip"], round(shots[a]["picture"]["start"] / FPS, 4))
     for before, s in zip([None, *segments], segments):
         _no_ghost(before, s)
 
