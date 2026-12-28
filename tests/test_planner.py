@@ -2126,6 +2126,8 @@ def test_the_drop_goes_and_everything_with_it():
             assert (hey["from"], hey["to"]) == (max(0, was["from"] + shift), was["to"] + shift)
             assert layers.when(q["texts"][0], q) == layers.when(q["cover"], q) and layers.when(q["cover"], q)[0] <= q["frames"] - 45
             assert q["hook"]["to"] == q["cover"]["from"]
+            for more in ({"soft": False}, {"size": 1.2}, {"layout": "center"}):          # and it keeps that place
+                assert change(q, a, art=more)["cover"]["from"] == q["cover"]["from"]
         for wrong in (0, most + 1, least - 1, None, .5):
             with pytest.raises(planner.PlanError):
                 change(p, a, slide=wrong)

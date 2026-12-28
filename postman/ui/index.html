@@ -372,7 +372,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); gap: 10px 18px; min-height: 0; padding: 8px var(--side) 12px; -webkit-user-select: none; user-select: none; }
 .ed textarea, .ed input, .ed .note, .ed .err { -webkit-user-select: text; user-select: text; }
 .ed img:not([src]) { visibility: hidden; } /* or there is a thin box where it is going to be */
-.ed [inert] { opacity: .55; } .ed .seg input:disabled + span { opacity: .4; }
+.ed [inert]:not(.ed-things) { opacity: .55; } .ed .seg input:disabled + span { opacity: .4; }
 .ed .btn { min-height: 40px; padding: 6px 14px; gap: 8px; border-radius: 11px; font-size: .95rem; white-space: nowrap; } .ed .btn.icon { width: 40px; padding: 0; } .ed .btn.quiet { padding-inline: 10px; } .ed .btn.icon.quiet { padding: 0; }
 .btn.ghost { background: none; box-shadow: inset 0 0 0 1.5px var(--line); } .btn.ghost:hover { background: var(--raise); }
 .ed .link { font-size: .92rem; white-space: nowrap; }
@@ -408,6 +408,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 #ed-safe { position: absolute; left: 8.33%; top: 11.98%; width: 74.07%; height: 59.9%; border: 1.5px dashed #f5f1e666; border-radius: 8px; }
 #ed-covered { white-space: pre-line; line-height: 1.25; position: absolute; left: 50%; top: var(--at); translate: -50% -50%; width: max-content; max-width: calc(100% - 20px); padding: 6px 12px; border-radius: 10px; background: #0f1014d9; color: var(--bone); font-size: .85rem; font-weight: 600; text-align: center; pointer-events: none; }
 .ed-wait { position: absolute; inset: 0; z-index: 4; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 18px; background: #16181e; text-align: center; font-weight: 600; } .ed-wait .bar { width: min(150px, 60cqw); }
+.ed-gap { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; pointer-events: none; background: repeating-linear-gradient(-45deg, #23262f 0 14px, #1b1e25 14px 28px); text-align: center; font-weight: 650; }
 .ed-pill { position: absolute; left: 50%; top: var(--at, 90%); translate: -50% -50%; display: grid; gap: 7px; width: max-content; min-width: 130px; max-width: calc(100% - 24px); padding: 10px 14px; border-radius: 12px; background: #0f1014e6; font-size: .92rem; font-weight: 600; text-align: center; pointer-events: none; } .ed-pill .bar { height: 5px; }
 .ed-pill[data-bad] { background: #3a1c1bf2; color: #ffd9d5; }
 .ed-post { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(#0000 62%, #000b); } .ed-post p { position: absolute; left: 5cqw; right: 20cqw; bottom: 5cqw; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: clamp(9px, 3.7cqw, 15px); line-height: 1.35; white-space: pre-line; overflow-wrap: anywhere; text-shadow: 0 1px 3px #000c; } .ed-post p[data-strong] { font-weight: 700; } .ed-post i { position: absolute; right: 5cqw; width: 9cqw; height: 9cqw; border-radius: 50%; background: #f5f1e659; } .ed-post i:nth-child(1) { bottom: 40cqw; } .ed-post i:nth-child(2) { bottom: 27cqw; } .ed-post i:nth-child(3) { bottom: 14cqw; } /* like it will stand in the app: with the caption at the bottom and buttons at the side */
@@ -428,6 +429,9 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 .tl-in { position: relative; min-width: 100%; touch-action: pan-x; } .tl-song, .tl-pics, .tl-speed { position: relative; min-width: 0; }
 .tl-song { border-radius: 8px; background: #121419; } .tl-wave { display: block; width: 100%; height: 100%; cursor: pointer; border-radius: 8px; touch-action: none; } .ed[data-tool=song] .tl-song::after { content: ""; position: absolute; inset: 0; border-radius: 8px; box-shadow: inset 0 0 0 2px var(--hot); pointer-events: none; }
 .tl-drop { touch-action: none; position: absolute; z-index: 5; top: 0; min-height: 0; height: min(20px, 100%); padding: 0 7px; border: 0; border-radius: 0 5px 5px 0; background: var(--hot); color: var(--ink); font-size: .72rem; font-weight: 800; line-height: 1; } .tl-drop:hover { background: #ffdf70; } .tl-drop::after { content: ""; position: absolute; inset: -2px -8px -14px -4px; } .tl-drop[data-late] { translate: -100% 0; border-radius: 5px 0 0 5px; } .ed #tl-wave:focus-visible, .ed .tl-drop:focus-visible { outline-offset: -3px; }
+.tl-drop[data-free] { padding-left: 5px; cursor: ew-resize; } .tl-drop[data-free]::before { content: ""; display: inline-block; width: 5px; height: 8px; margin-right: 5px; border-inline: 1.5px solid #0f1014a0; } .tl-drop[data-on] { background: #ffdf70; }
+/* the drop is only tried somewhere else: the rows go along, and what is empty then is striped */
+.tl-in[data-trial] { overflow: clip; } .tl-in[data-trial] > :is(.tl-pics, .tl-speed, .tl-lanes) { transform: translateX(var(--by)); } .tl-in[data-trial] > :is(.tl-pics, .tl-speed)::before, .tl-in[data-trial] > :is(.tl-pics, .tl-speed)::after { content: ""; position: absolute; inset-block: 0; left: 100%; width: 100%; border-radius: 6px; background: repeating-linear-gradient(-45deg, #343946 0 5px, #1b1e25 5px 10px); } .tl-in[data-trial] > :is(.tl-pics, .tl-speed)::before { left: -100%; }
 .tl-pics { border-radius: 6px; background: #121419; } .tl-pic { position: absolute; top: 0; bottom: 0; padding: 0; border: 0; border-radius: 5px; overflow: hidden; background: var(--raise); cursor: pointer; }
 .tl-pic img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; opacity: .85; } .tl-pic:hover img { opacity: 1; }
 .tl-pic[data-into]::before { content: ""; position: absolute; z-index: 1; left: 3px; top: 3px; width: 7px; height: 7px; rotate: 45deg; background: var(--bone); box-shadow: 0 0 0 1.5px #0f1014b0; }
@@ -450,6 +454,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 
 /* the tools, and over them what is open. Bone is for Play and yellow for Next, so the open one is only lighter, with a yellow line */
 .ed-desk { flex: none; display: flex; flex-direction: column; min-width: 0; border-radius: 18px; background: var(--panel); }
+.ed-ask { display: grid; gap: 8px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); } .ed-ask .ed-line { justify-content: center; } .ed-ask p { flex: 1; max-width: 330px; text-align: center; line-height: 1.25; } .ed-ask p > * { display: block; } .ed-ask .btn:not(.icon) { flex: 1; max-width: 190px; min-height: 46px; padding-inline: 8px; }
 .ed-bar { flex: none; display: flex; gap: 4px; padding: 5px 6px; } .ed-panel:not([hidden]) + .ed-bar { border-top: 1px solid var(--raise); } .ed-bar button { position: relative; flex: 1 1 0; min-width: 0; display: grid; justify-items: center; gap: 3px; padding: 6px 2px 7px; border: 0; border-radius: 11px; background: none; color: var(--dim); font-size: .84rem; font-weight: 600; line-height: 1.15; } .ed-bar svg { width: 22px; height: 22px; stroke-width: 2; } .ed-bar button:hover { background: var(--raise); color: var(--bone); } .ed-bar [data-on] { background: var(--raise); color: var(--bone); } .ed-bar [data-on]::after { content: ""; position: absolute; left: 22%; right: 22%; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--hot); } .ed-bar button:disabled { opacity: .4; background: none; cursor: default; } .ed-bar > i { width: 1px; margin: 9px 3px; background: var(--line); }
 .ed-panel { position: relative; height: 206px; container-type: inline-size; } #ed-done { position: absolute; z-index: 2; right: 14px; top: 10px; min-height: 36px; padding-inline: 13px; font-size: .9rem; }
 .ed-p { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; padding: 8px 14px 9px; } .ed-p > * { flex: none; } .ed-in { display: flex; flex-direction: column; justify-content: center; gap: 8px; min-width: 0; min-height: 0; flex: 1 1 0; }
@@ -478,6 +483,8 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 .ed .ed-p > .ed-places { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; } .ed-places label { position: relative; min-height: 0; } .ed-places input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .ed-places span { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 6px 4px; border-radius: 12px; background: var(--raise); font-weight: 600; font-size: .9rem; line-height: 1.1; color: var(--dim); } .ed-places label:hover span { color: var(--bone); background: #343843; } .ed-places input:checked + span { background: #474d5b; color: var(--bone); box-shadow: inset 0 0 0 2.5px var(--bone); } .ed-places input:focus-visible + span { outline: 3px solid var(--hot); outline-offset: 2px; }
 .ed-places i { position: relative; flex: 0 1 92px; min-height: 0; aspect-ratio: 9/14; border-radius: 6px; overflow: hidden; background: linear-gradient(160deg, #6b5b7e, #2f4a60); } .ed-places img { position: absolute; left: 50%; top: 45%; width: 72%; aspect-ratio: 1; object-fit: cover; translate: -50% -50%; border-radius: 2px; } .ed-places [data-l=corner] img { left: 76%; top: 16%; width: 32%; } .ed-places [data-l=poster] img { rotate: -7deg; } .ed-comes { justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; }
+
+.ed-ends { gap: 12px; } .ed-ends label { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; } .ed-ends input { flex: 1; min-width: 0; width: 100%; }
 
 /* the song: the whole of it, with the piece that is in the video */
 .sg-box { position: relative; flex: 1 1 0 !important; min-height: 0; border-radius: 11px; background: #121419; overflow: hidden; } #ed-song { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: pointer; touch-action: none; } #ed-song.drag { cursor: grabbing; } .ed #ed-song:focus-visible { outline-offset: -4px; border-radius: 11px; }
@@ -511,6 +518,8 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 .cv-pics { display: flex; height: 100%; opacity: .6; } .cv-pics img { flex: 1; min-width: 0; height: 100%; object-fit: cover; }
 .ed .cv-strip input[type=range] { position: absolute; inset: 0; width: 100%; height: 100%; } .ed .cv-strip input[type=range]:focus { outline: none; } .ed .cv-strip input[type=range]::-webkit-slider-runnable-track { height: 100%; background: none; } .ed .cv-strip input[type=range]::-webkit-slider-thumb { width: 34px; height: 62px; margin: 0; border-radius: 8px; border: 4px solid var(--hot); background: #ffd02e22; box-shadow: none; }
 
+.ed-fades { gap: 22px; } .ed-fades label { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 10px; } .ed-fades output { min-width: 2.9em; text-align: right; font-size: .9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (min-width: 961px) { #ed-artwork { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: space-between; } #ed-artwork > :not(.ed-places, .ed-ends) { grid-column: 1 / -1; } .ed-ends .ed-cap { position: absolute; clip-path: inset(50%); } }
 @container (max-width: 700px) { .ed-all .word, .ed-hint { display: none; } .ed-turn { display: none !important; } .ed-inks { flex-basis: 292px; margin-left: 2px; } .ed-inks label { padding-inline: 2px; } .ed-chips button, .ed-chips span { padding-inline: 9px; } .ed-first { gap: 6px; } #ed-tabs span { padding-inline: 8px; } .ed-first .ed-cap { font-size: .9rem; } }
 .ed-when > .ed-cap { display: grid; line-height: 1.2; } @container (min-width: 480px) { .ed-when .ed-chips { flex: 1; flex-wrap: nowrap; } .ed-when .ed-chips button { min-width: 0; padding-block: 2px; white-space: normal; text-wrap: balance; } } /* with wider letters a button gets two short lines, and the row stays one row */ .ed-when #tl-when { font-size: .8rem; } @container (min-width: 480px) and (max-width: 740px) { .ed-line.ed-when { gap: 8px; } .ed-when .ed-chips button { padding-inline: 7px; font-size: .86rem; } .ed-when .ed-chips { gap: 4px; } }
 @container (min-width: 480px) and (max-width: 670px) { .ed-when > .ed-cap > span { display: none; } .ed-when > .ed-cap { width: 3.1rem; white-space: normal; } } @container (min-width: 480px) and (max-width: 620px) { .ed-when .ed-chips button { padding-inline: 5px; } .ed-when .ed-chips { gap: 3px; } }
@@ -518,6 +527,10 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 @media (min-width: 961px) and (min-height: 820px) {
   .ed-panel { height: 254px; } .ed-p { gap: 11px; padding-block: 12px; } .ed-in { gap: 11px; } #ed-done { top: 14px; } #ed-hook { height: 62px; } .ed-looks span { height: 48px; } .ed-looks img { height: 36px; }
 }
+@media (min-width: 961px) and (min-height: 820px) { .ed[data-tool=text] .ed-panel { height: 292px; } }
+/* a low window has room for one of the two rows */
+.ed-flip { display: none; } @media (min-width: 961px) and (max-height: 819.9px) { .ed .btn.ed-flip { display: inline-flex; flex: none; min-height: 34px; padding-inline: 8px; font-size: .84rem; } :is(.ed-when, .ed-moves) > .ed-cap, #ed-words[data-sub=move] > .ed-when, #ed-words:not([data-sub=move]) > .ed-moves { display: none; } }
+@container (max-width: 620px) { .ed .ed-moves .ed-chips span { padding-inline: 5px; font-size: .8rem; } }
 @media (min-width: 961px) and (max-height: 819.9px) { #ed-tags-n { display: none; } #ed-tags-s { display: block; } }
 @media (max-width: 1240px) { #pn-pics { grid-template-columns: repeat(auto-fill, 90px); } }
 @media (max-width: 1120px) { .ed #ed-new svg { display: none; } #ed-go { padding-inline: 18px; } }
@@ -541,10 +554,11 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   .ed[data-tool=cuts] .tl-names > :not(.of-song, .of-cuts), .ed[data-tool=cuts] .tl-in > :is(.of-clips, .tl-lanes), .ed[data-tool=clips] .tl-names > :not(.of-song, .of-clips), .ed[data-tool=clips] .tl-in > :is(.of-cuts, .tl-lanes), .ed:is([data-tool=song], [data-tool=filter], [data-tool=caption], [data-tool=cover]) .tl-rows { display: none; }
   .ed:is([data-tool=text], [data-tool=art]) { --lane: 34px !important; --texts: 1 !important; } .ed:is([data-tool=song], [data-tool=filter], [data-tool=caption], [data-tool=cover]) .tl-jump { display: block; flex: none; height: 26px; }
   #ed-covered { padding: 5px 8px; font-size: .78rem; } .ed .btn#th-back[data-off] { display: none; } .ed-line:has(> #ed-count) { flex-wrap: wrap; } #ed-count { flex: 1 0 100%; order: -1; }
-  .ed-sub { display: flex !important; } .ed-tabs3 { flex: 1; } .ed .ed-sub > .ed-all { min-height: 44px; padding-inline: 9px; } #ed-words:not([data-sub=look]) [data-in=look], #ed-words:not([data-sub=time]) [data-in=time], #ed-words:not([data-sub=size]) #ed-tools { display: none; } #ed-words .ed-turn { display: flex !important; }
+  .ed-sub { display: flex !important; } .ed-tabs3 { flex: 1; } .ed .ed-sub > .ed-all { min-height: 44px; padding-inline: 9px; } .ed .ed-sub .word { display: none; } .ed .ed-tabs3 span { padding-inline: 5px; font-size: .88rem; } #ed-words:not([data-sub=look]) [data-in=look], #ed-words:not([data-sub=time]) [data-in=time], #ed-words:not([data-sub=size]) #ed-tools, #ed-words:not([data-sub=move]) [data-in=move] { display: none; } #ed-words .ed-turn { display: flex !important; }
   #ed-words { flex-flow: row wrap; align-items: center; } #ed-words > * { flex: 1 0 100%; } #ed-words > .ed-first { flex-wrap: nowrap; } #ed-words > .ed-first .ed-all { display: none; } .ed-list { flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; margin-left: -12px; padding-left: 12px; } .ed-list button { max-width: 132px; min-height: 42px; } .ed-list:has(> :nth-child(4)) { flex: 1; } .ed-list:has(> :nth-child(4)) > * { flex: 1 1 0; padding-inline: 8px; }
   #ed-words > #ed-words-l { display: contents; } #ed-hook { flex: 1 1 60%; height: 46px; } #ed-words > .ed-sub { order: 1; } #ed-words > [data-in], #ed-words-l > #ed-tools { order: 2; min-height: 93px; align-content: start; } #ed-words-l > #ed-tools { flex: 1 0 100%; justify-content: center; } /* the choice of three, and under it always the same room: nothing moves from one to the other */
   .ed-style { flex-direction: column; align-items: stretch; } .ed-looks span { height: 42px; } .ed-looks, .ed-inks { flex: none; margin: 0; } .ed-inks label { padding: 5px 2px; } .ed-inks span { width: 30px; height: 30px; } .ed-when .ed-cap { display: none; } .ed-when .ed-chips button { min-height: 42px; }
+  .ed-moves > .ed-cap { display: none; } .ed .ed-moves .ed-chips { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; } .ed .ed-moves .ed-chips span { min-height: 42px; padding-inline: 2px; font-size: .84rem; letter-spacing: -.01em; } .ed-ends { gap: 10px; } .ed-ends label { display: grid; gap: 4px; } .ed-ends .ed-cap { font-size: .84rem; color: var(--dim); } .ed-comes { gap: 6px 10px; } #ed-from { flex: 1 0 100%; } .ed .ed-comes > .sw { flex: 1 1 0; gap: 8px; font-size: .86rem; white-space: nowrap; } #ed-clip .ed-line:has(> #tl-one) { flex-wrap: wrap; } #tl-one { flex: 1 0 100%; } .ed-fades { gap: 14px; } .ed-fades label { gap: 8px; } .ed-fades .ed-cap { font-size: .86rem; } .ed-fades output { min-width: 2.5em; font-size: .84rem; } .tl-drop { height: min(23px, 100%); padding-right: 8px; font-size: .76rem; }
   .tl-edge::after { content: ""; position: absolute; inset: 0 -11px; } .tl-grab::after { content: ""; position: absolute; inset: -5px -4px -5px -24px; } .tl-grab[data-end=to]::after { inset-inline: -4px -24px; } /* a thumb is wide */
   .ed .ed-p > .ed-places { flex: none; height: clamp(78px, 100dvh - 640px, 112px); } .ed-places span { font-size: .86rem; } .ed-comes { justify-content: flex-start; } #ed-art-l h2, #ed-art-l .ed-turn { display: none !important; } #ed-caption .ed-first > .seg span { padding-inline: 10px; } :is(#ed-caption, #ed-cover) .ed-first .word { display: none; }
   .sg-box { flex: none !important; height: clamp(76px, 100dvh - 640px, 120px); } .sg-grip { display: none; } .sg-go { justify-content: space-between; gap: 6px; } .sg-go p { min-width: 0; font-size: .92rem; } .ed-hint { display: block; } #ed-where .ed-first h2 { display: none; } #ed-length { flex: 1 0 100%; justify-content: space-between; } #ed-len { flex: 1; } #ed-length .ed-cap { display: none; }
@@ -554,6 +568,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   #ed-cap { flex: none; height: clamp(84px, 100dvh - 640px, 124px); } #ed-tabs { flex: 1; } .tags { max-height: 88px; } .ed .tags input[type=text] { flex: 1 0 100%; max-width: none; min-height: 40px; } .ed:has(#ed-tag:focus) #ed-yt > .ed-line:first-child { display: none; } .ed-tagline { flex-wrap: wrap; } #ed-tags-n { padding: 0; } #ed-yt .ed-line { flex-wrap: wrap; } #ed-yt .ed-line > :is(input, .tags) { flex: 1 0 100%; order: 2; } #ed-yt .ed-all { margin-left: auto; } .ed-tagline > .ed-cap { padding-top: 0; align-self: center; }
   #toast { bottom: 92px; width: max-content; } body:has(#review:not([hidden]) > #r-edit:not([hidden])) > #toast { top: 74px; bottom: auto; }
 }
+@media (max-width: 960px) and (max-height: 760px) { .ed .btn#tl-one { min-height: 34px; } #ed-clip .ed-in { gap: 6px; } .ed-ends .ed-cap { position: absolute; clip-path: inset(50%); } #ed-artwork { gap: 5px; padding-block: 8px; } } /* the tools stay on a low screen */
 @media (max-width: 385px) { .ed .ed-when .ed-chips { gap: 5px; } .ed .ed-when .ed-chips button { padding-inline: 8px; font-size: .84rem; } #ed-covered { max-width: calc(100% - 6px); padding: 4px 2px; font-size: .68rem; } .ed .ed-line:has(> #ed-count) { gap: 6px; } .ed .btn#ed-keep { padding-inline: 6px; font-size: .8rem; } .ed .ed-first > .btn.ed-all { padding-inline: 6px; font-size: .8rem; } .ed-in > .ed-first { gap: 4px; } .ed #ed-same-l { font-size: .84rem; gap: 6px; } .tl-top:has(> [data-tone=bad]) > #ed-undo { display: none; } .ed .seg span { padding-inline: 6px; font-size: .84rem; } .ed .ed-who .btn.icon { width: 32px; } .ed-head h1 { font-size: .9rem; } .ed #ed-back, .ed #ed-more { width: 40px; } #ed-go { padding-inline: 10px; } .ed #tl-play { min-width: 98px; } .tl-top { gap: 7px; } .ed-first .ed-step .btn.icon { width: 38px; } .ed-step p { min-width: 6.4em; font-size: .88rem; } .ed-first { gap: 5px; } #ed-from { flex-direction: column; align-items: start; gap: 5px; } .ed .ed-all { padding-inline: 8px; font-size: .84rem; } .ed .ed-chips span { padding-inline: 9px; font-size: .86rem; } .ed .btn { padding-inline: 10px; } .ed-bar button { font-size: .7rem; } .sg-go p { font-size: .84rem; } }
 /* the keyboard of the phone is up: what is typed, and the video it is typed on */
 @media (max-width: 960px) and (max-height: 560px) {
@@ -783,7 +798,11 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
             <div class="row"><div class="seg" id="m-long"><label><input type="radio" name="long" value="15"><span>15 s</span></label><label><input type="radio" name="long" value="30"><span>30 s</span></label><label><input type="radio" name="long" value="60"><span>60 s</span></label></div>
             <span class="small dim">or</span><input type="number" id="m-secs" min="5" max="60" step="1" inputmode="numeric" aria-label="Any number of seconds from 5 to 60"></div>
           </fieldset>
-          <fieldset class="tight"><legend class="label">Speed</legend>
+          <fieldset class="tight" id="m-one"><legend class="label">Clips in each video</legend>
+            <div class="seg"><label><input type="radio" name="one" value=""><span>Many</span></label><label><input type="radio" name="one" value="1"><span>Just one</span></label></div>
+            <p class="small dim" id="m-one-t"></p>
+          </fieldset>
+          <fieldset class="tight" id="m-speed"><legend class="label">Speed</legend>
             <div class="seg" id="m-pace"><label><input type="radio" name="pace" value="calm"><span>Calm</span></label><label><input type="radio" name="pace" value="auto"><span>Follow the track</span></label><label><input type="radio" name="pace" value="hard"><span>Busy</span></label></div>
             <p class="small dim" id="m-pace-t"></p>
           </fieldset>
@@ -791,6 +810,10 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
             <div class="opts" id="m-art-on"><label><input type="checkbox" value="over"><span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Over the video near the end</span></label><label><input type="checkbox" value="mixed"><span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Mixed in with the clips</span></label></div>
             <label class="btn quiet" id="m-art-add" style="position:relative;justify-self:start"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg>Add album art<input type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" class="sr"></label>
             <p class="small dim" id="m-art-t"></p>
+          </fieldset>
+          <fieldset class="tight" id="m-end"><legend class="label">Text at the end</legend>
+            <div class="opts"><label><input type="checkbox" id="m-end-name"><span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Song name above the album art</span></label></div>
+            <label class="field"><span class="small">Under the album art</span><input type="text" id="m-end-under" maxlength="140" placeholder="Out now, next month, a date" autocomplete="off" enterkeyhint="done"></label>
           </fieldset>
         </div>
         <fieldset class="tight" id="m-ways"><legend class="label">How the pictures change</legend>
@@ -837,6 +860,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
             <div class="ed-things" id="ed-things" role="group" aria-label="On the video"></div>
             <p class="sr" id="ed-keys">The arrow keys move it, plus and minus change its size, comma and full stop turn it, Delete takes it off, Enter opens it.</p>
             <img class="ed-coverpic" id="cv-big" alt="" hidden>
+            <div class="ed-gap" id="ed-gap" aria-hidden="true" hidden><p></p></div>
             <div id="ed-safe" hidden></div>
             <p id="ed-covered" role="status" hidden></p>
             <p class="sr" id="ed-told" role="status"></p>
@@ -870,7 +894,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
               <button class="of-art" data-tool="art"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg><span>Artwork</span></button>
             </div>
             <div class="tl-box" id="tl-box"><div class="tl-in" id="tl-in">
-              <div class="tl-song of-song" id="tl-song"><canvas class="tl-wave" id="tl-wave" role="slider" tabindex="0" aria-label="Place in the video" aria-valuemin="0"></canvas><button class="tl-drop" id="tl-drop" tabindex="0" title="Play from the drop" aria-label="Play from the drop" hidden>DROP</button></div>
+              <div class="tl-song of-song" id="tl-song"><canvas class="tl-wave" id="tl-wave" role="slider" tabindex="0" aria-label="Place in the video" aria-valuemin="0"></canvas><button class="tl-drop" id="tl-drop" role="slider" tabindex="0" aria-label="The drop" hidden>DROP</button></div>
               <div class="tl-pics of-clips" id="tl-pics" role="listbox" aria-orientation="horizontal" aria-label="Clips"></div>
               <div class="tl-speed of-cuts" id="tl-speed" role="group" aria-label="Cuts in each part"></div>
               <div class="tl-lanes" id="tl-lanes"></div>
@@ -894,9 +918,10 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
                   <button class="btn quiet" id="th-back" title="Back to its place, straight, and its own size" aria-label="Reset the place, the size and the turn">Reset</button>
                 </div>
                 <button class="btn icon quiet" id="th-off" title="Delete this text" aria-label="Delete this text"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button></div>
-              <div class="ed-line ed-sub"><div class="seg ed-tabs3" role="radiogroup" aria-label="What to change"><label><input type="radio" name="sub-text" value="look"><span>Look</span></label><label><input type="radio" name="sub-text" value="time"><span>Time</span></label><label><input type="radio" name="sub-text" value="size"><span>Size</span></label></div><button class="btn ghost ed-all" data-share="words"></button></div>
+              <div class="ed-line ed-sub"><div class="seg ed-tabs3" role="radiogroup" aria-label="What to change"><label><input type="radio" name="sub-text" value="look"><span>Look</span></label><label><input type="radio" name="sub-text" value="time"><span>Time</span></label><label><input type="radio" name="sub-text" value="size"><span>Size</span></label><label><input type="radio" name="sub-text" value="move"><span>Animate</span></label></div><button class="btn ghost ed-all" data-share="words"></button></div>
               <div class="ed-line ed-style" data-in="look"><div class="ed-looks" id="ed-style" role="radiogroup" aria-label="How the text looks"></div><div class="ed-inks" id="ed-ink" role="radiogroup" aria-label="Colour of the text"></div></div>
-              <div class="ed-line ed-when" data-in="time"><b class="ed-cap"><span>Shows </span><i id="tl-when"></i></b><div class="ed-chips" role="group" aria-label="When the text shows"><button id="tw-all">Whole video</button><button id="tw-drop">Until the drop</button><button id="tw-late">From the drop</button><button id="tw-from">Start at the line</button><button id="tw-to">End at the line</button></div></div>
+              <div class="ed-line ed-when" data-in="time"><b class="ed-cap"><span>Shows </span><i id="tl-when"></i></b><div class="ed-chips" role="group" aria-label="When the text shows"><button id="tw-all">Whole video</button><button id="tw-drop">Until the drop</button><button id="tw-late">From the drop</button><button id="tw-from">Start at the line</button><button id="tw-to">End at the line</button></div><button class="btn ghost ed-flip" data-flip="move">Animate</button></div>
+              <div class="ed-line ed-moves" data-in="move"><b class="ed-cap" id="ed-anim-t">Animate</b><div class="ed-chips" id="ed-anim" role="radiogroup" aria-labelledby="ed-anim-t"></div><button class="btn ghost ed-flip" data-flip="time">Time</button></div>
               <p class="sr" id="tl-when-t" role="status"></p>
             </section>
 
@@ -905,7 +930,8 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
               <label class="btn hot ed-pickart" id="ed-newart"><input type="file" id="ed-artfile" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"><span>Add album art</span></label>
               <div class="ed-line ed-first" id="ed-art-l"><h2 id="ed-over-t">Artwork</h2><span class="grow"></span><button class="btn ghost ed-all" data-share="art"></button></div>
               <div class="ed-places" id="ed-layout" role="radiogroup" aria-labelledby="ed-over-t"></div>
-              <div class="ed-line ed-comes"><span class="ed-line" id="ed-from"><b class="ed-cap" id="ed-from-t">Comes in</b><span class="ed-chips" id="ed-start" role="radiogroup" aria-labelledby="ed-from-t"></span></span><label class="sw" id="ed-mixed-l"><input type="checkbox" id="ed-mixed"><span>Also between the clips</span></label></div>
+              <div class="ed-line ed-comes"><span class="ed-line" id="ed-from"><b class="ed-cap" id="ed-from-t">Comes in</b><span class="ed-chips" id="ed-start" role="radiogroup" aria-labelledby="ed-from-t"></span></span><label class="sw" id="ed-soft-l"><input type="checkbox" id="ed-soft"><span>Blur the background</span></label><label class="sw" id="ed-mixed-l"><input type="checkbox" id="ed-mixed"><span>Also between clips</span></label></div>
+              <div class="ed-line ed-ends" id="ed-ends"><label><span class="ed-cap">Above it</span><input type="text" id="end-over" maxlength="140" placeholder="Song name" autocomplete="off" enterkeyhint="done"></label><label><span class="ed-cap">Under it</span><input type="text" id="end-under" maxlength="140" placeholder="Out now, or a date" autocomplete="off" enterkeyhint="done"></label></div>
             </section>
 
             <section class="ed-p" id="ed-where" aria-label="Song" data-err hidden>
@@ -914,6 +940,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
               <div class="sg-box"><canvas id="ed-song" role="slider" tabindex="0" aria-label="Where the video starts in the song" aria-valuemin="0"></canvas><div id="sg-drops"></div>
                 <div class="sg-ghost" id="sg-ghost" aria-hidden="true" hidden><b></b></div><div class="sg-part" id="sg-part" aria-hidden="true"><i id="sg-head"></i><i class="sg-grip" id="sg-grip" title="Drag to make the video longer or shorter"></i></div></div>
               <div class="ed-line sg-go"><button class="btn" id="sg-early"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg>Earlier</button><p id="ed-part-t" role="status"><b></b><span class="small dim"></span></p><button class="btn" id="sg-late">Later<svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button></div>
+              <div class="ed-line ed-fades"><label><b class="ed-cap">Fade in</b><input type="range" id="fd-in" min="0" max="5" step="0.5"><output id="fd-in-t"></output></label><label><b class="ed-cap">Fade out</b><input type="range" id="fd-out" min="0" max="5" step="0.5"><output id="fd-out-t"></output></label></div>
             </section>
 
             <section class="ed-p" id="ed-speed" aria-label="Cuts" data-err hidden>
@@ -925,10 +952,10 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
             </section>
 
             <section class="ed-p" id="ed-clip" aria-label="Clips" data-err hidden>
-              <div class="ed-line ed-first"><div class="seg" role="radiogroup" aria-label="What to change"><label><input type="radio" name="sub-clips" value="clip"><span>This clip</span></label><label><input type="radio" name="sub-clips" value="all"><span>All clips</span></label></div>
+              <div class="ed-line ed-first"><div class="seg" id="tl-clips-seg" role="radiogroup" aria-label="What to change"><label><input type="radio" name="sub-clips" value="clip"><span>This clip</span></label><label><input type="radio" name="sub-clips" value="all"><span>All clips</span></label></div>
                 <div class="ed-step" id="tl-which"><button class="btn icon quiet" id="tl-before" title="Clip before" aria-label="Clip before"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button><p id="tl-pic-t" role="status"></p><button class="btn icon quiet" id="tl-after" title="Next clip" aria-label="Next clip"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button></div></div>
               <div class="ed-in ed-pic" id="tl-pic"><div class="tl-peek media" id="tl-peek" aria-hidden="true"></div>
-                <div class="ed-in"><div class="ed-line"><button class="btn" id="tl-other"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>Other clip</button><button class="btn" id="tl-choose"><svg class="i" aria-hidden="true"><use href="#i-hand"/></svg>Choose</button></div>
+                <div class="ed-in"><div class="ed-line"><button class="btn" id="tl-other"><svg class="i" aria-hidden="true"><use href="#i-shuffle"/></svg>Other clip</button><button class="btn" id="tl-choose"><svg class="i" aria-hidden="true"><use href="#i-hand"/></svg>Choose</button><button class="btn" id="tl-one"><svg class="i" aria-hidden="true"><use href="#i-film"/></svg><span></span></button></div>
                   <label class="ed-line" id="tl-move-l"><b class="ed-cap ed-wide">Which moment</b><input type="range" id="tl-move" min="0" step="0.05"></label>
                   <div class="ed-line" id="tl-into-l"><b class="ed-cap ed-wide" id="tl-into-t">Comes in with</b><div class="ed-chips" id="tl-into" role="radiogroup" aria-labelledby="tl-into-t"></div></div></div></div>
               <div class="ed-in" id="tl-ways" hidden><p id="ed-trans-t">Effects between clips. Press one to turn it off.</p><div class="ed-speeds" data-n="4" id="ed-trans" role="group" aria-labelledby="ed-trans-t"></div></div>
@@ -956,6 +983,10 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
             </section>
           </div>
 
+          <section class="ed-ask" id="ed-ask" aria-label="Where the drop is" hidden>
+            <div class="ed-line"><button class="btn icon" id="dr-early" title="One bar earlier" aria-label="Drop one bar earlier"><svg class="i" aria-hidden="true"><use href="#i-left"/></svg></button><p id="dr-say" role="status"><b></b><span class="small dim"></span></p><button class="btn icon" id="dr-late" title="One bar later" aria-label="Drop one bar later"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button></div>
+            <div class="ed-line"><button class="btn" id="dr-play" aria-label="Play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg><span>Play</span></button><button class="btn ghost" id="dr-back">Put it back</button><button class="btn hot" id="dr-use">Use this</button></div>
+          </section>
           <div class="ed-bar" id="ed-bar" role="group" aria-label="Tools">
             <button data-tool="text"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg>Text</button><button data-tool="art"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg>Artwork</button><button data-tool="song"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg>Song</button><button data-tool="cuts"><svg class="i" aria-hidden="true"><use href="#i-cuts"/></svg>Cuts</button><button data-tool="clips"><svg class="i" aria-hidden="true"><use href="#i-film"/></svg>Clips</button><button data-tool="filter"><svg class="i" aria-hidden="true"><use href="#i-filter"/></svg>Filter</button><i></i><button data-tool="caption"><svg class="i" aria-hidden="true"><use href="#i-caption"/></svg>Caption</button><button data-tool="cover"><svg class="i" aria-hidden="true"><use href="#i-cover"/></svg>Cover</button>
           </div>
@@ -1365,7 +1396,7 @@ on('foot-quit', async () => {
 });
 
 /* ---------- Make ---------- */
-const M = saved('postman.make', { song: null, mode: 'folder', mix: false, picked: [], term: '', words: {}, count: 1, seconds: 15, art: { over: true, mixed: false }, pace: 'auto', ways: null }); // words: what was typed for the videos, per song. ways: the transitions that are on, null = all
+const M = saved('postman.make', { song: null, mode: 'folder', mix: false, picked: [], term: '', words: {}, count: 1, seconds: 15, art: { over: true, mixed: false }, pace: 'auto', ways: null, one: false, name: true, under: {}, last: '' }); // one: a single clip for the whole video. name: the title of the song over the artwork at the end. under: what stands under it, per song. last: the one before. words: what was typed for the videos, per song. ways: the transitions that are on, null = all
 const keepM = () => save('postman.make', M);
 let recheck = false, waitingCover = null;
 const howMany = () => P.wish || M; // one for a day from the Calendar, and the usual number is there again after that
@@ -1502,7 +1533,7 @@ on('s-del', async () => {
   const s = songOf(M.song), n = waitingOf(s.id).length;
   const still = n ? ` ${plural(n, 'post')} of it on the calendar still ${n === 1 ? 'goes' : 'go'} out. If you do not want that, cancel ${n === 1 ? 'it' : 'them'} in the Calendar first.` : '';
   if (!await ask({ title: 'Delete this song?', text: `"${s.title}" and its cover art leave Mr. Postman.${still}`, yes: 'Delete it' })) return;
-  await call('DELETE', `/api/songs/${s.id}`); M.song = null; delete M.words[s.id]; keepM(); $('info').close(); toast('Song deleted'); await refresh();
+  await call('DELETE', `/api/songs/${s.id}`); M.song = null; delete M.words[s.id]; delete M.under[s.id]; keepM(); $('info').close(); toast('Song deleted'); await refresh();
 });
 
 /* ---------- beat check ---------- */
@@ -1887,12 +1918,15 @@ const PACES = { calm: 'Slower pictures all the way.', auto: 'Fast where the song
 const MOST = 30; // videos at once
 const SECONDS = [5, 60]; // the shortest and the longest video
 const LONG = { 15: 'The usual length on TikTok.' };
+// "Out now" is good for the next song too. A date is not.
+const isDate = text => /\d|\b(jan(uary)?|feb(ruary)?|march|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?|(mon|tues|wednes|thurs|fri|satur|sun)day|to(day|night|morrow))\b/i.test(text);
+const underArt = () => M.under[M.song] ?? (isDate(M.last) ? '' : M.last);
 const waysOn = () => Object.keys(WAYS).filter(k => !M.ways || M.ways.includes(k));
 $('m-ways').querySelector('.opts').append(...Object.entries(WAYS).map(([k, [name]]) => h('label', {}, h('input', { type: 'checkbox', value: k, onchange: e => { M.ways = Object.keys(WAYS).filter(x => x === k ? e.target.checked : waysOn().includes(x)); keepM(); paint(); } }), h('span', {}, icon('check'), name))));
 function paintLook() {
   // What the last videos were made with, also when this browser does not remember it. What is pressed here after that counts.
   const look = S.settings.look, key = JSON.stringify(look);
-  if (look && M.look !== key) { M.look = key; if (PACES[look.pace]) M.pace = look.pace; if (look.transitions) M.ways = Object.keys(WAYS).filter(k => WAYS[k].slice(1).some(t => look.transitions.includes(t))); if (look.seconds) M.seconds = look.seconds; if (look.art) M.art = look.art; keepM(); }
+  if (look && M.look !== key) { M.look = key; if (PACES[look.pace]) M.pace = look.pace; if (look.transitions) M.ways = Object.keys(WAYS).filter(k => WAYS[k].slice(1).some(t => look.transitions.includes(t))); if (look.seconds) M.seconds = look.seconds; if (look.art) M.art = look.art; M.one = !!look.one; if (look.ending) { M.name = look.ending.name !== false; M.last = look.ending.under || ''; } keepM(); }
   const n = howMany().count, ways = waysOn(), song = songOf(M.song);
   for (const r of all('[name=many]')) r.checked = Number(r.value) === n;
   if (document.activeElement !== $('m-num')) $('m-num').value = n;
@@ -1907,6 +1941,8 @@ function paintLook() {
   for (const r of all('[name=pace]')) r.checked = r.value === M.pace;
   txt($('m-pace-t'), PACES[M.pace]);
   for (const b of all('input', $('m-ways'))) b.checked = ways.includes(b.value);
+  for (const r of all('[name=one]')) r.checked = !!r.value === M.one; txt($('m-one-t'), M.one ? 'It runs from start to end. A short one starts again at the drop.' : 'They change on the beat.'); show($('m-speed'), !M.one); show($('m-ways'), !M.one);
+  show($('m-end'), song.has_cover && M.art.over); $('m-end-name').checked = M.name; if (document.activeElement !== $('m-end-under')) $('m-end-under').value = underArt();
   txt($('m-ways-t'), ways.length ? 'Plain cuts are always in there too.' : 'Only plain cuts.');
   txt($('go-one').firstChild, `Make ${plural(n, 'video')}`); txt($('go-one').lastChild, n === 1 ? 'You see it first. Nothing goes out by itself.' : 'You see them first. Nothing goes out by itself.');
 }
@@ -1925,6 +1961,9 @@ $('m-secs').onchange = e => { e.target.value = M.seconds; };
 for (const b of all('input', $('m-art-on'))) b.onchange = () => { M.art = { ...M.art, [b.value]: b.checked }; keepM(); paint(); };
 $('m-art-add').querySelector('input').onchange = e => { if (e.target.files[0]) sendCover(e.target.files[0], e.target); e.target.value = ''; };
 for (const r of all('[name=pace]')) r.onchange = () => { M.pace = r.value; keepM(); paint(); };
+for (const r of all('[name=one]')) r.onchange = () => { M.one = !!r.value; keepM(); paint(); };
+$('m-end-name').onchange = e => { M.name = e.target.checked; keepM(); paint(); };
+$('m-end-under').oninput = e => { M.under[M.song] = e.target.value; keepM(); };
 $('m-num').oninput = e => { const n = Math.round(Number(e.target.value)); if (n >= 1) { howMany().count = Math.min(MOST, n); keepM(); paint(); } };
 $('m-num').onchange = e => { e.target.value = howMany().count; };
 for (const r of all('input[name=mode]')) r.onchange = () => { M.mode = r.value; keepM(); clearError($('go-one')); paint(); };
@@ -2029,7 +2068,7 @@ async function makeVideos(count) {
   if (mode === 'pick' && !clips.picked.size) throw new Error('Press Choose clips and pick at least one.');
   if (mode === 'folder' && !c.count) throw new Error(c.reading ? 'I am still reading your clips. Try again in a moment.' : 'Your clips folder is empty. Add some clips first.');
   if ((mode === 'stock' || mode === 'mix') && !S.keys.pixabay) throw new Error('Stock clips need a free key first. Press "Set it up".');
-  const hooks = (M.words[M.song] || '').split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [], pace: M.pace, transitions: ['cut', ...waysOn().flatMap(k => WAYS[k].slice(1))], seconds: M.seconds, art: M.art };
+  const hooks = (M.words[M.song] || '').split('\n').map(s => s.trim()).filter(Boolean), body = { song_id: M.song, count, mode, clip_ids: mode === 'pick' ? [...clips.picked] : [], pace: M.pace, transitions: ['cut', ...waysOn().flatMap(k => WAYS[k].slice(1))], seconds: M.seconds, art: M.art, one: M.one, ending: { name: M.name, under: underArt().trim() } };
   if (mode === 'stock' || mode === 'mix') { if (M.term.trim()) body.stock_term = M.term.trim(); await shelf.line; body.stock_skip = [...shelf.out]; }
   if (hooks.length) body.hooks = hooks;
   if ((mode === 'folder' && !c.reading || mode === 'pick') && !await mayRepeat(count, body.clip_ids)) return;
@@ -2184,8 +2223,11 @@ const COMES_IN = { cut: 'Cut', zoom: 'Zoom', flash: 'Flash', glitch: 'Glitch', s
 const CHANGES = { 'Punch in': ['zoom'], 'Flash and glitch': ['flash', 'glitch', 'shake'], 'Whip past': ['whip'], 'Smooth fade': ['fade'] };
 const LAYOUTS = { none: 'Off', corner: 'Small', center: 'Big', poster: 'Tilted' };
 const LOOKS = { outline: 'White with an outline', white_box: 'White box', black_box: 'Black box', big_center: 'Very big', plain: 'Plain', neon: 'Neon' };
+const MOVES = { none: 'Off', type: 'Type in', words: 'Word by word', pop: 'Pop', slam: 'Slam', slide: 'Slide up', fade: 'Fade', beat: 'Bounce' }; // how a text comes in
+const YOURS = 'Your text'; // stands on the video while there are no words yet. It is never in the finished one
+const ENDING = { above: 'end-over', below: 'end-under' }, FADE_MOST = 5; // the words over and under the artwork, and their boxes. Seconds
 const INKS = { '#ffffff': 'White', '#101014': 'Black', '#ffd02e': 'Yellow', '#ff8a1f': 'Orange', '#ff3b30': 'Red', '#ff4fa3': 'Pink', '#2f9bff': 'Blue', '#3ddc84': 'Green' };
-const CAPTION_MOST = { tiktok: 2200, instagram: 2200, youtube: 5000, facebook: 5000 }, TAGS_MOST = 500, MORE_TEXTS = 3;
+const CAPTION_MOST = { tiktok: 2200, instagram: 2200, youtube: 5000, facebook: 5000 }, TAGS_MOST = 500, MORE_TEXTS = 5;
 const GLOW = { outline: [39, 26], white_box: [35, 35], black_box: [37, 37], big_center: [93, 80], plain: [36, 25], neon: [46, 36] }; // how far the shadow or the glow comes out of a text, sideways and up, on a picture of 1080 x 1920: "spill" in postman/textart.py
 const FPS = 30, SHORTEST = 6, LENGTHS = [15, 30, 60], CLOSEST = 60; // SHORTEST: frames. Anything less is only a flicker. CLOSEST: how far the timeline can be zoomed in
 const KEPT = 3; // of so many videos the films stay in memory
@@ -2193,6 +2235,15 @@ const BOXES = 'textarea, input[type=text], input[type=number]'; // where somebod
 const PANELS = { text: 'ed-words', art: 'ed-artwork', song: 'ed-where', cuts: 'ed-speed', clips: 'ed-clip', filter: 'ed-look', caption: 'ed-caption', cover: 'ed-cover' }; // every tool, and what it opens
 const SAFE = { left: 90 / 1080, top: 230 / 1920, right: 940 / 1080, bottom: 1380 / 1920 }; // the apps put their own buttons and words outside this
 const POP = [[0.8, 0.35], [0.93, 0.8], [1.02, 1], [1.045, 1], [1.03, 1], [1.012, 1]], PULSE = [1.035, 1.026, 1.018, 1.011, 1.005]; // the same as in the finished video: how the artwork comes in, and moves on every second beat
+// How a text comes in: its nth frame, and so many are left. How big, how solid, and how far below its place, as a share of the height. The same numbers as in moves() and written() (here partsOut) in postman/render.py.
+const ENTERS = { pop: [[0.5, 0.4], [0.85, 0.8], [1.12, 1], [1.06, 1], [0.98, 1]], slam: [[2.2, 0.25], [1.7, 0.5], [1.3, 0.8], [1.05, 1], [0.97, 1]] }, BOUNCE = [1.09, 1.065, 1.045, 1.028, 1.014, 1.005];
+function moves(anim, n, left, frame, beat) {
+  let [size, seen, down] = [1, 1, 0]; if (ENTERS[anim]?.[n]) [size, seen] = ENTERS[anim][n]; else if (anim === 'fade') seen = Math.min(1, (n + 1) / 12, left / 9);
+  else if (anim === 'slide' && n < 9) { seen = Math.min(1, (n + 1) / 5); down = 0.06 * (1 - (n + 1) / 9) ** 3; } else if ((anim === 'none' || anim === 'beat') && n < 2 && frame > n) seen = [0.35, 0.7][n];
+  if (anim === 'beat') size = BOUNCE[frame - Math.floor((Math.ceil((frame + 0.5) / beat) - 1) * beat + 0.5)] || 1; return [size, seen, down];
+}
+const partsOut = (anim, n, frames, parts, beat) => Math.min(parts, Math.ceil(anim === 'type' ? parts * (n + 1) / Math.max(1, Math.min(2 * parts, 36, Math.floor(0.6 * frames + 0.5))) : (n + 0.5) / Math.min(beat, 0.6 * frames / parts))); // how many letters or words are there
+const louder = ({ in: up, out: down }, t, long) => Math.max(0, Math.min(1, up ? t / up : 1) * Math.min(1, down ? (long - t) / down : 1)); // the music comes up and goes away in two straight lines
 const editing = () => { const [view, extra, id] = location.hash.slice(1).split('/'); return view === 'review' && extra === 'edit' ? decodeURIComponent(id || '') : null; };
 const wordy = v => Object.keys(v?.captions || {}).length > 0; // a video has its words from the start
 const planned = v => wordy(v) && v.planned !== false; // and its pictures a moment later
@@ -2214,9 +2265,9 @@ const thumbOf = (s, song) => s.clip_id === 'artwork' ? `/api/songs/${song}/cover
 const toolOf = id => id === 'art' ? 'art' : 'text';
 const thingName = t => t.id === 'art' ? 'Artwork' : inOne(t.text) || 'Text';
 
-// From which frame to which, like postman/layers.py says it: "from" and "to" are a frame, "drop", or nothing for the start and the end.
-function span({ from, to }, { frames, drop_frame: drop }) {
-  const at = (x, other) => x === 'drop' ? drop || other : x ?? other, first = between(0, at(from, 0), Math.max(0, frames - SHORTEST));
+// From which frame to which, like postman/layers.py says it: "from" and "to" are a frame, "drop", "art" (when the artwork comes in), or nothing for the start and the end.
+function span({ from, to }, { frames, drop_frame: drop }, art) {
+  const at = (x, other) => x === 'drop' ? drop || other : x === 'art' ? art || other : x ?? other, first = between(0, at(from, 0), Math.max(0, frames - SHORTEST));
   return [first, Math.min(Math.max(at(to, frames), first + SHORTEST), frames)];
 }
 
@@ -2231,9 +2282,9 @@ const editor = {
 
   open(id) { this.back = route().view === 'calendar' ? 'calendar' : 'review'; go('review/edit/' + encodeURIComponent(id)); },
   // tool: what is open, or null. along: what was open on the video before, until this one is there and it opens here as well. words, part, clip: which text, which part of the cuts and which clip it is about. mine: what the hand changed and the program does not know yet, or has not answered.
-  // start, long: the same for where the video starts in the song and how long it is. films: what was fetched, by its key. soon: what is sent when the hand rests. lodging: the text that was typed on and has no place yet. stood: which text is being changed, and how high it was when that began. talls: how high the words of a text are by themselves, from when they were last drawn. finding: how many waits for a place there are. What is asked again and again sends nothing then. fresh: the texts that were added and never moved by hand. before: where the line was when the cover was opened.
+  // start, long: the same for where the video starts in the song and how long it is. films: what was fetched, by its key. soon: what is sent when the hand rests. lodging: the text that was typed on and has no place yet. stood: which text is being changed, and how high it was when that began. talls: how high the words of a text are by themselves, from when they were last drawn. finding: how many waits for a place there are. What is asked again and again sends nothing then. fresh: the texts that were added and never moved by hand. before: where the line was when the cover was opened. trial: { by, sent }, the drop was dragged so many bars, and that is only tried out until somebody says yes.
   desk(id) {
-    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, tool: null, along: null, words: 'hook', part: 0, clip: 0, zoom: 1, at: 0, turn: 0, sending: 0, finding: 0, talls: new Map(), played: 0, retry: 0, start: null, long: null, mine: {}, films: new Map(), soon: {}, touched: new Set(), shared: new Set(), dirty: new Set(), caps: {}, same: true, title: '', tags: [], kept: false, saved: false, fresh: new Set(), before: null });
+    if (!this.desks.has(id)) this.desks.set(id, { id, view: null, tool: null, along: null, words: 'hook', part: 0, clip: 0, zoom: 1, at: 0, turn: 0, sending: 0, finding: 0, talls: new Map(), played: 0, retry: 0, start: null, long: null, mine: {}, films: new Map(), soon: {}, touched: new Set(), shared: new Set(), dirty: new Set(), caps: {}, same: true, title: '', tags: [], kept: false, saved: false, fresh: new Set(), before: null, trial: null });
     return this.desks.get(id);
   },
   enter(v) {
@@ -2246,7 +2297,7 @@ const editor = {
     if (this.back === 'review') R.batch = v.batch_id;
   },
   leave() {
-    const d = this.d; letGo(); this.d = null; pull = null; sliding = false; show($('tl-tip'), false); dropGrip(); this.stop(); clearTimeout(this.timer); this.forget = setTimeout(() => { this.song = null; }, 60000); d.along = null;
+    const d = this.d; letGo(); this.d = null; pull = null; sliding = false; show($('tl-tip'), false); dropGrip(); this.stop(); clearTimeout(this.timer); this.forget = setTimeout(() => { this.song = null; }, 60000); d.along = null; if (d.trial && !d.trial.sent) d.trial = null;
     this.tidy(d, 1); this.desks.delete(d.id); if (!videoOf(d.id)) return this.letFilms(d); // deleted: there is nothing left to save
     this.desks.set(d.id, d); [...this.desks.values()].slice(0, -KEPT).forEach(old => this.letFilms(old)); // the last ones that were open are at the end of the list
     this.keep(d).then(again => again && toast("Saved. I'm making the full version now."), e => toast(`Not saved yet: ${e.message}`));
@@ -2254,7 +2305,7 @@ const editor = {
 
   /* ----- what is open: one tool, or nothing. Everything on the page that is about "the one that is chosen" follows from d.tool ----- */
   can(d, tool) { // what was approved cannot change any more: then there is only the caption to read and the cover to see
-    const v = videoOf(d.id), locked = onCalendar(v); if (locked && !['caption', 'cover'].includes(tool)) return false; return tool === 'caption' || (tool === 'cover' ? planned(v) : tool === 'text' ? !!d.view || !planned(v) : tool === 'song' ? !!d.view && !!songOf(v.song_id)?.analysis?.duration : !!d.view); },
+    const v = videoOf(d.id), locked = onCalendar(v); if (d.trial || locked && !['caption', 'cover'].includes(tool)) return false; /* first the drop */ return tool === 'caption' || (tool === 'cuts' && d.view?.one ? false : /* a single clip has none */ tool === 'cover' ? planned(v) : tool === 'text' ? !!d.view || !planned(v) : tool === 'song' ? !!d.view && !!songOf(v.song_id)?.analysis?.duration : !!d.view); },
   use(tool, which, along) { // along: it was open on the video before, and the line stays at the start
     const { d } = this, was = d.words, from = d.tool; if (tool && !this.can(d, tool)) return; d.along = null;
     if (from === 'cover' && tool !== 'cover') { if (!this.playing && d.before != null) this.seek(d.before); d.before = null; } // the line goes back to where it was, before anything looks at what is there
@@ -2284,7 +2335,7 @@ const editor = {
     d.sending++; d.turn++; d.played = 0; d.saved = false; if (body.undo && grip?.d !== d) d.start = d.long = null; this.paint();
     const send = () => {
       const now = d.next || d.view; if (body.undo && !now?.can_undo) return now; // pressed once more than there was to take back
-      return call('POST', `/api/videos/${d.id}/edit`, ['undo', 'segment', 'section', 'sections'].some(k => k in body) ? { ...body, n: now?.n } : body); // "picture 5" may be another one since it was changed in a second window
+      return call('POST', `/api/videos/${d.id}/edit`, ['undo', 'segment', 'section', 'sections', 'slide'].some(k => k in body) ? { ...body, n: now?.n } : body); // "picture 5" may be another one since it was changed in a second window
     };
     try { return d.next = await this.write(send); }
     catch (e) { d.lost = true; throw e; }
@@ -2317,7 +2368,7 @@ const editor = {
   },
   landed(d) { // every answer is here: the program knows it now
     for (const [key, mine] of Object.entries(d.mine)) { for (const name in mine) if (mine[name].sent) delete mine[name]; if (!Object.keys(mine).length) delete d.mine[key]; }
-    if (!d.soon.start && grip?.d !== d) d.start = d.long = null;
+    if (!d.soon.start && grip?.d !== d) d.start = d.long = null; if (d.trial?.sent) d.trial = null;
   },
   unsent: d => Object.keys(d.mine).filter(key => !(hand?.d === d && hand.id === key) && !(pull?.d === d && pull.key === key) && Object.values(d.mine[key]).some(it => !it.sent)),
   async send(d, key) { // all of it as one change, so it is one step for Undo
@@ -2328,7 +2379,7 @@ const editor = {
     if (!Object.keys(set).length) return;
     try {
       if (key === 'hook' && !planned(v)) { this.take(await this.write(() => call('PATCH', `/api/videos/${d.id}`, { hook: set.text }))); d.saved = true; if (!d.sending) this.landed(d); this.paint(); } // there are no pictures to put it on yet, only the words themselves
-      else await this.change(d, key === 'art' ? { art: set } : key === 'sections' ? { sections: set.list.map(p => ({ beats: p.beats, level: p.own ? p.level : null })) } : key === 'look' ? set : { text: key, set });
+      else await this.change(d, key === 'art' ? { art: set } : key === 'sections' ? { sections: set.list.map(p => ({ beats: p.beats, level: p.own ? p.level : null })) } : key === 'look' ? set : ['fade', 'ending'].includes(key) ? { [key]: set } : { text: key, set });
     } catch (e) {
       if (set.text != null) { (d.mine[key] ||= {}).text ||= { value: set.text, sent: false }; d.mine[key].text.sent = false; d.retry = e.status ? Infinity : Date.now() + 3000; } // what was typed is never lost
       throw e;
@@ -2343,8 +2394,25 @@ const editor = {
   thing(d, id) { // a text or the artwork as it is on the screen: what the program says, and on top of that what the hand did since
     const base = id === 'art' ? d.view?.art : d.view?.texts.find(t => t.id === id), mine = d.mine[id] || {}; if (!base) return null;
     const t = { ...base, id, base }; for (const name in mine) t[name] = mine[name].value;
-    t.x ??= base.x; t.y ??= base.y; if (mine.from || mine.to) { const [first, end] = span(t, d.view); t.at = first; t.frames = end - first; }
+    if (id !== 'art' && d.tool === 'text' && d.words === id && !t.text.trim()) t.text = YOURS; // so there is something to see and to move before anything is typed
+    t.x ??= base.x; t.y ??= base.y; const late = id !== 'art' && (t.from === 'art' || t.to === 'art') && !!d.mine.art?.from; // it goes where the artwork goes
+    const side = id !== 'art' && !mine.x && !mine.y && base.moved === false && { above: -1, below: 1 }[base.pos], arts = side && d.mine.art && d.view.art && this.thing(d, 'art'); // the words of the ending stay right at the artwork, wherever that is pulled to
+    if (arts && arts.layout === d.view.art.layout) { const was = d.view.art; t.x += arts.x - was.x; t.y += arts.y - was.y + side * (arts.size / was.size - 1) * was.h / 2; } if (side && mine.size) t.y += side * (t.size / base.size - 1) * base.h / 2;
+    if (mine.from || mine.to || late) { const [first, end] = span(t, d.view, id === 'art' ? null : d.view.art ? this.thing(d, 'art').at : base.from === 'art' ? base.at : null); t.at = first; t.frames = end - first; }
     return t;
+  },
+  fades(d) { const mine = d.mine.fade || {}, { in: up = 0, out: down = 0 } = d.view?.fade || {}; return { in: mine.in?.value ?? up, out: mine.out?.value ?? down }; },
+  endingOf(d, place) { const t = d.view?.texts.find(t => t.pos === place); return d.mine.ending?.[place]?.value ?? (t ? this.wordsOf(d, t.id) : ''); },
+  // The drop goes to another bar, and everything with it. First only on this page: the song is heard with the drop there, and the pictures stay as they are. Nothing is made before somebody says yes.
+  slides: d => !!d.view?.slide && d.view.slide[1] > d.view.slide[0] && !d.sending && !d.trial?.sent && !onCalendar(videoOf(d.id)),
+  tryDrop(d, by, ask) {
+    const [least, most] = d.view.slide, was = d.trial?.by; by = between(least, by, most); if (!d.trial) { this.stop(); if (d.tool) this.use(null); }
+    if (by === was && !ask) return; if (by !== was) this.stop(); d.trial = { by, ask: ask || !!d.trial?.ask }; d.before = null; const t = (d.view.drop_frame + this.moved(d)) / FPS + 0.001; if (was == null) this.seek(t); else d.at = t; this.paintTrial(d); this.waves(); this.head(); if (ask) this.paint();
+  },
+  dropBack(d) { if (!d.trial || d.trial.sent) return; this.stop(); d.trial = null; d.at = d.view.drop_frame / FPS + 0.001; this.seek(d.at); this.paint(); },
+  async useDrop(d) {
+    const { trial } = d; if (!trial || trial.sent) return; if (!trial.by) { d.trial = null; return this.paint(); }
+    trial.sent = true; try { await this.change(d, { slide: trial.by }); } catch (e) { if (d.trial === trial) d.trial = null; this.paint(); throw e; }
   },
   wordsOf(d, id = d.words) { return d.mine[id]?.text?.value ?? (d.view ? d.view.texts.find(t => t.id === id)?.text : videoOf(d.id)?.hook) ?? ''; },
   parts(d) { // the parts of the speed in beats, the last one up to the end
@@ -2430,7 +2498,7 @@ const editor = {
 
   /* ----- going on ----- */
   async next(only) { // straight away: what was changed is saved, and the finished videos are made while the person picks the days
-    const d = this.d; await this.keep(d);
+    const d = this.d; await this.useDrop(d); await this.keep(d); // going on is a yes
     for (const v of only ? [] : this.ahead(d)) if (v.unsaved && v.id !== d.id) await this.saveLeft(v).catch(e => { throw new Error(`Video ${setOf(d.id).findIndex(x => x.id === v.id) + 1}: ${e.message}`); });
     if (d !== this.d) return; const list = only ? [videoOf(d.id)] : this.ahead(d), n = list.filter(v => v.status === 'failed').length; if (n === list.length) return;
     if (n) didNotWork(n);
@@ -2454,19 +2522,18 @@ const editor = {
   },
 
   /* ----- the film, and the song under it ----- */
-  // Two things can make the sound: the film, or the song itself. Another start, length or cuts need another film, and that takes seconds. The song is there
-  // inside the press. Meanwhile the old film goes on without a sound (its cuts fall on the beat as well), and the new one, when it is here, first runs along
-  // without a sound too, a little faster or slower, until it is at the same moment as the song. Only then it takes over what is heard.
+  // What is heard is the song itself, whenever it could be read: always as loud, and there inside the press. The film runs along without a sound, kept in step by
+  // march(): a little faster or slower. So a new film, another start or a jump never changes how it sounds. The sound of the film is for a finished video, and for a song that cannot be read.
   // The rest of the page calls playFrom, hear, seek, toggle and stop, and asks "playing" and d.at. Nothing else may start or pause ed-video.
-  on: null, // it plays: { d, until, back, film }. film: that is what is heard now. Without that, and without a tune, it waits for one of them
-  tune: null, // the song while it sounds: { node, gain, from, t, at, stop }: second `t` of the video, which is from + t in the song, sounds at `at` on the clock of the sound card
+  on: null, // it plays: { d, until, back, film, rest }. film: that is what is heard now. Without that, and without a tune, it waits for one of them. rest: the line is being moved, and it goes on when the hand rests
+  tune: null, // the song while it sounds: { node, gain, fades, from, t, at, stop }: second `t` of the video, which is from + t in the song, sounds at `at` on the clock of the sound card
   song: null, // the song of this video, read when the editor opens: { id, rate, sides }
   late: 0.03, // how long the film takes from play() to its first picture that moves. Learned on the way
   get playing() { return !!this.on; },
   toggle() { const { d } = this; if (this.on) this.stop(); else if (d?.view || d?.source) this.playFrom(d.at > this.long(d) - 0.1 ? 0 : d.at); }, // the song can be heard before there is any film
   // From second t of the video as it is on the screen now. With `until` it stops there, and the line goes back to t.
   playFrom(t, { until = null } = {}) {
-    const { d } = this; if (!d) return; if (!this.fits(d) || $('ed-video').readyState < 2) return this.hear(t, { until });
+    const { d } = this; if (!d) return; if (this.sings(d) || !this.fits(d) || $('ed-video').readyState < 2) return this.hear(t, { until });
     t = this.begin(d, t, until); this.hush(); this.roll(d, t); this.head();
   },
   // The same, right after a change that needs another film (start, length, cuts, transitions), in the same press.
@@ -2478,26 +2545,30 @@ const editor = {
     else if (!this.sing(d, along ? now : t, along)) { this.hush(); if (this.fits(d) && el.readyState > 1) return this.roll(d, t); } // no song (yet): the film has it, or will have it
     // Safari only lets a video start with sound when it was started in a press before. That is this one, and the film that comes later goes into the same <video>.
     el.muted = true; if (d.source) el.play().catch(() => {}); else el.load();
-    if (along && this.tune && !el.seeking && Math.abs(el.currentTime - t) < 0.3) return; // it runs along already
-    if (d.source) el.pause(); if (el.readyState) el.currentTime = Math.min(t + (this.tune ? this.tune.lead : 0), el.duration - 0.05); // and it starts when the song gets there
-    this.head();
+    if (along && this.tune && !el.seeking && Math.abs(el.currentTime - this.inFilm(d, t)) < 0.3) return; // it runs along already
+    this.cue(d, t); this.head();
+  },
+  sings(d) { return !this.sealed(d) && !!this.piece(d); }, // can the song be heard here? A finished video has its own sound, fades and all
+  inFilm(d, t) { return t - this.moved(d) / FPS; }, // while the drop is only tried somewhere else, the film is that much later or earlier
+  cue(d, t) { // the film stands a little further on, and starts when the song gets there
+    const el = $('ed-video'); if (d.source) el.pause(); if (el.readyState) el.currentTime = between(0, this.inFilm(d, t) + (this.tune ? this.tune.lead : 0), el.duration - 0.05);
   },
   stop() { // also what is still to come: a film that gets ready later does not start by itself
     const { on, d } = this, el = $('ed-video'); if (!on) return el.pause();
-    on.d.at = Math.min(this.clock(), this.seconds(on.d)); this.on = null; this.hush(); cancelAnimationFrame(this.raf); el.pause(); el.playbackRate = 1; el.muted = false;
+    clearTimeout(on.rest); on.d.at = Math.min(this.clock(), this.seconds(on.d)); this.on = null; this.hush(); cancelAnimationFrame(this.raf); el.pause(); el.playbackRate = 1; el.muted = false;
     this.justStopped = { d: on.d, until: performance.now() + 600 }; this.toLine();
     playButtons(); clearTimeout(this.rest); this.rest = setTimeout(() => { if (!this.on && !beat.playing) beat.ctx?.suspend().catch(() => {}); }, 20000); // or the Mac never goes to sleep
     if (d && d.id === editing()) this.paint();
   },
   toLine() { // the picture of the place where the line stands. Safari's film runs on for a moment after it was stopped, so this is looked at again then
     const r = this.justStopped, el = $('ed-video'); if (!r || this.on || r.d !== this.d || r.d.sliding || performance.now() > r.until) return void (this.justStopped = null);
-    if (el.readyState && !el.seeking && Math.abs(el.currentTime - r.d.at) > 0.04 && r.d.at < el.duration) el.currentTime = r.d.at;
+    const at = this.inFilm(r.d, r.d.at); if (el.readyState && !el.seeking && at >= 0 && Math.abs(el.currentTime - at) > 0.04 && at < el.duration) el.currentTime = at;
   },
-  seek(t) { // silent when it is stopped, and when it plays it goes on from there
+  seek(t) { // silent when it is stopped. When it plays it goes on from there, as soon as the hand rests: a song in crumbs is no fun
     const { d, on } = this, el = $('ed-video'); if (!d) return;
-    d.at = Math.max(0, Math.min(t, this.long(d) - 0.03)); if (on && (d.at < on.back || d.at > on.until)) on.until = null; // out of the part that was playing
-    if (this.tune) this.sing(d, d.at);
-    if (el.readyState && !el.seeking) el.currentTime = d.at; else d.want = d.at; // while it is still looking up one place, only the latest wish counts
+    d.at = Math.max(0, Math.min(t, this.long(d) - 0.03)); if (on) on.until = null; // no longer only the part that was playing
+    if (on && !on.film) { this.hush(); if (d.source) el.pause(); clearTimeout(on.rest); on.rest = setTimeout(() => { on.rest = 0; if (this.on !== on || d !== this.d) return; if (this.sing(d, d.at)) this.cue(d, d.at); }, 90); }
+    const at = Math.max(0, this.inFilm(d, d.at)); if (el.readyState && !el.seeking) el.currentTime = at; else d.want = at; // while it is still looking up one place, only the latest wish counts
     this.head();
   },
   seconds(d) { return d.view ? d.view.frames / FPS : videoOf(d.id)?.duration || $('ed-video').duration || 1; },
@@ -2506,7 +2577,7 @@ const editor = {
   long: d => d.long ?? editor.seconds(d), // what was asked for and is not answered yet counts as done
   songAt(d) { return d.view && songOf(videoOf(d.id)?.song_id)?.analysis ? this.slice(d).from : null; }, // which second of the song is the first one of the video
   fits(d) { // is the film that is there the one of what is on the screen?
-    const { source, view } = d; if (!source || d.start != null || d.long != null) return false;
+    const { source, view } = d; if (!source || d.start != null || d.long != null || d.trial) return false;
     return source.startsWith('file') ? this.sealed(d) || !view || view.film?.state === 'failed' : !d.sending && source === view?.film?.key;
   },
   clock() { // the one clock: which second of the video is heard right now
@@ -2540,36 +2611,41 @@ const editor = {
     const mine = this.song = { id, d }, breathe = () => new Promise(ok => setTimeout(ok)); if (a.duration > 900) return; // a whole evening does not fit
     try {
       const res = await fetch(`/api/songs/${id}/audio`); if (!res.ok) throw new Error(`no song: ${res.status}`);
-      const sound = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await res.arrayBuffer()), sides = [];
+      const sound = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await res.arrayBuffer()), sides = []; let top = 1;
       for (let n = 0; n < Math.min(2, sound.numberOfChannels); n++) {
         const from = sound.getChannelData(n), to = new Int16Array(from.length); sides.push(to);
-        for (let i = 0; i < to.length;) { for (const end = Math.min(to.length, i + 2e6); i < end; i++) to[i] = between(-1, from[i], 1) * 32767; await breathe(); if (this.song !== mine) return; }
+        for (let i = 0; i < to.length;) { for (const end = Math.min(to.length, i + 2e6); i < end; i++) { const x = to[i] = between(-1, from[i], 1) * 32767; if (x > top) top = x; else if (-x > top) top = -x; } await breathe(); if (this.song !== mine) return; }
       }
-      Object.assign(mine, { rate: sound.sampleRate, sides });
-      if (this.on && !this.tune && !this.on.film) this.sing(this.on.d, this.on.d.at); // pressed already
+      Object.assign(mine, { rate: sound.sampleRate, sides, loud: Math.min(1, 0.891 * 32768 / top) }); // the film turns a loud song down a little, by as much: postman/render.py, CEILING. One number for the whole song, so no part of it is louder than another
+      if (this.on && !this.tune && !this.on.film && !this.on.rest) this.sing(this.on.d, this.on.d.at); // pressed already
     } catch (e) { mine.lost = performance.now(); console.info(e.message); } // the film has its sound anyway, only later. The next press on Play asks for the song again
   },
   piece(d) { // the stretch of the song that lies under this video
     const { song } = this, from = this.songAt(d), long = this.long(d), had = song?.piece; if (!song?.sides || song.id !== videoOf(d.id)?.song_id || from == null) return null;
     if (had && had.from === from && had.long >= long) return had;
     const first = Math.round(from * song.rate), n = Math.min(Math.round(long * song.rate), song.sides[0].length - first); if (n < 1) return null;
-    const buffer = new AudioBuffer({ numberOfChannels: song.sides.length, length: n, sampleRate: song.rate }); let top = 1;
-    song.sides.forEach((side, i) => { const to = buffer.getChannelData(i); for (let k = 0; k < n; k++) { const x = side[first + k]; to[k] = x / 32768; if (x > top) top = x; else if (-x > top) top = -x; } });
-    return song.piece = { from, long, buffer, loud: Math.min(1, 0.891 * 32768 / top) }; // the film turns a loud song down a little, by as much: postman/render.py, CEILING
+    const buffer = new AudioBuffer({ numberOfChannels: song.sides.length, length: n, sampleRate: song.rate });
+    song.sides.forEach((side, i) => { const to = buffer.getChannelData(i); for (let k = 0; k < n; k++) to[k] = side[first + k] / 32768; });
+    return song.piece = { from, long, buffer, loud: song.loud };
   },
   sing(d, t, along) { // along: t is what is heard at this moment, and it goes on from there
     const it = !this.on.noSong && this.piece(d), c = beat.ctx; if (!it) return false; const at = c.currentTime + 0.02; if (along) t += at - this.ear(); if (t >= it.long) return false;
-    const node = new AudioBufferSourceNode(c, { buffer: it.buffer }), gain = new GainNode(c, { gain: 0 }), g = gain.gain; node.connect(gain).connect(c.destination);
+    const node = new AudioBufferSourceNode(c, { buffer: it.buffer }), gain = new GainNode(c, { gain: 0 }), g = gain.gain, fades = [new GainNode(c), new GainNode(c)]; node.connect(gain).connect(fades[0]).connect(fades[1]).connect(c.destination);
     g.setValueAtTime(0, at); g.linearRampToValueAtTime(it.loud, at + 0.01); this.hush(along ? at : 0); node.start(at, t);
     node.onended = () => { if (this.tune?.node === node && this.clock() > this.tune.stop - 0.3) this.finished(); }; // in a tab in the background nothing else looks at the clock
-    this.tune = { node, gain, from: it.from, loud: it.loud, t, at, stop: null, since: performance.now(), look: 0, sum: 0, steady: 0, lead: this.late + 0.1 }; this.on.film = false; this.shut(); return true;
+    this.tune = { node, gain, fades, from: it.from, loud: it.loud, t, at, stop: null, since: performance.now(), look: 0, sum: 0, steady: 0, lead: this.late + 0.1 }; this.on.film = false; this.shade(d); this.shut(); return true;
+  },
+  shade(d) { // the fades, for whatever comes from now on
+    const { tune } = this; if (!tune) return; const now = Math.max(beat.ctx.currentTime, tune.at), t = tune.t + now - tune.at, when = x => tune.at + x - tune.t, long = this.long(d), { in: up, out: down } = this.fades(d), [a, z] = tune.fades.map(f => f.gain);
+    for (const [g, level] of [[a, louder({ in: up, out: 0 }, t, long)], [z, louder({ in: 0, out: down }, t, long)]]) { g.cancelScheduledValues(0); g.setValueAtTime(level, now); }
+    if (t < up) a.linearRampToValueAtTime(1, when(up)); if (down) { if (t < long - down) z.setValueAtTime(1, when(long - down)); z.linearRampToValueAtTime(0, when(long)); }
   },
   under(d) { // the film is heard, and the song goes on in its place. Silent from the moment on when the song has reached the ear
     const el = $('ed-video'); if (!this.sing(d, el.currentTime, true)) return false;
     const { tune } = this; setTimeout(() => { if (this.tune === tune) { el.muted = true; this.paint(); } }, (tune.at - this.ear()) * 1000 + 8); return true;
   },
   shut() { // when it stops: with the video, or with the part of it that was pressed
-    const { tune, on } = this, stop = on.until ?? this.long(on.d), g = tune.gain.gain; if (tune.stop === stop) return; tune.stop = stop;
+    const { tune, on } = this, stop = on.until ?? this.long(on.d), g = tune.gain.gain; if (tune.stop === stop) return; if (tune.stop != null) this.shade(on.d); tune.stop = stop;
     const end = tune.at + stop - tune.t, now = Math.max(beat.ctx.currentTime, tune.at + 0.011); g.cancelScheduledValues(now); g.setValueAtTime(tune.loud, Math.max(now, end - (on.until == null ? 0.15 : 0.01))); g.linearRampToValueAtTime(0, Math.max(now + 0.005, end)); tune.node.stop(Math.max(now, end));
   },
   hush(at = 0, fade = 0.012) { // softly, or it clicks
@@ -2577,7 +2653,7 @@ const editor = {
     const from = Math.max(at, beat.ctx.currentTime), g = tune.gain.gain; g.cancelScheduledValues(from); g.setValueAtTime(from < tune.at + 0.01 ? g.value : tune.loud, from); g.linearRampToValueAtTime(0, from + fade); tune.node.stop(from + fade + 0.005);
   },
   agree(d) { // Undo, a refusal, or an answer that moved the start as well: what is heard goes along with what is on the screen
-    const { on, tune } = this; if (!on || on.d !== d || d.sending || d.start != null || d.long != null) return; const from = this.songAt(d), was = tune ? tune.from : d.sung; if (from == null || was == null) return;
+    const { on, tune } = this; if (!on || on.rest || on.d !== d || d.sending || d.start != null || d.long != null || d.trial) return; const from = this.songAt(d), was = tune ? tune.from : d.sung; if (from == null || was == null) return;
     if (Math.abs(was - from) < 0.01) { if (tune) this.shut(); else if (!on.film && this.fits(d) && $('ed-video').readyState > 1) this.roll(d, d.at); return; } // without the song: the film that is there was the right one after all
     if (on.noSong || !this.piece(d)) return;
     const { back } = on, t = this.clock(); this.hush(); this.hear(Math.min(t, this.long(d) - 0.1), on); this.on.back = back;
@@ -2588,27 +2664,24 @@ const editor = {
     const el = $('ed-video'); this.on.film = true; el.playbackRate = 1; el.muted = false; if (Math.abs(el.currentTime - t) > 0.01) { if (el.seeking) d.want = t; else el.currentTime = t; }
     el.play().catch(e => { if (e.name === 'NotAllowedError' && this.on?.film) this.stop(); });
   },
-  march(d, t) { // it runs along with the song. The right one takes over the sound as soon as both are at the same moment
-    const el = $('ed-video'), { tune, on } = this, off = el.currentTime - t, now = performance.now(), wait = ms => { tune.look = now + ms; tune.sum = tune.steady = 0; };
-    if (!el.muted) { if (now - tune.since > 250) el.muted = true; return; } // not both: some WebKits turn the sound on again by themselves
+  march(d, now_at) { // it runs along with the song, and never with a sound
+    const el = $('ed-video'), { tune } = this, t = this.inFilm(d, now_at), off = el.currentTime - t, now = performance.now(), wait = ms => { tune.look = now + ms; tune.sum = tune.steady = 0; };
+    if (!el.muted) el.muted = true; // some WebKits turn the sound on again by themselves
     if (!d.source || el.readyState < 2 || el.seeking) return;
-    if (t > el.duration - 0.2) return el.paused || el.pause(); // shorter than what is heard: its last picture stays
-    if (off < -0.35 || off > this.late + 0.7) { if (off < 0 && tune.still >= 0) this.late = Math.min(0.8, this.late + 0.2); tune.still = -1; tune.lead = Math.min(1.5, tune.lead * 1.5); el.pause(); el.playbackRate = 1; el.currentTime = Math.min(t + tune.lead, el.duration - 0.05); return; } // too far to catch up. When it only started so late, it is started earlier the next time
+    if (t < -this.late || t > el.duration - 0.2) return el.paused || el.pause(); // there is no film for this moment: before it, or after its last picture, that one stays
+    if (off < -0.35 || off > this.late + 0.7) { if (off < 0 && tune.still >= 0) this.late = Math.min(0.8, this.late + 0.2); tune.still = -1; tune.lead = Math.min(1.5, tune.lead * 1.5); el.pause(); el.playbackRate = 1; el.currentTime = between(0, t + tune.lead, el.duration - 0.05); return; } // too far to catch up. When it only started so late, it is started earlier the next time
     if (el.paused) { if (off < this.late) { tune.fresh = off > this.late - 0.05; tune.still = el.currentTime; el.play().catch(() => {}); wait(150); } return; }
-    if (on.noFilm || !this.fits(d) || now < tune.look || el.currentTime < tune.still + 0.02) return; tune.tries ||= now; // for the old one roughly is enough. And as long as the first picture stands, nothing can be said about where the film is
-    tune.sum += off; if (++tune.steady < 6 && !(tune.steady > 2 && now - tune.look > 250)) return; const by = tune.sum / tune.steady, tight = between(0.012, (now - tune.tries - 2000) / 40000, 0.08); // on a slow computer better a hair off than never
+    if (now < tune.look || el.currentTime < tune.still + 0.02) return; tune.tries ||= now; // as long as the first picture stands, nothing can be said about where the film is
+    tune.sum += off; if (++tune.steady < 6 && !(tune.steady > 2 && now - tune.look > 250)) return; const by = tune.sum / tune.steady, tight = tune.good ? 0.045 : between(0.012, (now - tune.tries - 2000) / 40000, 0.08); // on a slow computer better a hair off than always changing its speed
     if (tune.fresh) { tune.fresh = false; this.late = between(0, this.late - by, 0.8); }
-    if (Math.abs(by) > tight && tune.was && Math.abs(by) > tune.was / 2) { tune.was = 0; el.pause(); el.currentTime = Math.min(t + this.late + 0.25, el.duration - 0.05); return; } // where that does not help (some WebKits lose as much as they win): once more, begun as much earlier as it was late
-    if (Math.abs(by) > tight) { // a little faster or slower, for just as long as that needs
-      tune.was = Math.abs(by);
-      const ms = between(120, Math.abs(by) * 4000, 900); el.playbackRate = between(0.5, 1 - by * 1000 / ms, 1.8); setTimeout(() => { if (this.tune === tune) el.playbackRate = 1; }, ms); return wait(ms + 120);
-    }
-    el.muted = false; if (el.paused) { on.noFilm = true; el.muted = true; el.play().catch(() => {}); return; } // Safari does not want it to be heard: then the song has the sound to the end
-    on.film = true; on.over = now; this.hush(0, 0.03);
+    if (Math.abs(by) <= tight) { tune.good = true; tune.was = tune.tries = 0; return wait(1200); } // in step. It is looked at again now and then
+    if (tune.was && Math.abs(by) > tune.was / 2) { tune.was = 0; el.pause(); el.currentTime = Math.min(t + this.late + 0.25, el.duration - 0.05); return; } // where another speed does not help (some WebKits lose as much as they win): once more, begun as much earlier as it was late
+    tune.was = Math.abs(by); // a little faster or slower, for just as long as that needs
+    const ms = between(120, Math.abs(by) * 4000, 900); el.playbackRate = between(0.5, 1 - by * 1000 / ms, 1.8); setTimeout(() => { if (this.tune === tune) el.playbackRate = 1; }, ms); wait(ms + 120);
   },
   // One player for the finished video and every film. The last picture stays up until the new one is there: no black gap. It goes on from the same place, with the sound if it was on.
   firstLook(d) { // before there is a film: a first impression, and the texts can be moved already. It goes along with the song
-    const v = videoOf(d.id), part = !d.source && d.view && v.status !== 'failed' && (d.view.segments.findLast(s => s.at <= this.frame(d)) || d.view.segments[0]), src = part && thumbOf(part, v.song_id), el = $('ed-soon');
+    const v = videoOf(d.id), part = !d.source && d.view && v.status !== 'failed' && (d.view.segments.findLast(s => s.at <= this.frame(d) - this.moved(d)) || d.view.segments[0]), src = part && thumbOf(part, v.song_id), el = $('ed-soon');
     show(el, !!src); if (src && el.getAttribute('src') !== src) el.src = src;
   },
   source(d, key, url, poster) {
@@ -2622,8 +2695,8 @@ const editor = {
     if (poster && !d.at) el.poster = poster; else el.removeAttribute('poster');
     el.src = url;
     el.onloadeddata = () => {
-      if (d !== this.d) return; d.want = null; const { tune } = this, t = tune ? this.clock() + tune.lead : d.at, from = this.songAt(d), other = from != null && Math.abs(d.sung - from) > 0.01; el.muted = !!tune; // other: another part was pressed in the meantime, and this is not its film
-      if (t) el.currentTime = Math.min(t, el.duration - 0.05); else show(still, false); if (this.on && !tune && !other) this.roll(d, el.currentTime);
+      if (d !== this.d) return; d.want = null; const { tune } = this, t = Math.max(0, this.inFilm(d, tune ? this.clock() + tune.lead : d.at)), from = this.songAt(d), other = from != null && Math.abs(d.sung - from) > 0.01; el.muted = !!tune; // other: another part was pressed in the meantime, and this is not its film
+      if (t) el.currentTime = Math.min(t, el.duration - 0.05); else show(still, false); if (this.on && !tune && !this.on.rest && !other) this.roll(d, el.currentTime);
     };
   },
   head() { // the line that shows where you are, and what is on the picture there
@@ -2638,6 +2711,7 @@ const editor = {
   /* ----- what lies on the film ----- */
   loose: d => !!d.view && !d.source?.startsWith('file'), // the finished video has its texts in it already
   layers: d => d.view ? [d.view.art && editor.thing(d, 'art'), ...d.view.texts.map(t => editor.thing(d, t.id))].filter(t => t && (t.id === 'art' ? t.layout !== 'none' : t.text.trim())) : [],
+  moved: d => d.trial && d.view ? d.trial.by * 4 * d.view.beat * FPS : 0, // how many frames later everything is, while the drop is only tried there
   onTop(id) { return $('ed-things').kids?.get(`${this.d.id} ${id}`); },
   paintThings(d) {
     const song = videoOf(d.id)?.song_id, held = this.held(d);
@@ -2675,15 +2749,27 @@ const editor = {
   },
   lay(el, b) { Object.assign(el.style, { left: (b.x - b.w / 2) * 100 + '%', top: (b.y - b.h / 2) * 100 + '%', width: b.w * 100 + '%', height: b.h * 100 + '%', transform: b.turn ? `rotate(${b.turn}deg)` : '' }); },
   live() { // for every picture of the film: which texts are there now, and what the artwork does
-    const d = this.d; if (!d?.view) return; const n = this.frame(d), film = $('ed-film'), { playing } = this; let behind = '';
+    const d = this.d; if (!d?.view) return; const n = this.frame(d) - Math.round(this.moved(d)), film = $('ed-film'), { playing } = this, held = this.held(d); let behind = ''; show($('ed-gap'), d.trial && (n < 0 || n >= d.view.frames));
     for (const el of $('ed-things').children) {
       const { t } = el, there = n >= t.at && n < t.at + t.frames; if (el.gone === there || el.gone == null) { el.gone = !there; attr(el, 'data-gone', !there); }
-      if (t.id !== 'art') continue;
+      if (t.id !== 'art') { this.comeIn(d, el, n, playing, held); continue; }
       if (there && t.soft && d.view.soft) behind = `blur(${(d.view.soft.blur * film.clientWidth).toFixed(1)}px) brightness(${1 - d.view.soft.dark})`;
       const [grown, seen] = playing && t.layout !== 'corner' && !calm.matches ? this.pose(d, n - t.at, n) : [1, 1]; el.img.style.scale = grown; el.img.style.opacity = seen;
     }
     if (film.behind !== behind) { film.behind = behind; film.style.filter = behind; film.style.transform = behind ? `scale(${1 + 3 * d.view.soft.blur})` : ''; } // a little bigger, or the soft edge would show
     attr($('r-edit'), 'data-on', playing); this.hold();
+  },
+  // A text that comes in, or is written letter by letter. While somebody works on it all of it is there, and when another way was picked it shows that once, without a sound.
+  comeIn(d, el, n, playing, held) {
+    const { t, img } = el, beat = d.view.beat * FPS, now = this.demo?.id === t.id && this.demo.d === d ? Math.floor((performance.now() - this.demo.at) / 1000 * FPS) : null, age = now ?? n - t.at, whole = now == null && !playing && (held === t.id || !ENTERS[t.anim] && t.anim !== 'fade' && t.anim !== 'slide' && !t.steps);
+    const [size, seen, down] = whole || !el.pic ? [1, 1, 0] : moves(t.anim || 'none', age, t.frames - age, now ?? n, beat), steps = !whole && t.steps && t.base.anim === t.anim && this.shape(t) === this.shape(t.base) && t.steps, count = steps ? partsOut(t.anim, age, t.frames, steps.length, beat) : 0;
+    img.style.scale = size; img.style.opacity = seen; const high = down * $('ed-media').clientHeight, a = t.turn * Math.PI / 180; img.style.translate = down ? `calc(-50% + ${high * Math.sin(a)}px) calc(-50% + ${high * Math.cos(a)}px)` : '';
+    const part = steps && count < steps.length ? steps.slice(0, count).map(([top, bottom, left, right]) => [[left, top], [right, top], [right, bottom], [left, bottom], [left, top]].map(([x, y]) => `${x * 100}% ${y * 100}%`).join()) : null; // one line there and back between two letters: it has no width, so nobody sees it
+    img.style.clipPath = part ? `polygon(0 0,${part.join(',0 0,')},0 0)` : '';
+  },
+  showOff(d, id) { // the way it comes in, once
+    clearTimeout(this.demo?.over); const t = this.thing(d, id); if (!t || t.anim === 'none') { this.demo = null; return this.live(); }
+    const run = this.demo = { d, id, at: performance.now() }, look = () => { if (this.demo !== run) return; if (this.d !== d || performance.now() - run.at > 1900) { this.demo = null; return this.live(); } this.live(); requestAnimationFrame(look); }; look();
   },
   pose(d, age, n) {
     if (age < 0) return [1, 1]; // it comes in later
@@ -2698,9 +2784,9 @@ const editor = {
   highOf(d, t) { // how high it is now. What the program says is about the words it knows, and that size does not go with the words that were typed since
     const same = it => it?.shape === this.shape(t), it = d.talls.get(t.id); return same(it) ? it.tall * t.size : this.shape(t.base) === this.shape(t) ? t.base.h / t.base.size * t.size : t.base.h;
   },
-  berth(d, id, { h: tall }, anew = !id) { // how high it is by itself, as a share of the picture. Says where it goes and how big it gets. anew: not where it is now
-    const LEAST = 0.06, now = id && this.thing(d, id), round = y => Math.round(y * 1e4) / 1e4, start = now?.at ?? this.frame(d);
-    const taken = (art, close) => this.layers(d).filter(t => t.id !== id && (t.id !== 'art' || art && start < t.at + t.frames)).map(t => { // close: a shadow lies on a shadow
+  berth(d, id, { h: tall }, anew = !id, time) { // how high it is by itself, as a share of the picture. Says where it goes and how big it gets. anew: not where it is now. time: from which frame to which it will be there
+    const LEAST = 0.06, now = id && this.thing(d, id), round = y => Math.round(y * 1e4) / 1e4, [start, end] = time || [now.at, now.at + now.frames];
+    const taken = (art, close) => this.layers(d).filter(t => t.id !== id && (t.id !== 'art' || art) && t.at < end && start < t.at + t.frames).map(t => { // only what is there at the same time. close: a shadow lies on a shadow
       const box = d === this.d && this.onTop(t.id)?.box || t, hh = reach(box).hh - (close ? (GLOW[t.style]?.[1] || 0) * t.size / 1920 : 0); return { id: t.id, from: box.y - hh, to: box.y + hh }; }).sort((a, b) => a.from - b.from);
     const rooms = (all, bottom) => { const free = []; let at = SAFE.top; for (const b of all) { if (b.from - at > LEAST) free.push([at, Math.min(b.from, bottom)]); at = Math.max(at, b.to); } if (bottom - at > LEAST) free.push([at, bottom]); return free.filter(([from, to]) => to - from > LEAST); };
     let texts = taken(false), free = rooms(taken(true), SAFE.bottom); const moves = [], good = texts.length < 2 ? 0.1 : LEAST;
@@ -2716,7 +2802,7 @@ const editor = {
       if (!free.length) free = rooms(texts, 0.94).slice(-1); // or else lower than is good. It says so then
     }
     const here = !anew && now && free.find(([from, to]) => now.y > from && now.y < to), low = free.at(-1)?.[1] === SAFE.bottom && free.at(-1), [from, to] = here || low || free.sort((a, b) => b[1] - b[0] - a[1] + a[0])[0] || [SAFE.bottom - 0.1, SAFE.bottom];
-    const more = moves.length ? 1 : Math.max(1, MORE_TEXTS + 1 - texts.length), room = to - from, high = Math.min(tall, id === 'hook' ? 1 : 0.14, Math.max(LEAST, room / more, Math.min(0.1, room - (more - 1) * LEAST), here && d.stood?.id === id ? d.stood.high : 0 /* as high as it was */)), size = between(0.2, Math.floor(high / tall * 1000) / 1000, 1); // there may come some more
+    const more = moves.length ? 1 : Math.max(1, 4 - texts.length), room = to - from, high = Math.min(tall, id === 'hook' ? 1 : 0.14, Math.max(LEAST, room / more, Math.min(0.14, room - (more - 1) * LEAST), here && d.stood?.id === id ? d.stood.high : 0 /* as high as it was */)), size = between(0.2, Math.floor(high / tall * 1000) / 1000, 1); // there may come some more
     // In the middle of the picture, like the first one. By itself no text gets so wide that it lies under the buttons of the apps (SAFE in postman/textart.py).
     return { set: { x: 0.5, y: round(from + tall * size / 2), size }, moves }; // moves: what makes room for it, [id, set] each
   },
@@ -2790,7 +2876,7 @@ const editor = {
     if (!this.exists(d, d.words)) d.words = 'hook';
     if (d.view) { d.clip = between(0, d.clip, d.view.segments.length - 1); d.part = between(0, d.part, this.parts(d).length - 1); }
     if (d.tool && !this.can(d, d.tool) && (locked || !d.along)) d.tool = null;
-    for (const some of ['paintHead', 'paintTools', 'fit', 'paintPicture', 'paintLayers', 'paintCuts', 'paintSong', 'paintWords', 'paintGrades', 'paintTint', 'paintCover', 'paintShare', 'say']) safely(() => this[some](d, v, locked)); // one that breaks does not take the others with it
+    for (const some of ['paintHead', 'paintTools', 'fit', 'paintPicture', 'paintLayers', 'paintTrial', 'paintCuts', 'paintSong', 'paintWords', 'paintGrades', 'paintTint', 'paintCover', 'paintShare', 'say']) safely(() => this[some](d, v, locked)); // one that breaks does not take the others with it
     layered();
     if (mine && this.d === d && (!had.isConnected || had.disabled || !had.offsetParent)) { const next = $({ 'tl-before': 'tl-after', 'tl-after': 'tl-before', 'sg-early': 'sg-late', 'sg-late': 'sg-early' }[had.id]); (next && !next.disabled && next.offsetParent ? next : d.tool ? $('ed-panel') : $('tl-play')).focus({ preventScroll: true }); } // what had the keys is gone or grey now: they go on right there, not at the top of the page
   },
@@ -2803,8 +2889,8 @@ const editor = {
     txt($('ed-back').lastElementChild, this.back === 'calendar' ? 'Calendar' : list.length > 1 ? 'All videos' : 'Review'); attr($('ed-back'), 'href', '#' + this.back); attr($('ed-back'), 'aria-label', $('ed-back').textContent);
     txt($('ed-h'), list.length > 1 ? `Video ${i + 1} of ${list.length}` : 'Your video'); const song = songOf(v.song_id)?.title || ''; txt($('ed-name'), song); attr($('ed-name'), 'title', song || null);
     show($('ed-prev'), list.length > 1); show($('ed-next'), list.length > 1); $('ed-prev').disabled = i <= 0; $('ed-next').disabled = i >= list.length - 1;
-    show($('ed-undo'), !locked); $('ed-undo').disabled = !d.view?.can_undo && !Object.keys(d.mine).length;
-    for (const id of ['ed-new', 'ed-new2']) { show($(id), !locked); $(id).disabled = !d.view; }
+    show($('ed-undo'), !locked); $('ed-undo').disabled = !d.view?.can_undo && !Object.keys(d.mine).length && !d.trial;
+    for (const id of ['ed-new', 'ed-new2']) { show($(id), !locked); $(id).disabled = !d.view || !!d.trial; }
     show($('ed-lock'), locked); txt($('ed-lock').children[1], out.length ? `Already out on ${names(out)}, so it can't change any more.` : live.every(post.movable) ? `It's on the calendar${making(v) ? ' and still being made' : ''}. To change it, cancel its posts first.` : "It's on the calendar, so it can't change right now.");
     attr($('r-edit'), 'data-locked', locked);
   },
@@ -2814,10 +2900,10 @@ const editor = {
     for (const its in PANELS) show($(PANELS[its]), its === tool);
     for (const its in this.sub) pick('sub-' + its, this.sub[its]); attr($('ed-words'), 'data-sub', this.sub.text);
     show($('tl-part'), this.sub.cuts === 'part'); show($('tl-part-t'), this.sub.cuts === 'part'); show($('tl-whole'), this.sub.cuts === 'whole');
-    show($('tl-pic'), this.sub.clips === 'clip'); show($('tl-which'), this.sub.clips === 'clip'); show($('tl-ways'), this.sub.clips === 'all');
+    const one = !!d.view?.one, clip = one || this.sub.clips === 'clip'; show($('tl-clips-seg'), !one); show($('tl-pic'), clip); show($('tl-which'), clip); show($('tl-ways'), !clip);
     show($('ed-write'), this.sub.caption === 'words'); show($('ed-yt'), this.sub.caption === 'youtube');
     const host = tool === 'art' ? $('ed-art-l') : $('ed-words-l'); if ($('ed-tools').parentElement !== host) host.insertBefore($('ed-tools'), tool === 'art' ? host.lastElementChild : $('th-off')); // one set of buttons for the size, wherever it is needed
-    for (const el of [$('cv-kind'), $('cv-strip-l'), $('tl-speed'), $('tl-lanes')]) if (el.inert !== locked) el.inert = locked;
+    for (const el of [$('cv-kind'), $('cv-strip-l'), $('tl-speed'), $('tl-lanes')]) { const off = locked || !!d.trial; if (el.inert !== off) el.inert = off; }
   },
   // How big the video is and how high the rows are: whatever is free. On a phone the rows keep their height, and the video gets what is left.
   fit(d) {
@@ -2888,22 +2974,22 @@ const editor = {
     if (!mine('title') && !here('ed-title') && !d.saving) d.title = c.youtube?.title || '';
     if (!mine('tags') && !d.saving) d.tags = [...c.youtube?.tags || []];
   },
-  full: d => !!editor.wordsOf(d, 'hook').trim() && d.view.texts.length > MORE_TEXTS, // four texts is the most
+  full: d => !!editor.wordsOf(d, 'hook').trim() && d.view.texts.length > MORE_TEXTS, // six texts is the most
   paintCard(d, locked) { // the text in the box, or the artwork
-    if (d.view) $('tl-add').disabled = this.full(d); else $('tl-add').disabled = true;
+    $('tl-add').disabled = !this.can(d, 'text') || !d.view;
     const text = this.wordsOf(d), box = $('ed-hook'), t = this.thing(d, d.words), empty = !t || !text.trim();
-    if (box.value !== text && !(document.activeElement === box && box.value.trim() === text.trim())) box.value = text; // the space that was typed last is not taken away again
+    if (!d.adding && box.value !== text && !(document.activeElement === box && box.value.trim() === text.trim())) box.value = text; // the space that was typed last is not taken away again
     if (box.readOnly !== locked) box.readOnly = locked; if (d.tool === 'art') return this.paintArt(d); if (d.tool !== 'text') return;
     sync($('ed-list'), d.view ? d.view.texts.filter(x => x.id === d.words || this.wordsOf(d, x.id).trim()) : [], x => x.id, x => h('button', { type: 'button', onclick: () => this.use('text', x.id) }, h('i'), h('span')), (el, x) => {
-      const words = inOne(this.wordsOf(d, x.id)); attr(el, 'aria-pressed', x.id === d.words ? 'true' : 'false'); txt(el.lastChild, words || 'No words yet'); attr(el, 'title', words || null);
+      const words = inOne(this.wordsOf(d, x.id)); attr(el, 'aria-pressed', x.id === d.words ? 'true' : 'false'); txt(el.lastChild, words || YOURS); attr(el, 'title', words || null);
     });
     [...$('ed-list').children].forEach((el, i) => txt(el.firstChild, i + 1));
     attr(box, 'placeholder', d.words === 'hook' && !d.view?.texts[1] ? 'Type your text, or leave it empty for no text' : 'Type your text');
-    show($('ed-add'), d.view && !this.full(d)); show($('th-off'), !empty); show($('ed-tools'), true); for (const el of [...all('#ed-words [data-in]'), $('ed-tools')]) { const off = el.dataset.in === 'look' ? !t : empty; if (el.inert !== off) el.inert = off; } // the look can be picked first, and typed after that
+    show($('ed-add'), d.view && !this.full(d)); show($('th-off'), t && (!empty || d.words !== 'hook')); show($('ed-tools'), true); for (const el of [...all('#ed-words [data-in]'), $('ed-tools')]) if (el.inert !== !t) el.inert = !t; // all of it can be picked first, and typed after that
     const list = $('ed-list'), chip = list.querySelector('[aria-pressed=true]'), which = [d.id, d.words, list.children.length, chip?.textContent.length, list.clientWidth].join(); // on a phone they do not all fit: the open one is always to be seen
     if (chip && list.which !== which) { list.which = which; const a = list.getBoundingClientRect(), b = chip.getBoundingClientRect(); list.scrollLeft += b.left - a.left - (a.width - b.width) / 2; }
     if (!t) return; this.paintBack(d, t);
-    pick('ed-style', t.style); pick('ed-ink', t.color || '');
+    pick('ed-style', t.style); pick('ed-ink', t.color || ''); pick('ed-anim', t.anim || 'none');
     for (const img of all('#ed-style img')) { const src = textUrl({ text: 'Aa', style: img.dataset.style, color: t.color, size: 1 }, 0.5); if (img.getAttribute('src') !== src) img.src = src; }
     const { frames, drop_frame: drop } = d.view, end = t.at + t.frames, is = { 'tw-all': !t.at && end >= frames, 'tw-drop': !t.at && end === drop, 'tw-late': !!drop && t.at === drop && end >= frames }; for (const id in is) attr($(id), 'aria-pressed', is[id] ? 'true' : 'false');
     for (const id of ['tw-drop', 'tw-late']) show($(id), drop > 0); txt($('tl-when-t'), `Shows ${this.when(d, t).toLowerCase()}`); txt($('tl-when'), `${clock(Math.round(t.at / FPS))} to ${clock(Math.round(end / FPS))}`);
@@ -2912,9 +2998,10 @@ const editor = {
     const added = d.fresh.has(t.id) && !['hook', 'art'].includes(t.id); attr($('th-back'), 'data-off', !(t.turn || !added && (t.size !== 1 || !this.home(d, t))));
   },
   paintArt(d) {
+    show($('ed-ends'), d.view); if (d.view) for (const place in ENDING) { const el = $(ENDING[place]), text = this.endingOf(d, place); if (el.value !== text && !(document.activeElement === el && el.value.trim() === text.trim())) el.value = text; }
     const a = this.thing(d, 'art'); if (a) this.paintBack(d, a); $('ed-tools').inert = !a || a.layout === 'none'; show($('ed-tools'), a);
-    show($('ed-noart'), d.view && !a); show($('ed-newart'), d.view && !a); for (const id of ['ed-art-l', 'ed-layout', 'ed-mixed-l']) show($(id), a); show($('ed-from').parentElement, a); if (!a) return;
-    $('ed-from').inert = a.layout === 'none'; pick('ed-layout', a.layout === 'endcard' ? 'center' : a.layout /* the program's own big one, near the end */); $('ed-mixed').checked = a.mixed; show($('ed-start').children[1], d.view.drop_frame > 0);
+    show($('ed-noart'), d.view && !a); show($('ed-newart'), d.view && !a); for (const id of ['ed-art-l', 'ed-layout', 'ed-mixed-l', 'ed-soft-l']) show($(id), a); show($('ed-from').parentElement, a); if (!a) return;
+    $('ed-from').inert = a.layout === 'none'; pick('ed-layout', a.layout === 'endcard' ? 'center' : a.layout /* the program's own big one, near the end */); $('ed-mixed').checked = a.mixed; show($('ed-soft-l'), !['none', 'corner'].includes(a.layout)); $('ed-soft').checked = !!a.soft; show($('ed-start').children[1], d.view.drop_frame > 0);
     const src = thumbOf({ clip_id: 'artwork' }, videoOf(d.id)?.song_id); for (const img of all('#ed-layout img')) if (img.getAttribute('src') !== src) img.src = src;
     pick('ed-start', a.layout === 'none' ? '' : a.from == null || a.from === 0 ? 'start' : a.from === 'drop' ? 'drop' : a.at >= d.view.frames * 0.6 ? 'end' : '');
   },
@@ -2959,7 +3046,7 @@ const editor = {
     this.waves(); this.head();
   },
   paintParts(d) {
-    const { view } = d, one = view.beat * FPS, list = this.parts(d), end = view.frames, share = x => x / end * 100 + '%', part = d.tool === 'cuts' && this.sub.cuts === 'part' ? d.part : -1;
+    const { view } = d; if (view.one) return sync($('tl-speed'), ['one'], x => x, () => h('button', { class: 'tl-none', type: 'button', onclick: () => this.use('clips') }, 'One clip, no cuts')); const one = view.beat * FPS, list = this.parts(d), end = view.frames, share = x => x / end * 100 + '%', part = d.tool === 'cuts' && this.sub.cuts === 'part' ? d.part : -1;
     sync($('tl-speed'), [...list.map((p, i) => ({ ...p, i })), ...list.slice(1).map((p, i) => ({ edge: i, beat: p.beat }))], p => 'edge' in p ? `edge ${p.edge}` : p.i, p => 'edge' in p ? this.makeEdge(p.edge) : h('button', { class: 'tl-part', type: 'button', tabindex: 0 /* else Safari leaves it out */, 'data-i': p.i }, h('span', {}, h('b', {}, h('span'), h('i', {}, ' cuts')), h('small'))), (el, p) => {
       if ('edge' in p) {
         el.style.left = share(p.beat * one); attr(el, 'aria-valuemin', list[p.edge].beat + 1); attr(el, 'aria-valuemax', p.beat + list[p.edge + 1].beats - 1); attr(el, 'aria-valuenow', p.beat); attr(el, 'aria-valuetext', this.whereIs(d, p.beat));
@@ -2967,7 +3054,7 @@ const editor = {
       }
       const from = p.beat * one, to = Math.min(end, (p.beat + p.beats) * one), [b, small] = el.firstChild.children; el.style.left = share(from); el.style.width = `calc(${share(to - from)} - 2px)`; el.style.setProperty('--cuts-n', Math.max(1, p.beats / EACH[p.level]));
       attr(el, 'data-level', p.level); attr(el, 'data-sel', p.i === part); attr(el, 'aria-pressed', p.i === part ? 'true' : 'false'); txt(b.firstChild, LEVELS[p.level]); txt(small, p.name);
-      attr(el, 'aria-label', `${p.name ? p.name + ', ' : ''}${this.barsOf(p)}: ${LEVELS[p.level]} cuts`); attr(el, 'title', `${p.name ? p.name + ': ' : ''}${LEVELS[p.level]} cuts. Press to hear this part and to change it. Drag the edges to make it longer or shorter.`);
+      attr(el, 'aria-label', `${p.name ? p.name + ', ' : ''}${this.barsOf(p)}: ${LEVELS[p.level]} cuts`); attr(el, 'title', `${p.name ? p.name + ': ' : ''}${LEVELS[p.level]} cuts. Press to change this part. Drag the edges to make it longer or shorter.`);
     });
   },
   paintLanes(d) { // one row for each text, one for the artwork. Where there is nothing yet, the row says what it can do
@@ -3003,6 +3090,7 @@ const editor = {
       peek.key = key; const film = !art && h('video', { src: `/api/clips/${s.clip_id}/file`, '.muted': true, playsinline: true, preload: 'auto', onloadedmetadata: e => { e.target.currentTime = Number(slide.value); }, onerror: e => e.target.remove() });
       peek.replaceChildren(h('img', { src: thumbOf(s, song), alt: '', onerror: e => { e.target.style.visibility = 'hidden'; } }), ...film ? [film] : []);
     }
+    show($('tl-one'), d.view.one || !art); txt($('tl-one').lastElementChild, d.view.one ? 'Many clips instead' : 'Use it for the whole video');
     show($('tl-move-l'), !art); slide.disabled = room < 0.1; slide.max = room.toFixed(2); if (!d.soon.move && !d.sending) slide.value = s.src_start; fill(slide);
     attr(slide, 'aria-valuetext', `${Number(slide.value).toFixed(1)} seconds into the clip`); attr($('tl-move-l'), 'title', room < 0.1 && 'This clip is not longer than the place it has here');
     show($('tl-into-l'), i > 0); if (!d.sending) pick('tl-into', s.into || 'cut');
@@ -3037,7 +3125,7 @@ const editor = {
   time(d, id, first, end, whole) { // where a text or the artwork comes in and goes away. The start, the end and the drop are kept as that, so they still fit when the video changes
     const { frames, drop_frame: drop } = d.view, was = this.thing(d, id); if (whole) { const long = end - first; first = between(0, first, frames - long); end = first + long; }
     else if (first !== was.at) first = between(0, first, end - SHORTEST); else end = between(first + SHORTEST, end, frames);
-    const set = {}; if (first !== was.at) set.from = first <= 0 ? null : first === drop ? 'drop' : first; if (end !== was.at + was.frames) set.to = end >= frames ? null : end === drop ? 'drop' : end;
+    const set = {}; if (first !== was.at) set.from = first <= 0 ? null : first === drop ? 'drop' : was.pos in ENDING && first === this.thing(d, 'art')?.at ? 'art' : first; if (end !== was.at + was.frames) set.to = end >= frames ? null : end === drop ? 'drop' : end;
     if (Object.keys(set).length) { this.touch(d, id === 'art' ? 'art' : 'words'); this.put(d, id, set); }
   },
   choose(i, keys) { const s = this.d.view?.segments[i]; if (!s) return; this.d.before = null; this.seek(s.at / FPS + 0.02); this.use('clips', i); if (keys) $('tl-pics').children[i]?.focus({ preventScroll: true }); },
@@ -3054,21 +3142,32 @@ const editor = {
 
   /* ----- the song ----- */
   slice(d) { // the piece of the song that is in the video, the way it was pressed last
-    const { view } = d, a = songOf(videoOf(d.id)?.song_id)?.analysis, one = (a?.beat || view.beat) * 4, seconds = this.long(d), long = seconds / one, late = Math.floor((view.drop_frame || 0) / FPS / one + 0.01); let bar = d.start ?? view.start_bar;
+    const { view } = d, a = songOf(videoOf(d.id)?.song_id)?.analysis, one = (a?.beat || view.beat) * 4, seconds = this.long(d), long = seconds / one, late = Math.floor((view.drop_frame || 0) / FPS / one + 0.01); let bar = (d.start ?? view.start_bar) - (d.trial?.by || 0); // the drop comes later when the video starts earlier in the song
     if (d.long != null) { // another length can need another start: never one that loses the drop, or runs out of the song. Like _start_for() and _last_start() in postman/planner.py
       if (d.start == null && late > long * 2 / 3) bar += late - Math.max(1, Math.floor(Math.min(8, Math.max(2, 0.4 * long + 0.3), long * 2 / 3 + 1e-9)));
       if (a) bar = between(0, bar, Math.max(0, Math.floor((a.duration - a.first_downbeat - seconds) / one + 0.001)));
     }
-    const from = bar === view.start_bar && view.start != null ? view.start : (a?.first_downbeat || 0) + bar * one;
+    const from = d.trial && view.start != null ? view.start - d.trial.by * one : bar === view.start_bar && view.start != null ? view.start : (a?.first_downbeat || 0) + bar * one;
     return { a, one, bar, seconds, from, to: from + seconds, drop: (a?.drops || []).find(t => t >= from - 0.05 && t < from + seconds) };
   },
   waves() { // the song in its row. It goes along while another start is being picked
     const d = this.d, view = d?.view, el = $('tl-wave'); if (!view || !el.clientWidth) return;
-    const { a, bar, from, to, drop } = this.slice(d), frame = (d.start ?? d.long) == null ? view.drop_frame : drop == null ? null : (drop - from) * FPS, share = (frame || 0) / view.frames;
-    const sig = [d.id, bar, view.frames, frame, el.clientWidth, el.clientHeight, devicePixelRatio].join(); // drawn again only when something about it changed
-    if (d.drawn !== sig) { d.drawn = sig; drawCut(el, { ...view, drop_frame: frame }, a, from); }
-    show($('tl-drop'), frame != null); $('tl-drop').t = frame / FPS; $('tl-drop').style.left = share * 100 + '%'; attr($('tl-drop'), 'data-late', share > 0.9); txt($('n-times'), a ? `${clock(from)} to ${clock(to)}` : '');
+    const { a, bar, from, to, drop } = this.slice(d), frame = (d.start ?? d.long) == null ? view.drop_frame == null ? null : view.drop_frame + Math.round(this.moved(d)) : drop == null ? null : (drop - from) * FPS, share = (frame || 0) / view.frames, fade = this.fades(d);
+    const sig = [d.id, bar, view.frames, frame, fade.in, fade.out, el.clientWidth, el.clientHeight, devicePixelRatio].join(); // drawn again only when something about it changed
+    if (d.drawn !== sig) { d.drawn = sig; drawCut(el, { ...view, drop_frame: frame, fade }, a, from); }
+    show($('tl-drop'), frame != null); $('tl-drop').t = frame / FPS; $('tl-drop').style.left = share * 100 + '%'; attr($('tl-drop'), 'data-late', share > 0.9); if (frame != null) this.paintTag(d, frame); txt($('n-times'), a ? `${clock(from)} to ${clock(to)}` : '');
     attr(el, 'aria-valuemax', Math.round(this.seconds(d)));
+  },
+  paintTag(d, frame) { // the DROP on the wave
+    const tag = $('tl-drop'), free = this.slides(d), [least, most] = d.view.slide || [0, 0], by = d.trial?.by || 0; attr(tag, 'data-free', free); attr(tag, 'data-on', !!d.trial); attr(tag, 'title', free ? 'Drag it to move the drop' : null);
+    attr(tag, 'aria-valuemin', least); attr(tag, 'aria-valuemax', most); attr(tag, 'aria-valuenow', by); attr(tag, 'aria-valuetext', `${(frame / FPS).toFixed(1)} seconds in`); attr(tag, 'aria-readonly', free ? null : 'true');
+  },
+  paintTrial(d) { // the rows go along with the drop, and the question takes the place of the tools
+    const { trial, view } = d, row = $('tl-in'), ask = !!trial?.ask && !trial.sent, by = trial?.by || 0; attr(row, 'data-trial', !!trial); row.style.setProperty('--by', trial ? `${this.moved(d) / view.frames * 100}%` : '0%');
+    show($('ed-ask'), ask); show($('ed-bar'), !ask); if (!view) return; for (const el of [$('ed-things'), $('tl-pics')]) if (el.inert !== !!trial) el.inert = !!trial;
+    txt($('ed-gap').firstChild, view.one ? 'The clip goes on here' : 'New clips go here'); if (!ask) return;
+    txt($('dr-say').firstChild, by ? `The drop comes ${plural(Math.abs(by), 'bar')} ${by > 0 ? 'later' : 'earlier'}` : 'The drop is where it was'); txt($('dr-say').lastChild, !by ? '' : view.one ? 'Everything else goes with it' : `New clips fill the ${by > 0 ? 'start' : 'end'}`);
+    $('dr-early').disabled = by <= view.slide[0]; $('dr-late').disabled = by >= view.slide[1];
   },
   paintSong(d) { // the whole song, with the piece that is in the video as a window over it
     if (d.tool !== 'song' || !d.view) return; const { a, bar, seconds, from, to, drop } = this.slice(d), { view } = d, el = $('ed-song'), { g, w, H } = canvas(el); if (!w || !a) return;
@@ -3085,6 +3184,7 @@ const editor = {
     attr(el, 'aria-valuemax', view.last_start_bar); attr(el, 'aria-valuenow', bar); attr(el, 'aria-valuetext', `${words}. ${news}`); $('sg-early').disabled = bar <= 0; $('sg-late').disabled = bar >= view.last_start_bar;
     const now = seconds, most = view.most_seconds ?? 60, one = LENGTHS.find(s => Math.abs(s - now) < 0.05), other = d.other || one == null;
     pick('ed-len', other ? 'other' : String(one)); for (const r of all('input[name=ed-len]')) r.disabled = Number(r.value) > most + 0.05; show($('ed-secs-l'), other);
+    const fade = this.fades(d); for (const its of ['in', 'out']) { const el = $('fd-' + its), say = fade[its] ? `${fade[its]} s` : 'Off'; if (el.value !== String(fade[its])) el.value = fade[its]; fill(el); txt($(`fd-${its}-t`), say); attr(el, 'aria-valuetext', say); }
     $('ed-secs').max = Math.min(60, Math.floor(most)); if (document.activeElement !== $('ed-secs')) $('ed-secs').value = Math.round(now * 10) / 10;
   },
   songHead(d) { $('sg-head').style.left = `${between(0, d.at / this.slice(d).seconds * 100, 100)}%`; },
@@ -3148,7 +3248,8 @@ function drawCut(el, view, a, from) {
   let top = 0.05; const peak = px => { const t = from + px / w * view.frames / FPS; return wave[Math.floor(t / (a?.duration || 1) * wave.length)] || 0; };
   for (let px = 0; px < w; px += step) top = Math.max(top, peak(px));
   for (let n = 0; n * bar < view.frames - 1; n++) { g.fillStyle = '#3b3f4b'; g.fillRect(x(n * bar), 0, 1, H); }
-  for (let px = 0; px < w; px += step) { const y = Math.max(1, peak(px) / top * (mid - (low ? 3 : 16))); g.fillStyle = view.drop_frame != null && px >= x(view.drop_frame) ? '#c9c6bd' : '#7b8090'; g.fillRect(px + 1, mid - y, step - 1.5, y * 2); }
+  for (let px = 0; px < w; px += step) { const y = Math.max(1, peak(px) / top * louder(view.fade || { in: 0, out: 0 }, px / w * view.frames / FPS, view.frames / FPS) * (mid - (low ? 3 : 16))); g.fillStyle = view.drop_frame != null && px >= x(view.drop_frame) ? '#c9c6bd' : '#7b8090'; g.fillRect(px + 1, mid - y, step - 1.5, y * 2); }
+  const long = view.frames / FPS; for (const [from, to] of [[0, view.fade?.in || 0], [long - (view.fade?.out || 0), long]]) if (to > from) { const a = x(from * FPS), z = x(to * FPS), up = !from; g.fillStyle = '#3f5a8a55'; g.fillRect(a, 0, z - a, H); g.strokeStyle = '#9db8ea'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(a, up ? H : 1); g.lineTo(z, up ? 1 : H); g.stroke(); } // how the music comes up and goes away
   g.font = '600 11px system-ui'; const every = view.frames / FPS > 32 ? 10 : 5; // seconds, for whoever thinks in those
   for (let t = every; t * FPS < view.frames - 20; t += every) if (view.drop_frame == null || Math.abs(x(t * FPS) - x(view.drop_frame) - 20) > 44) { const text = `${t} s`, wide = g.measureText(text).width + 8; g.fillStyle = '#121419e0'; g.fillRect(x(t * FPS) - wide / 2, 0, wide, 14); g.fillStyle = '#b7b9c2'; g.fillText(text, x(t * FPS) - wide / 2 + 4, 11); }
   if (view.drop_frame != null) { g.fillStyle = HOT; g.fillRect(x(view.drop_frame) - 1, 0, 2, H); }
@@ -3156,8 +3257,8 @@ function drawCut(el, view, a, from) {
 
 // Pressed a few times in a row, every press counts. They reach the program one after the other.
 const quick = (id, work) => { $(id).onclick = e => { const { d } = editor; clearError($(id)); Promise.resolve(work(d, e)).catch(e => editor.tell(d, id, e)); }; };
-quick('ed-undo', async d => { if (Object.keys(d.soon).length || editor.unsent(d).length) await editor.rush(d); return editor.change(d, { undo: true }); }); // what was moved a moment ago is a step of its own
-for (const id of ['ed-new', 'ed-new2']) quick(id, d => { editor.menu(false); return editor.change(d, { flow: 'other', clips: 'other' }); });
+quick('ed-undo', async d => { if (d.trial) return editor.dropBack(d); if (Object.keys(d.soon).length || editor.unsent(d).length) await editor.rush(d); return editor.change(d, { undo: true }); }); // what was moved a moment ago is a step of its own
+for (const id of ['ed-new', 'ed-new2']) quick(id, d => { editor.menu(false); return editor.change(d, { ...!d.view.one && { flow: 'other' }, clips: 'other' }); }); // a video with a single clip gets another one
 on('ed-again', () => remix(editor.d.id));
 on('ed-del', async () => {
   editor.menu(false); const { d } = editor, { id } = d, list = setOf(id), i = list.findIndex(v => v.id === id), then = list[i + 1] || list[i - 1];
@@ -3175,52 +3276,68 @@ for (const b of all('[data-share]')) b.onclick = () => run(b, () => editor.share
 
 /* the tools: a press opens one, the same press again closes it. The names of the rows are the same buttons once more */
 for (const b of all('#r-edit [data-tool]')) b.onclick = e => {
-  const { d } = editor, its = b.dataset.tool; if (d.tool === its) return editor.done(!e.detail); editor.use(its); if (!e.detail) $('ed-panel').focus({ preventScroll: true }); // with the keyboard you go on inside
+  const { d } = editor, its = b.dataset.tool; if (its === 'text' && d.view) return newText(b, d, e); if (d.tool === its) return editor.done(!e.detail); editor.use(its); if (!e.detail) $('ed-panel').focus({ preventScroll: true }); // with the keyboard you go on inside
 };
 $('ed-done').onclick = $('tl-done').onclick = e => editor.done(!e.detail);
 for (const its in editor.sub) for (const r of all(`input[name=sub-${its}]`)) r.onchange = () => { editor.sub[its] = r.value; editor.paint(); };
+for (const b of all('.ed-flip')) b.onclick = () => { editor.sub.text = b.dataset.flip; editor.paint(); $('ed-words').querySelector(`[data-in=${b.dataset.flip}] > .ed-flip`).focus({ preventScroll: true }); };
 for (const r of all('#r-edit input[type=range]')) r.addEventListener('input', () => fill(r));
 
 /* text and artwork */
 let inBox = 'hook'; // the text that is in the box: a press on another one changes that before the box hears that it was left
 $('ed-hook').oninput = e => {
-  const { d } = editor, id = inBox = d.words; d.retry = 0; if (d.fresh.has(id)) { editor.stand(d, id); d.lodging = id; } editor.touch(d, 'words'); editor.put(d, id, { text: e.target.value }); editor.later(d, 'text ' + id, 'ed-hook', 700, () => editor.sendText(d, id)); editor.say();
+  const { d } = editor, id = inBox = d.words; if (d.adding) return; /* its text is on its way, and gets these words then */ d.retry = 0; if (d.fresh.has(id)) { editor.stand(d, id); d.lodging = id; } editor.touch(d, 'words'); editor.put(d, id, { text: e.target.value }); editor.later(d, 'text ' + id, 'ed-hook', 700, () => editor.sendText(d, id)); editor.say();
 };
-$('ed-hook').onfocus = () => { const { d } = editor; inBox = d.words; d.stood = null; editor.bring(d, d.words); };
+$('ed-hook').onfocus = () => { const { d } = editor; if (d.adding) return; inBox = d.words; d.stood = null; editor.bring(d, d.words); };
 // Leaving a box is as good as a pause in typing.
 $('ed-hook').onblur = () => {
   const { d } = editor; if (!d) return; d.soon['text ' + inBox]?.send().catch(e => editor.tell(d, 'ed-hook', e));
 };
 radios($('ed-style'), 'ed-style', Object.entries(LOOKS).map(([k, name]) => [k, h('img', { alt: '', 'data-style': k }), h('b', { class: 'sr' }, name)]), style => editor.restyle({ style }));
+radios($('ed-anim'), 'ed-anim', Object.entries(MOVES), anim => { // shown once, right away. The letters and the words first have to be measured
+  const { d } = editor, id = d.words, sent = editor.restyle({ anim }), look = () => d === editor.d && d.words === id && editor.showOff(d, id); if (['type', 'words'].includes(anim)) sent.then(look); else look();
+});
 radios($('ed-ink'), 'ed-ink', [['', 'Auto'], ...Object.entries(INKS).map(([k, name]) => [k, h('b', { class: 'sr' }, name)])], ink => editor.restyle({ color: ink || null }));
 for (const r of all('#ed-style input')) attr(r.parentElement, 'title', LOOKS[r.value]);
 for (const r of all('#ed-ink input')) { attr(r.parentElement, 'title', INKS[r.value] || 'The colour of the style'); if (r.value) r.nextElementSibling.style.background = r.value; }
 editor.restyle = async set => {
   const { d } = editor, id = d.words; editor.stand(d, id); editor.touch(d, 'words'); editor.bring(d, id); editor.put(d, id, set);
-  if ('style' in set && d.fresh.has(id) && editor.wordsOf(d, id).trim()) { // another look can be five times as high
+  if ('style' in set && d.fresh.has(id)) { // another look can be five times as high
     const look = editor.thing(d, id); d.finding++; const own = await editor.sizeOf(look); d.finding--;
     const now = editor.thing(d, id); if (now && editor.shape(now) === editor.shape(look)) { editor.lodge(d, id, own); clearTimeout(d.soon['text ' + id]?.timer); delete d.soon['text ' + id]; } // typed on in the meantime: then it is measured again anyway
   }
-  editor.now(d, id, 'ed-style');
+  return editor.now(d, id, 'ed-style');
 };
-for (const id of ['ed-add', 'tl-add']) quick(id, async (d, e) => {
-  if (d.adding || e.detail > 1) return; d.adding = true; // a double press is one text, also when the first one is there already
-  if (document.activeElement === $('ed-hook')) $('ed-hook').blur(); // it still has the words of another text in it
-  let early = ''; const keep = e => { // whoever types at once is faster than the program. Every key is for the new text, so none of them moves or deletes the one before
-    if (e.metaKey || e.ctrlKey || !/^(.|Backspace|Delete|Enter|Tab|Escape|Home|End|PageUp|PageDown|Arrow\w+)$/u.test(e.key)) return; e.preventDefault(); e.stopPropagation();
-    if (e.key === 'Backspace') early = [...early].slice(0, -1).join(''); else if ([...e.key].length === 1) early += e.key;
-  }; document.addEventListener('keydown', keep, true);
-  try { await addText(d); } finally { d.adding = false; document.removeEventListener('keydown', keep, true); }
-  const box = $('ed-hook'); if (early && d === editor.d && document.activeElement === box) { box.setRangeText(early, 0, box.value.length, 'end'); box.dispatchEvent(new Event('input', { bubbles: true })); }
-});
+// Text at the bottom, the name of the row, + and Add text all do the same: a new text where the line is, with the box ready to type in. A text that is there already is changed by pressing it.
+function newText(from, d, e) {
+  if (d.adding || e.detail > 1) return; // a double press is one text
+  if (d.tool === 'text' && !editor.wordsOf(d).trim()) { if (from.dataset.tool) return editor.done(!e.detail); return $('ed-hook').focus({ preventScroll: true }); } // nothing was typed in the last one yet
+  if (editor.full(d)) { editor.use('text'); return toast(`A video can have ${MORE_TEXTS + 1} texts. Delete one first.`); }
+  clearError(from); addText(d).catch(x => editor.tell(d, 'ed-hook', x));
+}
+for (const id of ['ed-add', 'tl-add']) $(id).onclick = e => newText($(id), editor.d, e);
 async function addText(d) {
-  const arrived = async there => { while (d === editor.d && d.sending && !there()) await new Promise(ok => setTimeout(ok, 30)); }; // while another change is still on its way, its own answer does not count yet. The box would write into the first text
-  const empty = !editor.wordsOf(d, 'hook').trim(), now = editor.thing(d, empty ? 'hook' : d.words), one = d.view.beat * FPS, line = Math.floor(editor.frame(d) / one) * one, from = line < FPS || line > d.view.frames - 2 * FPS ? null : Math.round(line);
-  editor.stop(); if (empty) { await editor.change(d, { text: 'hook', set: { text: 'Your text' } }); editor.touch(d, 'words'); await arrived(() => editor.wordsOf(d, 'hook').trim()); if (d === editor.d) editor.type('hook', true); return; } // the first one was only empty
-  const look = { text: 'Your text', style: now.style, color: now.color }, own = await editor.sizeOf({ ...look, pos: 'top' }), had = (d.next || d.view).texts.map(t => t.id), { set, moves } = editor.berth(d, null, own);
-  for (const [id, to] of moves) { editor.put(d, id, to, true); d.fresh.add(id); editor.now(d, id, 'ed-add'); }
-  const view = await editor.change(d, { text: 'new', set: { ...look, ...set, from } }), fresh = view.texts.find(t => !had.includes(t.id)); if (!fresh) return;
-  d.fresh.add(fresh.id); editor.touch(d, 'words'); await arrived(() => editor.exists(d, fresh.id)); if (d === editor.d && editor.exists(d, fresh.id)) editor.type(fresh.id, true);
+  const { view } = d, box = $('ed-hook'), { frames, drop_frame: drop } = view, n = editor.frame(d), first = n < 2 ? 0 : Math.min(n, Math.max(0, frames - FPS)), art = view.art && editor.thing(d, 'art');
+  const most = art && !['none', 'corner'].includes(art.layout) && art.at >= first + FPS ? art.at : frames, empty = !editor.wordsOf(d, 'hook').trim(), whole = empty && !first; // up to where the big artwork comes. The very first one stays that long, any other for three seconds
+  const last = whole || first + 3 * FPS > most - FPS ? most : first + 3 * FPS, name = x => x === drop ? 'drop' : x, time = { from: first ? name(first) : null, to: last < frames ? name(last) : null };
+  const now = [editor.thing(d, d.words), editor.thing(d, 'hook')].find(t => t && !(t.pos in ENDING)), look = { style: now.style, color: now.color }, had = (d.next || view).texts.map(t => t.id);
+  const arrived = async there => { while (d === editor.d && d.sending && !there()) await new Promise(ok => setTimeout(ok, 30)); }; // while another change is still on its way, its own answer does not count yet
+  editor.stop(); if (document.activeElement === box) box.blur(); // it still has the words of another text in it
+  d.adding = true; let id = 'hook';
+  try {
+    editor.use('text', d.words, true); box.value = ''; box.focus({ preventScroll: true }); // inside the press, or a phone does not bring its keyboard. Whoever types at once is faster than the program
+    if (empty) await editor.change(d, { text: id, set: { ...time, x: null, y: null, size: 1, turn: 0 } });
+    else {
+      const own = await editor.sizeOf({ ...look, text: YOURS, pos: 'top' }), { set, moves } = editor.berth(d, null, own, true, [first, last]);
+      for (const [other, to] of moves) { editor.put(d, other, to, true); d.fresh.add(other); editor.now(d, other, 'ed-add'); }
+      const now = await editor.change(d, { text: 'new', set: { ...look, text: '', ...set, ...time } }); id = now.texts.find(t => !had.includes(t.id))?.id;
+      d.fresh.add(id); await arrived(() => editor.exists(d, id));
+    }
+    editor.touch(d, 'words'); if (d === editor.d && d.tool === 'text') d.words = id; // before anything is painted: the box is about this one now
+  } finally { d.adding = false; }
+  if (d !== editor.d || !editor.exists(d, id)) return; const typed = box.value.trim() ? box.value : '', here = document.activeElement === box;
+  if (d.tool !== 'text') { if (!typed && id !== 'hook') await editor.takeOff(id); return; } // closed again in the meantime
+  if (typed) editor.put(d, id, { text: typed }); editor.use('text', id, true); inBox = id; if (here) box.focus({ preventScroll: true }); if (typed) box.dispatchEvent(new Event('input', { bubbles: true }));
 }
 const nearEnd = view => { const bar = view.beat * FPS * 4, from = Math.max(view.frames * 0.75, ((view.drop_frame || 0) + view.frames) / 2); return Math.round(Math.max(0, Math.min(Math.round(from / bar), Math.floor(view.frames / bar) - 1)) * bar); }; // the last quarter, and never before half of the drop was seen
 editor.artwork = set => {
@@ -3230,7 +3347,13 @@ editor.artwork = set => {
 };
 radios($('ed-layout'), 'ed-layout', Object.entries(LAYOUTS).map(([k, name]) => [k, h('i', { 'data-l': k }, k !== 'none' && h('img', { alt: '' })), name]), layout => editor.artwork({ layout }));
 radios($('ed-start'), 'ed-start', [['start', 'At the start'], ['drop', 'At the drop'], ['end', 'Near the end']], at => editor.artwork({ from: at === 'start' ? null : at === 'drop' ? 'drop' : nearEnd(editor.d.view), to: null }));
-$('ed-mixed').onchange = e => editor.artwork({ mixed: e.target.checked });
+$('ed-mixed').onchange = e => editor.artwork({ mixed: e.target.checked }); $('ed-soft').onchange = e => editor.artwork({ soft: e.target.checked });
+for (const place in ENDING) { // the words of the ending are texts like the others. Until there is one, the program makes it out of what is typed here
+  const el = $(ENDING[place]), its = d => { const t = d.view.texts.find(t => t.pos === place); return t ? 'text ' + t.id : 'ending'; };
+  el.oninput = () => { const { d } = editor, key = its(d), id = key.replace('text ', ''); d.retry = 0; editor.touch(d, 'words'); editor.put(d, id, id === 'ending' ? { [place]: el.value } : { text: el.value }); editor.later(d, key, el.id, 700, () => editor.send(d, id)); editor.say(); };
+  el.onfocus = () => editor.d.view?.art && editor.bring(editor.d, 'art'); el.onblur = () => { const { d } = editor; for (const key of d ? [its(d), 'ending'] : []) d.soon[key]?.send().catch(x => editor.tell(d, el.id, x)); };
+  el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } };
+}
 $('ed-artfile').onchange = async e => {
   const file = e.target.files[0], { d } = editor, words = $('ed-newart').lastElementChild; e.target.value = ''; if (!file) return;
   const form = new FormData(); form.append('file', file); txt(words, 'Adding it'); clearError($('ed-newart'));
@@ -3288,7 +3411,7 @@ const line = (id, side, at) => { show($(id), at != null); if (at != null) $(id).
 function letGo() { hand = null; line('ln-x'); line('ln-y'); attr($('r-edit'), 'data-hand', null); }
 const two = () => { const [a, b] = hand.touches.values(); return { far: Math.hypot(a.x - b.x, a.y - b.y) || 1, lean: Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
 $('ed-stamp').addEventListener('pointerdown', e => {
-  const { d } = editor; if (e.button || !d?.view || onCalendar(videoOf(d.id))) return;
+  const { d } = editor; if (e.button || !d?.view || d.trial || onCalendar(videoOf(d.id))) return;
   if (e.pointerType === 'touch' && !hand) {
     const id = editor.held(d), at = { x: e.clientX, y: e.clientY };
     if (first && id && editor.onTop(id)?.box) {
@@ -3340,7 +3463,7 @@ $('ed-stamp').addEventListener('gesturestart', e => { e.preventDefault(); grown 
 $('ed-stamp').addEventListener('gesturechange', e => { e.preventDefault(); if (hand) return; const turn = Math.abs(e.rotation) > 8 ? e.rotation - leaned : 0; pinchIt(e, e.scale / grown, turn); grown = e.scale; if (turn) leaned = e.rotation; });
 for (const [id, how] of [['th-less', t => ({ size: t.size / 1.1 })], ['th-more', t => ({ size: t.size * 1.1 })], ['th-left', t => ({ turn: t.turn - 5 })], ['th-right', t => ({ turn: t.turn + 5 })]]) $(id).onclick = () => { const { d } = editor, it = editor.held(d); if (it) editor.nudge(it, how); };
 $('th-back').onclick = () => { // the first text and the artwork have a place of their own. One that was added goes under the others again
-  const { d } = editor, id = editor.held(d); if (!id) return; if (['hook', 'art'].includes(id)) return editor.nudge(id, () => ({ x: null, y: null, size: 1, turn: 0 }));
+  const { d } = editor, id = editor.held(d); if (!id) return; if (['hook', 'art'].includes(id) || editor.thing(d, id).pos in ENDING) return editor.nudge(id, () => ({ x: null, y: null, size: 1, turn: 0 }));
   const { style, base } = editor.thing(d, id), own = { w: base.w / base.size, h: base.h / base.size, style }; editor.nudge(id, () => ({ ...editor.berth(d, id, own, true).set, turn: 0 })); d.fresh.add(id);
 };
 quick('th-off', d => editor.takeOff(d.words));
@@ -3377,6 +3500,7 @@ for (const r of all('#tl-level input')) attr(r.nextElementSibling, 'data-level',
 $('tl-split').onclick = () => { const { d } = editor, i = d.part, beat = editor.splitAt(d), list = editor.parts(d).map(p => ({ ...p })), p = list[i]; if (beat == null) return; list.splice(i, 1, { ...p, beats: beat - p.beat, own: true }, { ...p, beat, beats: p.beat + p.beats - beat, own: true }); d.part = i + 1; if (!editor.playing) editor.seek(beat * d.view.beat + 0.001); editor.names(d, list); editor.now(d, 'sections', 'tl-split'); editor.closeUp(d); };
 $('tl-join').onclick = () => { const { d } = editor, i = d.part, list = editor.parts(d).map(p => ({ ...p })), [next] = list.splice(i + 1, 1); if (!next) return; Object.assign(list[i], { beats: list[i].beats + next.beats, own: true }); editor.names(d, list); editor.now(d, 'sections', 'tl-join'); };
 const segment = () => editor.d.clip;
+quick('tl-one', d => editor.change(d, d.view.one ? { flow: 'other' } : { flow: 'one', clip_id: d.view.segments[segment()].clip_id }));
 quick('tl-other', d => editor.change(d, { segment: segment(), clip: 'other' }));
 $('tl-before').onclick = () => editor.choose(segment() - 1); $('tl-after').onclick = () => editor.choose(segment() + 1);
 radios($('tl-into'), 'tl-into', Object.entries(COMES_IN), (into, el) => { const { d } = editor, at = d.view.segments[segment()].at / FPS; editor.set(el, { segment: segment(), into }); editor.hear(Math.max(0, at - 1), { until: Math.min(at + 1.5, editor.long(d)) }); }); // from just before it, or there is nothing to see
@@ -3397,17 +3521,20 @@ for (const [id, set] of [
   ['tw-from', (t, n, drop) => ({ from: n <= 0 ? null : n === drop ? 'drop' : n, ...n >= t.at + t.frames - SHORTEST && { to: null } })], ['tw-to', (t, n, drop) => ({ to: n === drop ? 'drop' : n, ...n <= t.at + SHORTEST && { from: null } })],
   ['tw-drop', () => ({ to: 'drop', from: null })], ['tw-late', () => ({ from: 'drop', to: null })], ['tw-all', () => ({ from: null, to: null })]]) $(id).onclick = () => { const { d } = editor; atLine(d, set); editor.now(d, d.words, id); };
 $('tl-play').onclick = $('ed-big').onclick = () => editor.toggle();
-$('tl-drop').onclick = e => slid && e.detail || editor.playFrom(e.currentTarget.t + 0.001); // a finger that slides along may well have started on it
+$('tl-drop').onclick = e => { if (slid && e.detail || !editor.d.view) return; editor.d.before = null; editor.seek(e.currentTarget.t + 0.001); };
+$('tl-drop').onkeydown = e => { const { d } = editor, by = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -1, ArrowUp: 1 }[e.key]; if (!by || !editor.slides(d)) return; e.preventDefault(); editor.tryDrop(d, (d.trial?.by || 0) + by, true); };
+for (const [id, by] of [['dr-early', -1], ['dr-late', 1]]) $(id).onclick = () => { const { d } = editor; editor.tryDrop(d, d.trial.by + by, true); };
+$('dr-play').onclick = () => { const { d } = editor; if (editor.playing) editor.stop(); else editor.playFrom(Math.max(0, $('tl-drop').t - 12 * d.view.beat)); }; // three bars of build-up, and then the drop
+$('dr-back').onclick = () => editor.dropBack(editor.d); $('dr-use').onclick = () => { const { d } = editor; editor.useDrop(d).catch(e => editor.tell(d, 'tl-play', e)); };
 $('tl-jump').oninput = e => { const { d } = editor; editor.seek(e.target.value / 1000 * editor.long(d)); };
 const film = $('ed-video');
-const playButtons = () => { const [name, icon] = editor.playing ? ['Stop', '#i-stop'] : ['Play', '#i-play']; for (const id of ['tl-play', 'ed-big']) { attr($(id), 'aria-label', name); $(id).querySelector('use').setAttribute('href', icon); } txt($('tl-play').lastElementChild, $('tl-play').hasAttribute('data-wait') ? 'Making it' : name); };
+const playButtons = () => { const [name, icon] = editor.playing ? ['Stop', '#i-stop'] : ['Play', '#i-play']; for (const id of ['tl-play', 'ed-big', 'dr-play']) { attr($(id), 'aria-label', name); $(id).querySelector('use').setAttribute('href', icon); } txt($('dr-play').lastElementChild, name); txt($('tl-play').lastElementChild, $('tl-play').hasAttribute('data-wait') ? 'Making it' : name); };
 const eachPicture = (_, { mediaTime }) => { editor.shown = mediaTime; film.requestVideoFrameCallback(eachPicture); };
 film.requestVideoFrameCallback?.(eachPicture);
 film.onplay = () => { if (!film.seeking) show($('ed-still'), false); editor.last_t = film.currentTime; if (!editor.on && editor.d && !film.paused) { editor.begin(editor.d, film.currentTime, null); editor.on.film = true; } }; // begun with a key for music
 film.onpause = () => {
   editor.toLine();
-  const { on, d } = editor; if (!on?.film || film.ended || !film.paused || film.readyState < 2) return;
-  if (performance.now() - on.over < 700 && editor.sing(d, film.currentTime)) { on.noFilm = film.muted = true; film.play().catch(() => {}); return; } // Safari stops a video that it does not want to be heard: then the song has the sound to the end
+  const { on } = editor; if (!on?.film || film.ended || !film.paused || film.readyState < 2) return;
   editor.stop(); // that same key, or headphones that were pulled out
 };
 film.onended = () => { if (editor.on?.film) editor.finished(); };
@@ -3423,7 +3550,7 @@ film.ontimeupdate = () => { editor.toLine(); // only what really played counts a
 film.onseeked = () => { const { d } = editor; if (!d) return; editor.last_t = film.currentTime; if (d.want != null) { const t = d.want; d.want = null; if (Math.abs(t - film.currentTime) > 0.01) { film.currentTime = t; return; } } show($('ed-still'), false); if (d.sliding) editor.peekCover(); editor.paintGrades(d); editor.paintTint(d); };
 film.onerror = () => { const { d } = editor; if (editor.on?.film) editor.stop(); if (d?.source && film.getAttribute('src') && !making(videoOf(d.id))) complain($('ed-big'), "This video won't play here. Press New version to make it again."); };
 
-// A press on the song plays from there. Keep the button down to slide along, that is silent. A finger scrolls instead on the other rows. Edges and blocks are dragged.
+// A press on the rows only puts the line there. When it plays, it goes on from there. Keep the button down to slide along. A finger scrolls instead on the rows under the song. The drop, edges and blocks are dragged.
 const placeAt = e => { const r = $('tl-in').getBoundingClientRect(); return (e.clientX - r.left) / r.width * editor.d.view.frames / FPS; };
 let sliding = false, slid = false, pressedAt = 0, pull = null; // slid: the hand moved since it pressed, further than an unsteady one does. pull: an edge or a block that the hand holds
 const isMac = /Mac/.test(navigator.platform);
@@ -3436,19 +3563,20 @@ function magnet(d, n, free) {
 function tip(d, n, say) { const el = $('tl-tip'), share = n / d.view.frames; show(el, true); el.style.left = share * 100 + '%'; attr(el, 'data-late', share > 0.85); txt(el.firstChild, say || `${(n / FPS).toFixed(1)} s`); }
 $('tl-in').addEventListener('pointerdown', e => {
   slid = false; pressedAt = e.clientX;
-  const { d } = editor; if (e.button || e.ctrlKey && isMac || !d?.view) return; const edge = e.target.closest('.tl-edge'), bar = e.target.closest('.tl-bar'), end = e.target.closest('.tl-grab')?.dataset.end, touch = e.pointerType === 'touch', locked = onCalendar(videoOf(d.id));
+  const { d } = editor; if (e.button || e.ctrlKey && isMac || !d?.view) return; const edge = e.target.closest('.tl-edge'), bar = e.target.closest('.tl-bar'), end = e.target.closest('.tl-grab')?.dataset.end, touch = e.pointerType === 'touch', locked = onCalendar(videoOf(d.id)), tag = e.target.closest('.tl-drop');
+  if (tag && editor.slides(d)) { e.preventDefault(); tag.setPointerCapture(e.pointerId); tag.focus({ preventScroll: true }); clearError($('tl-in')); pull = { d, key: 'drop', at: placeAt(e) * FPS, was: d.trial, by: d.trial?.by || 0, pointer: e.pointerId, x: e.clientX }; return; }
   if ((edge || bar && !(touch && !end && editor.held(d) !== bar.dataset.id)) && !locked) {
     e.preventDefault(); const at = placeAt(e) * FPS, one = d.view.beat * FPS, i = Number(edge?.dataset.edge); (edge || bar).setPointerCapture(e.pointerId); clearError($('tl-in'));
     pull = edge ? { d, key: 'sections', i, off: at - editor.parts(d)[i + 1].beat * one, was: d.mine.sections } : { d, key: bar.dataset.id, end, t: editor.thing(d, bar.dataset.id), at }; pull.pointer = e.pointerId; pull.x = e.clientX;
     (edge || bar).focus({ preventScroll: true });
-  } else if (e.target === $('tl-wave') || (touch ? e.target.closest('.tl-drop') : !e.target.closest('.tl-part, .tl-drop, .tl-none, .tl-bar'))) { sliding = e.pointerId; d.before = null; editor.seek(placeAt(e)); }
+  } else if (e.target === $('tl-wave') || (touch ? tag : !tag && !e.target.closest('.tl-part, .tl-none, .tl-bar'))) { sliding = e.pointerId; d.before = null; editor.seek(placeAt(e)); }
 });
 addEventListener('pointermove', e => {
   if (e.pointerType === 'mouse' && !e.buttons && (sliding === e.pointerId || pull?.pointer === e.pointerId)) return release(e, true); // let go where nobody told the page
   if (sliding === e.pointerId && editor.d?.view) { slid ||= Math.abs(e.clientX - pressedAt) > (e.pointerType === 'mouse' ? 8 : 10); e.preventDefault(); return editor.seek(placeAt(e)); }
-  if (pull?.pointer !== e.pointerId || pull.d !== editor.d) return; if (!pull.on && Math.abs(e.clientX - pull.x) < 3) return; pull.on = true;
+  if (pull?.pointer !== e.pointerId || pull.d !== editor.d) return; if (!pull.on && Math.abs(e.clientX - pull.x) < (pull.key === 'drop' ? 6 : 3)) return; pull.on = true;
   const { d, key, t } = pull, box = $('tl-box'), b = box.getBoundingClientRect(); if (d.zoom > 1) box.scrollLeft += e.clientX > b.right - 16 ? 10 : e.clientX < b.left + 16 ? -10 : 0;
-  const at = placeAt(e) * FPS, { view } = d, one = view.beat * FPS;
+  const at = placeAt(e) * FPS, { view } = d, one = view.beat * FPS; if (key === 'drop') { slid = true; return editor.tryDrop(d, Math.round(pull.by + (at - pull.at) / one / 4)); } // whole bars, so it stays in the music
   if (key === 'sections') { // always on a beat. Without zoom on a bar, the drop or the line
     const to = magnet(d, at - pull.off), step = one * $('tl-in').clientWidth / view.frames >= 20 || e.altKey ? 1 : 4, beat = to.to != null ? Math.round(to.to / one) : Math.round((at - pull.off) / one / step) * step;
     editor.stretch(d, pull.i, beat); editor.paintParts(d); const now = editor.parts(d)[pull.i + 1].beat; return tip(d, now * one, editor.whereIs(d, now));
@@ -3459,17 +3587,18 @@ addEventListener('pointermove', e => {
 });
 function release(e, keep) {
   if (e.pointerId === sliding) { sliding = false; if (editor.d) editor.paint(); } if (pull?.pointer !== e.pointerId) return;
-  const { d, key, on } = pull; pull = null; show($('tl-tip'), false);
+  const { d, key, on, was } = pull; pull = null; show($('tl-tip'), false);
+  if (key === 'drop') { if (!on) return; if (!keep && was) editor.tryDrop(d, was.by, true); else if (keep && d.trial?.by) editor.tryDrop(d, d.trial.by, true); else editor.dropBack(d); return; }
   if (!keep) return editor.drop(d, key); if (key === 'sections') return on && editor.now(d, key, 'tl-speed');
   if (editor.held(d) !== key) editor.use(toolOf(key), key); if (on) editor.now(d, key, 'tl-lanes'); else editor.bring(d, key);
 }
 addEventListener('pointerup', e => release(e, true)); addEventListener('pointercancel', e => release(e, false));
 $('tl-in').addEventListener('dblclick', e => { const id = e.target.closest('.tl-bar')?.dataset.id; if (id && id !== 'art' && !onCalendar(videoOf(editor.d.id))) editor.type(id); });
 $('tl-in').addEventListener('click', e => {
-  const pic = e.target.closest('.tl-pic'), part = e.target.closest('.tl-part'), bar = e.target.closest('.tl-bar'), { d } = editor; if (!d?.view || e.ctrlKey && isMac || e.target.closest('.tl-edge, .tl-drop, .tl-none')) return; // with Ctrl it is the other button of a Mac
+  const pic = e.target.closest('.tl-pic'), part = e.target.closest('.tl-part'), bar = e.target.closest('.tl-bar'), { d } = editor; if (!d?.view || e.ctrlKey && isMac || e.target.closest('.tl-edge, .tl-drop, .tl-none')) return; if (d.trial) return void (e.detail && !slid && editor.seek(placeAt(e))); // with Ctrl it is the other button of a Mac
   if (bar) { if (!slid && editor.held(d) !== bar.dataset.id) editor.use(toolOf(bar.dataset.id), bar.dataset.id); return; } // with a finger: the first tap takes hold of it
-  if (part) { const i = Number(part.dataset.i); if (!e.detail && editor.playing && editor.on.until != null && d.tool === 'cuts' && d.part === i) return editor.stop(); /* the same key again stops it */ editor.use('cuts', i); return editor.playPart(i); }
-  if (e.target === $('tl-wave')) { if (e.detail && !slid && (!editor.playing || editor.on.until != null)) editor.playFrom(placeAt(e)); return; } // when it plays, it is there already
+  if (part) { const i = Number(part.dataset.i), p = editor.parts(d)[i]; d.before = null; editor.use('cuts', i); return editor.seek(Math.round(p.beat * d.view.beat * FPS) / FPS + 0.001); } // the line goes to its start, and Play plays it
+  if (e.target === $('tl-wave')) return; // it is there already
   if (pic && !slid) editor.choose(Number(pic.dataset.i)); else if (e.detail && !slid) editor.seek(placeAt(e));
 });
 $('tl-speed').addEventListener('keydown', e => {
@@ -3526,6 +3655,8 @@ $('sg-grip').addEventListener('pointermove', e => { if (!grip?.pull || !(grip.on
 for (const type of ['pointerup', 'pointercancel']) $('sg-grip').addEventListener(type, e => { if (!grip?.pull) return; const it = grip; grip = null; attr(e.currentTarget, 'data-on', null); if (type === 'pointercancel' || it.d !== editor.d) return letBe(it);
   editor.part(it.on ? it.bar : barAt(it.d, songAt(e)), true); editor.hear(); }); // only pressed, and not pulled: like a press anywhere else in the song
 
+for (const its of ['in', 'out']) $('fd-' + its).oninput = e => { const { d } = editor; editor.put(d, 'fade', { [its]: Number(e.target.value) }); editor.shade(d); editor.waves(); editor.paintSong(d); editor.later(d, 'fade', 'ed-song', 450, () => editor.send(d, 'fade')); };
+
 /* filter and cover */
 $('ed-amount').oninput = e => { const { d } = editor, look = d.mine.look?.grade?.value ?? d.view.grade; txt($('ed-amount-t'), `${e.target.value}%`); editor.touch(d, 'look'); editor.put(d, 'look', { grade: look, amount: e.target.value / 100 }); editor.later(d, 'look', 'ed-amount', 450, () => editor.send(d, 'look')); };
 for (const r of all('input[name=cv-kind]')) r.onchange = () => { const { d } = editor; editor.cover(r, () => call('PUT', `/api/videos/${d.id}/cover`, r.value === 'art' ? { kind: 'art' } : { kind: 'frame', frame: Number($('cv-at').value) })); };
@@ -3543,7 +3674,7 @@ addEventListener('keydown', e => { // like in every video program: space plays, 
   const { d } = editor; if (!d || document.querySelector('dialog[open]')) return;
   const { target } = e, box = target.closest?.('textarea, input:not([type=radio]):not([type=checkbox]):not([type=range]), select'), thing = target.closest?.('.thing')?.t.id ?? target.closest?.('.tl-bar')?.dataset.id, own = target.closest?.('.tl-in, [role=slider], input, select, .ed-panel button');
   if (e.key === 'Escape') {
-    if (hand) { const { d, id } = hand; letGo(); editor.drop(d, id); } else if (pull) { slid = true; release({ pointerId: pull.pointer }); } /* and the button that is let go later is no press */ else if (grip) dropGrip(); else if (!$('ed-menu').hidden) { editor.menu(false); $('ed-more').focus(); }
+    if (hand) { const { d, id } = hand; letGo(); editor.drop(d, id); } else if (pull) { slid = true; release({ pointerId: pull.pointer }); } /* and the button that is let go later is no press */ else if (grip) dropGrip(); else if (d.trial) editor.dropBack(d); else if (!$('ed-menu').hidden) { editor.menu(false); $('ed-more').focus(); }
     else if (d.tool) { e.preventDefault(); if (target === $('ed-secs')) target.value = Math.round(editor.long(d) * 10) / 10; /* what was typed there does not count */ editor.done(true); } return;
   }
   if (box) return; if (e.key === ' ' && e.repeat) return e.target.closest('button, a, summary') || e.preventDefault(); // held down: once is enough
@@ -3555,15 +3686,17 @@ addEventListener('keydown', e => { // like in every video program: space plays, 
 });
 // A button pressed with the mouse gives the keys back, so that space plays instead of pressing it once more. (Safari does this by itself.)
 $('r-edit').addEventListener('click', e => { if (e.detail) e.target.closest('button, label')?.contains(document.activeElement) && document.activeElement.matches('button, [type=radio], [type=checkbox]') && document.activeElement.blur(); });
+// On a phone nothing sounds on when somebody goes to another app.
+addEventListener('visibilitychange', () => { if (document.hidden && PHONE && editor.playing) editor.stop(); });
 // Closing the window counts as going on. This may leave after the page is gone.
 addEventListener('pagehide', () => {
   const send = (method, path, body) => fetch(path, { method, keepalive: true, headers: { 'X-Postman': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).catch(() => {});
   for (const d of editor.desks.values()) {
     if (!wordy(videoOf(d.id)) || onCalendar(videoOf(d.id))) continue;
-    const at = `/api/videos/${d.id}`, hook = d.mine.hook?.text, other = Object.entries(d.mine).filter(([key, mine]) => !/^(hook|sections|look|art)$/.test(key) && mine.text && !mine.text.sent);
+    const at = `/api/videos/${d.id}`, hook = d.mine.hook?.text, other = Object.entries(d.mine).flatMap(([key, mine]) => ['ending', 'fade'].includes(key) ? [{ [key]: Object.fromEntries(Object.entries(mine).filter(([, it]) => !it.sent).map(([name, it]) => [name, it.value])) }] : !/^(hook|sections|look|art)$/.test(key) && mine.text && !mine.text.sent ? [{ text: key, set: { text: mine.text.value.trim() } }] : []);
     if (d.dirty.size) send('PATCH', at, { ...editor.captions(d), keep: false });
     if (hook && !hook.sent && hook.value.trim() !== d.view?.texts[0].text) send('PATCH', at, { hook: hook.value.trim() }); // this saves the other changes with it, and two requests might arrive the wrong way round
-    else if (other.length) for (const [key, mine] of other) send('POST', `${at}/edit`, { text: key, set: { text: mine.text.value.trim() } }); // it stays a draft, and becomes the real one the next time
+    else if (other.length) for (const body of other) send('POST', `${at}/edit`, body); // it stays a draft, and becomes the real one the next time
     else if (d.view?.changed) send('POST', `${at}/edit/save`);
   }
 });

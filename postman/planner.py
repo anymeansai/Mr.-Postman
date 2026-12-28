@@ -2338,7 +2338,8 @@ def _change_art(new, clips, wish, rng):
     if (now["mixed"] or now["layout"] != "none") and not new["cover_path"]:
         raise PlanError(NO_ART)
     new["cover"] = {**now, "own": was["own"] or bool({"from", "to"} & set(wish))}
-    _place_art(new, _places_for_art(new))
+    if was["layout"] == "none" and not _ending(new):     # what is there already keeps its moment, also after the drop was moved
+        _place_art(new, _places_for_art(new))
     _make_room(new, covered, was["layout"] != now["layout"])
     lonely = sum(s["clip_id"] == ARTWORK for s in new["segments"]) < 2 and _art_on(new) > before     # it lay over most of the video
     if wish.get("mixed") is False or now["mixed"] and (lonely or not was["mixed"]):
