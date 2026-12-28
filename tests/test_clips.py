@@ -174,6 +174,22 @@ def test_add_file_copies_and_never_adds_twice(box, tmp_path):
     assert len(clips.scan()) == 2 and len(box.ff.looked) == 2
 
 
+def test_a_clip_that_was_deleted_and_comes_back_is_the_same_one(box, tmp_path, monkeypatch):
+    source, other = video(tmp_path / "card" / "IMG_1.MOV"), video(tmp_path / "other" / "IMG_1.MOV", "VID 1080x1920 3")
+    one = clips.add_file(source)
+    clips.going(one["path"])
+    Path(one["path"]).unlink()
+    assert clips.scan() == []
+    monkeypatch.setattr(clips, "_loaded_from", None)                     # also after the app was closed
+    assert clips.add_file(io.BytesIO(source.read_bytes()), "video (1).mov") == one
+    clips.going(one["path"])
+    Path(one["path"]).unlink()
+    new = clips.add_file(other)                                          # another video has its name now
+    assert new["id"] != one["id"] and new["name"] == "IMG_1.MOV"
+    assert clips.add_file(source)["name"] == "IMG_1 2.MOV" and len(clips.scan()) == 2
+    clips.going(tmp_path / "gone.mp4")
+
+
 def test_add_file_from_an_upload_with_a_nasty_name(box):
     clip = clips.add_file(io.BytesIO(b"VID 1080x1920 4"), "../../.ssh/..a:b\n.mp4")
     assert Path(clip["path"]).parent == box.clips and clip["name"] == "a-b.mp4"

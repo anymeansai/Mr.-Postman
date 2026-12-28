@@ -926,6 +926,19 @@ def test_the_next_day_has_other_clips():
     assert all(then != now for then, now in zip(first, first[1:])), first
 
 
+@pytest.mark.parametrize("lengths, twice, kinds", [([round(5 + 35 * k / 29, 2) for k in range(30)], 0, 9), ([180, 60] + [6] * 10, 2, 5)],
+                         ids=["many", "two long"])   # four fifths of the second one are the two long clips: they have to be there often
+def test_the_clips_take_turns_where_people_look_the_most(lengths, twice, kinds):
+    """The clip with the most new footage was on the drop day after day, a few seconds further on: videos in a row looked alike there."""
+    drops, before = [], []
+    for p in a_video_a_day([lively()], lengths, 12):
+        look = planner.shown_in(p)
+        drops.append(look["shots"][look["drop"]][0])
+        before.append(look["shots"][look["drop"] - 1][0])
+    for who in (drops, before):
+        assert sum(then == now for then, now in zip(who, who[1:])) <= twice and len(set(who)) >= kinds, who
+
+
 @pytest.mark.parametrize("lengths, days", [([12] * 8, 6), (ONE_LONG, 24), ([90, 12], 6)], ids=["short", "one long", "two"])
 def test_what_the_page_promises_is_true(lengths, days):
     """When it says five videos, the next four show nothing old: less than one frame in fifty."""

@@ -56,6 +56,7 @@ _lock = threading.RLock()
 _known: dict[str, dict] = {}     # clip id -> what we found out about it
 _broken: dict[str, str] = {}     # clip id -> why it cannot be used. Never saved, so a restart looks again
 _grabbed: set[str] = set()       # fingerprints of files already copied from Downloads
+_deleted: dict[str, list] = {}   # fingerprint of a clip that was deleted -> [where it was in the folder, its mtime_ns]
 _loaded_from: Path | None = None
 _problems: list[dict] = []
 _bad_downloads: list[dict] = []
@@ -184,11 +185,12 @@ def _load() -> None:
     file = _paths().cache_dir() / "clips.json"
     if _loaded_from == file:
         return
-    for notes in (_known, _broken, _grabbed):
+    for notes in (_known, _broken, _grabbed, _deleted):
         notes.clear()
     try:
         data = json.loads(file.read_text("utf-8"))
         _grabbed.update(data["grabbed"])
+        _deleted.update(data.get("deleted") or {})
         if data.get("version") == NOTES:
             _known.update({cid: c for cid, c in data["clips"].items() if _thumb(cid).exists()})
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -200,7 +202,8 @@ def _save() -> None:
     file = _paths().cache_dir() / "clips.json"
     part = file.with_suffix(".new")
     try:
-        part.write_text(json.dumps({"version": NOTES, "clips": _known, "grabbed": sorted(_grabbed)}), "utf-8")
+        part.write_text(json.dumps({"version": NOTES, "clips": _known, "grabbed": sorted(_grabbed),
+                                    "deleted": _deleted}), "utf-8")
         os.replace(part, file)
     except OSError:
         part.unlink(missing_ok=True)  # only a shortcut; without it the next start is slower
@@ -234,8 +237,9 @@ def add_file(source, name: str | None = None) -> dict:
         with _lock:
             _load()
             twin = _twin(part)
-            path = twin or _free_name(folder, name)
+            path = twin or _back(part) or _free_name(folder, name)
             if not twin:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(part, path)
             clip = describe(path)
             if not clip:
@@ -248,6 +252,28 @@ def add_file(source, name: str | None = None) -> dict:
         raise ClipError(_disk_words(e, name)) from e
     finally:
         part.unlink(missing_ok=True)
+
+
+def going(path: Path | str) -> None:
+    """Call this before a clip is deleted. Added again it is the same clip, so what the videos showed of it still counts."""
+    path = Path(path)
+    with _lock:
+        _load()
+        try:
+            _deleted[_fingerprint(path)] = [str(path.relative_to(_paths().clips_dir())), path.stat().st_mtime_ns]
+        except (OSError, ValueError):
+            return  # it is gone already
+        _save()
+
+
+def _back(part: Path) -> Path | None:
+    """Where this file was before it was deleted. With the time it had it gets its old id there. None when it is a new one."""
+    where, when = _deleted.get(_fingerprint(part), (None, 0))
+    path = where and _paths().clips_dir() / where
+    if not path or path.exists():
+        return None
+    os.utime(part, ns=(when, when))
+    return path
 
 
 def _disk_words(e: OSError, name: str) -> str:

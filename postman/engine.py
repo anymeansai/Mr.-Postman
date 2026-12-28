@@ -800,6 +800,7 @@ class Engine:
             for plan in (video["plan"] if video["status"] in ("queued", "rendering") else None, video["draft"]):
                 if plan and any(s["clip_id"] == clip_id for s in plan["segments"]):
                     raise Refused("This clip is in a video that is still being made or changed. Finish that video first.", 409)
+        part("clips").going(clip["path"])
         bin_file(clip["path"])
         self._clips_changed([], gone=clip_id)
         return {"ok": True}

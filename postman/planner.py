@@ -737,12 +737,13 @@ class _Footage:
             n = int((float(c.get("duration") or 0) - TAIL) * FPS)
             if n > 0:
                 self.clips.append({"clip": c, "used": np.zeros(n, np.int64), "tried": np.zeros(n, bool), "when": np.full(n, -9),
-                                   "close": np.zeros(n, np.int64), "whose": None, "sums": None, "fits": {}, "new": n, "shown": 0, "opened": 0})
+                                   "close": np.zeros(n, np.int64), "whose": None, "sums": None, "fits": {}, "new": n, "shown": 0})
         if not self.clips:
             raise PlanError("There are no video clips to use. Add some clips, then try again.")
         self.by_id = {c["clip"]["id"]: c for c in self.clips}
         self.size = self.fresh = sum(len(c["used"]) for c in self.clips)
         self.firsts, self.drops, self.after, self.ahead = [], [], {}, {}
+        self.turns = {"first": [], "before": [], "drop": []}             # whose clip was there in each video, the newest last
         self.now = 0, True                               # which quarter of all footage is being shown, and is there still a lot of it
         earlier = [(looks, tried) for tried in (False, True) for looks in getattr(clips, "tried" if tried else "shown", ())]
         for looks, tried in earlier:
@@ -750,12 +751,10 @@ class _Footage:
                 if clip in self.by_id:
                     self._show(self.by_id[clip], a, z, tried)
             for look in looks:
-                if tried:                                # it may come back in the same place, but the opening is another clip
-                    for clip, *_ in look["shots"][:1]:
-                        self.by_id.get(clip, {})["opened"] = len(self.firsts) + 1
-                    continue
+                for place, k in (("first", 0), ("before", (look["drop"] or 0) - 1), ("drop", look["drop"])):
+                    self.turns[place] += [look["shots"][k][0]] if k is not None and 0 <= k < len(look["shots"]) else []
                 last = None
-                for k, (clip, a, n) in enumerate(look["shots"]):
+                for k, (clip, a, n) in enumerate([] if tried else look["shots"]):    # a tried one may come back in the same place
                     now = clip, a, a + n
                     self.note(last, now, not k, k == look["drop"])
                     last = now
@@ -790,7 +789,6 @@ class _Footage:
             return
         self.firsts += [now] * first
         self.drops += [now] * drop
-        self.by_id[now[0]]["opened"] = len(self.firsts) if first else self.by_id[now[0]]["opened"]
         if last:
             self.after.setdefault(last[0], []).append((last, now))
             self.ahead.setdefault(now[0], []).append((now, last))
@@ -869,34 +867,36 @@ class _Footage:
             return self.rng.randint(a + self.longest, z - n - self.longest)
         return self.rng.choice([a, z - n])
 
-    def take(self, n, near, seen, whole, video, never=None, opens=False, spoiled=None, beside=()):
+    def take(self, n, near, seen, whole, video, never=None, place=None, spoiled=None, beside=()):
         """The clip and moment for a shot of n frames. `near`: the clips next to it. `seen` has the moments in this video so
         far. `whole` and `video`: how many frames the shots need that will share this clip, and all shots of the video. `never`:
         the clip on the other side of the drop. That cut is the one everybody waits for, so any other one wins that has
-        something as new. `spoiled`: what an earlier video showed in this very place. `beside`: the pictures next to it."""
+        something as new. `place`: "first", "before" the drop or on the "drop", where people look the most. `spoiled`: what an
+        earlier video showed in this very place. `beside`: the pictures next to it."""
         spoiled, given = spoiled or {}, {clip: sum(z - a for a, z in own) for clip, own in seen.items()}
         # All new footage has to last for the same number of videos, so this one takes the same share of what each clip has left.
         # When there is not enough for a whole video, they give by their length.
         new = self.fresh + sum(given.values())
         # A clip with a share of half a shot or more left is behind, and it comes first. Shots shorter than three beats count as three:
-        # with many clips even the long ones are not in every video. An opening has to fit in whole, or it eats up a short clip.
-        due = whole if opens else max(whole, self.longest // 3) / 2
-        # Two videos in a row do not open with the same clip. One that has more than half of what is new may: the others are too
-        # short for that, and they are needed inside the videos.
-        latest = max(c["opened"] for c in self.clips)
-        last = [c for c in self.clips if opens and latest and c["opened"] == latest and c["new"] <= new / 2]
+        # with many clips even the long ones are not in every video.
+        due = max(whole, self.longest // 3) / 2
+        # Where people look the most, the clips go round, or the videos of a week look alike there: those that were there in the last
+        # few videos come last, yesterday's at the very end. The others are drawn like lots, more often the more new footage they have.
+        lately = {clip: k for k, clip in enumerate(self.turns[place][-min(5, len(self.clips) // 2):], 1)} if place else {}
 
         def cost(c):
-            clip, close = c["clip"]["id"], any(c is x for x in [*near, *last])
+            clip, close = c["clip"]["id"], any(c is x for x in near)
             worn, had = self.worn(c, n, seen, spoiled), given.get(clip, 0)
             left = ((c["new"] + had) / new if new >= video else len(c["used"]) / self.size) * video - had
             # Long clips have the biggest share, so they get the long shots, which are handed out first. The short ones are there
             # once each, and those that were used the least go first: so they take turns from day to day.
-            turn = (0, close, c["opened"] if opens else 0, -left) if left >= due else (1, close, len(seen.get(clip, ())), 0)
+            turn = (0, close, 0, -left) if left >= due else (1, close, len(seen.get(clip, ())), 0)
+            if place:                                    # four times as much, or it eats up a short clip
+                turn = c["new"] < 4 * whole, close, lately.get(clip, 0), -self.rng.random() ** (video / max(left, 1))
             # What is new always wins, and then what only an earlier version showed. From a quarter on it was in another video, and
             # then better a third showing than the same clip twice in a row. The .02 is a coin toss between clips that were used
             # as much as each other.
-            return (min(worn, 1 / 4), c is never, worn and worn + 1.5 * close, opens and close, *turn,
+            return (min(worn, 1 / 4), c is never, worn and worn + 1.5 * close, *turn,
                     (c["shown"] + n) / len(c["used"]) + .02 * self.rng.random())
         c = min(self.clips, key=cost)
         return self.put(c, self.spot(c, n, seen, spoiled, beside), n, seen)
@@ -1010,7 +1010,11 @@ def _find_pictures(shots, footage, seen, only=None):
             if not picture and s["beats"] <= .5 and was and clip is was["clip"]:
                 return _once_more(was, n)                # better a stutter than another clip for the blink of an eye
         near = [p["clip"] for p in (was, comes) if p]
-        return picture or footage.take(n, near + [s.get("avoid")], seen, whole, video, never, not k, spoiled, beside)
+        return picture or footage.take(n, near + [s.get("avoid")], seen, whole, video, never, place(k), spoiled, beside)
+
+    def place(k):
+        after = _beside(shots, k, 1)
+        return "drop" if shots[k]["drop"] else "first" if not k else "before" if after is not None and shots[after]["drop"] else None
 
     video = sum(_needs(shots, k) for group in _groups(shots) for k in group if not _is_artwork(shots[k]))
     for group in _groups(shots)[:only]:
@@ -1021,6 +1025,8 @@ def _find_pictures(shots, footage, seen, only=None):
                 s["picture"] = find(k, shots[0]["picture"]["clip"] if s["who"] == "open" else clip, end, whole)
                 if _span(s["picture"], 1) and (not k or s["drop"]):
                     footage.note(None, _span(s["picture"], s["frames"]), not k, s["drop"])
+                if place(k):
+                    footage.turns[place(k)].append(s["picture"]["clip"]["clip"]["id"])
             whole -= _needs(shots, k)
             clip, end = s["picture"]["clip"], s["picture"]["start"] + s["frames"]
     if only:
