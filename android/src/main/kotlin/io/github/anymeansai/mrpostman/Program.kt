@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
@@ -129,6 +130,10 @@ class Program : Service() {
 
     /** The app was swiped away: that closes it, but not in the middle of something. While it still starts, `begin` sees to it. */
     override fun onTaskRemoved(intent: Intent?) {
+        if (!running) {  // Android had ended it before that. Brought back, it is told this, and not that it starts
+            onStartCommand(null, 0, 0)
+            return
+        }
         open = false
         screen = null  // it may be told a moment later than this
         if (noted) notes.notify(1, note())
@@ -162,6 +167,9 @@ class Program : Service() {
     fun seen() = open
 
     fun looking() = visible
+
+    /** For how many seconds the phone has been on. */
+    fun up() = SystemClock.elapsedRealtime() / 1000.0
 
     /** Something still has to go out, or nothing any more. */
     fun daily(on: Boolean) = Daily.plan(this, on)

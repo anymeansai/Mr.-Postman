@@ -139,8 +139,13 @@ class Screen : Activity() {
     override fun onStart() {
         super.onStart()
         Program.visible = true
-        getSystemService(NotificationManager::class.java).cancel(2)  // that a video needs somebody: the page says it from here on
         web.onResume()
+    }
+
+    /** Somebody looks. Not in onStart: a window that is made anew out of sight goes through that too. */
+    override fun onWindowFocusChanged(has: Boolean) {
+        super.onWindowFocusChanged(has)
+        if (has) getSystemService(NotificationManager::class.java).cancel(2)  // that a video needs somebody: the page says it from here on
     }
 
     /** First what is open on the page, then the page before. At the start the app only goes out of sight. */

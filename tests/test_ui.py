@@ -810,10 +810,10 @@ def test_the_days_show_the_songs_that_are_there(pretend):
     tell(pretend, DAYS + r"""
   const more = s => { const [song] = s.songs, [v] = s.videos; s.songs = [['s1', 'Nova', true], ['s2', 'Night Bus', true], ['s3', 'Ember', false], ...[4, 5, 6].map(n => ['s' + n, 'Song ' + n, true])].map(([id, title, has_cover]) => ({ ...song, id, title, has_cover }));
     const put = (n, id, songs, status) => { s.videos.push({ ...v, id, batch_id: 'b0', song_id: songs, created: '2025-01-01T00:00:00Z' }); for (const p of ['tiktok', 'youtube']) s.posts.push({ ...post(n, p, status), id: id + p, video_id: id }); };
-    put(2, 'a', 's2'); put(2, 'b', 's2'); put(3, 'c', 's3'); put(4, 'd', 's1'); put(4, 'e', 's2'); put(5, 'f', 's1', 'cancelled'); [1, 2, 3, 4, 5, 6].forEach(n => put(6, 'g' + n, 's' + n)); s.posts.push({ ...post(7), song_id: 's2' }); };
+    put(2, 'a', 's2'); put(2, 'b', 's2'); put(3, 'c', 's3'); put(4, 'd', 's1'); put(4, 'e', 's2'); put(5, 'f', 's1', 'cancelled'); put(5, 'h', 's2', 'failed'); [1, 2, 3, 4, 5, 6].forEach(n => put(6, 'g' + n, 's' + n)); s.posts.push({ ...post(7), song_id: 's2' }); };
   const on = n => page.$$eval(`#p-days [data-day="${key(n)}"] .was`, all => all.map(e => e.children[0].hidden ? e.innerText : e.children[0].getAttribute('src').split('?')[0])), art = n => `/api/songs/s${n}/cover`, name = n => page.getAttribute(`#p-days [data-day="${key(n)}"] button`, 'aria-label');
   for (const width of [360, 1280]) {
-    await page.setViewportSize({ width, height: 800 }); await some(2, more); await page.evaluate(() => { R.batch = 'b1'; }); await at('review'); await next(); if (!await page.locator(`#p-days [data-day="${key(7)}"]`).count()) await page.click('#p-next');
+    await page.setViewportSize({ width, height: 800 }); await some(2, s => { more(s); s.videos.slice(0, 2).forEach(v => { v.hook = 'This Friday it is out everywhere, tell all of your friends about it'; }); }); await page.evaluate(() => { R.batch = 'b1'; }); await at('review'); await next(); if (!await page.locator(`#p-days [data-day="${key(7)}"]`).count()) await page.click('#p-next');
     if (width === 360) assert(await page.isVisible(`#p-days [data-day="${key(7)}"] .was img`), 'not on a phone');
     assert.deepEqual([await on(2), await on(3), await on(4), await on(5), await on(6), await on(7)], [[art(2)], ['E'], [art(1), art(2)], [], [art(1), art(2), 'E', '+3'], [art(2)]], 'one picture for each song');
     assert.match(await name(4), /, Nova and Night Bus planned already$/); assert.match(await name(3), /, Ember planned already$/); const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert(wide <= 0, `${wide}px too wide`);
@@ -3134,6 +3134,15 @@ def test_no_picture_of_the_video_before(pretend):
   await page.waitForFunction(() => all('#ed-grades img').length === 10 && all('#ed-grades img').every(i => i.naturalWidth)); assert.equal((await shown()).length, 10);
   await freeze(true); await page.click('#ed-next'); await comes('#review/edit/v1'); await page.waitForFunction(() => editor.d.view); await tool('filter'); assert.deepEqual((await shown()).filter(src => !/videos\/v1\//.test(src)), []);
   await freeze(false); await ready(); await page.waitForFunction(() => all('#ed-grades img').every(i => /videos\/v1\//.test(i.src) && i.naturalWidth)); assert.equal((await shown()).length, 10);
+""")
+
+
+def test_an_older_video_is_made_again_once_it_is_off_the_calendar(pretend):
+    """Its words are not in the middle. On the calendar it stays as it is, and cancelled to be planned anew it went out the same again."""
+    edit(pretend, r"""
+  await it(s => { s.videos[0].unsaved = false; s.videos[2].unsaved = true; }); await at('calendar'); await page.waitForTimeout(300); assert.equal((await asked('/api/videos/v2/edit/save')).length, 0, 'while its posts wait');
+  await it(s => { for (const p of s.posts) if (p.video_id === 'v2') p.status = 'cancelled'; }); await page.waitForFunction(() => !videoOf('v2').unsaved);
+  await page.evaluate(() => refresh()); await at('review'); await page.waitForTimeout(300); assert.equal((await asked('/api/videos/v2/edit/save')).length, 1, 'once');
 """)
 
 

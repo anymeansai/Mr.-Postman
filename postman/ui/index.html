@@ -276,7 +276,7 @@ details > summary:hover { color: var(--bone); }
 .was { width: 38px; height: 38px; flex: none; } .pickable .was img, .was b { width: 100%; height: 100%; aspect-ratio: 1; } .was b { display: grid; place-items: center; border-radius: 5px; background: var(--edge); font-size: .9rem; } .past .was { opacity: .5; }
 .got { position: relative; flex: none; } .got img { width: 34px; }
 .got b { position: absolute; right: -4px; bottom: -4px; min-width: 21px; padding: 0 5px; border-radius: 99px; background: var(--hot); color: var(--ink); font-size: .78rem; line-height: 21px; text-align: center; }
-.slots { display: grid; } .slots li { display: flex; align-items: center; gap: 14px; padding: 9px 0; border-top: 1px solid var(--raise); } .slots li:first-child { border-top: 0; }
+.slots { display: grid; grid-template-columns: minmax(0, 1fr); } .slots li { display: flex; align-items: center; gap: 14px; padding: 9px 0; border-top: 1px solid var(--raise); } .slots li:first-child { border-top: 0; }
 .slots input[type=date] { width: 164px; } .slots input[type=time], #p-time { width: 142px; }
 .slots.many { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 0 26px; } .slots.many li { flex-wrap: wrap; gap: 4px 10px; } .slots.many li:nth-child(2) { border-top: 0; } .slots.many input { flex: 1; width: auto; min-width: 0; padding-inline: 10px; } .slots.many .grow { order: 1; flex: 1 0 100%; padding-left: 46px; } .slots.many .cut { display: none; } /* a month of them: the picture and its number say enough */ .slots [data-off] .got { opacity: .45; }
 #p-said { flex-wrap: nowrap; min-height: 34px; } #p-said .link, #p-hint .link { flex: none; }
@@ -2225,6 +2225,7 @@ const fill = el => el.style.setProperty('--p', (el.value - el.min) / (el.max - e
 
 const editor = {
   desks: new Map(), // what is open or half done, per video: leaving the page loses nothing
+  looked: new Set(), // see pickUp
   d: null, back: 'review', line: Promise.resolve(), known: null, fresh: null, shown: null,
   sub: { text: 'look', cuts: 'part', clips: 'clip', caption: 'words' }, // the half of a tool that is seen
 
@@ -2436,8 +2437,9 @@ const editor = {
     R.batch = videoOf(d.id).batch_id; P.only = only ? [d.id] : null; go('review/post');
   },
   // The program was closed, or stopped, in the middle of a change. That is as good as going on: the next time the change is made for real.
+  // A video on the calendar stays as it is, so it is looked at when it comes off.
   async saveLeft(v) { this.take(await this.write(() => call('POST', `/api/videos/${v.id}/edit/save`))); },
-  pickUp() { if (this.picked) return; this.picked = true; for (const v of S.videos) if (v.unsaved && v.id !== editing() && !onCalendar(v)) this.saveLeft(v).catch(e => console.info(e.message)); },
+  pickUp() { for (const v of S.videos) if (!this.looked.has(v.id) && !onCalendar(v)) { this.looked.add(v.id); if (v.unsaved && v.id !== editing()) this.saveLeft(v).catch(e => console.info(e.message)); } },
   ahead: d => setOf(d.id).filter(v => !onCalendar(v)),
   step(by) { const list = setOf(this.d.id), v = list[list.findIndex(x => x.id === this.d.id) + by]; if (v) { this.desk(v.id).along = this.d.tool; go('review/edit/' + encodeURIComponent(v.id)); } }, // what is open stays open
   async share(btn) {
@@ -3763,7 +3765,7 @@ function paintDays(list, places) {
   txt($('p-count'), P.said || (!P.mine ? wished() ? `${asShort(fromKey(wished()))}, as you picked${one ? '. Press another day to change it.' : ', and free days for the rest. Press other days if you like.'}` : one ? 'The next free day. Press another one to change it.' : `The next ${list.length} free days. Press other days if you like.`
     : left === list.length ? `Pick ${plural(left, 'day')}.` : left ? `Pick ${left === 1 ? '1 more day' : `${left} more days`}, or leave ${left === 1 ? 'one' : left} in Review.` : one ? 'Press another day to change it.' : 'Every video has a day. Press another to swap.'));
   paintMonth('p', month, P.stop || list.map(dayOf).filter(Boolean).sort()[0], key => h('div', { class: 'day', 'data-day': key, onclick: () => pressDay(key) }, h('button', { type: 'button', class: 'n' }, key.endsWith('-01') ? fmt({ day: 'numeric', month: 'short' })(fromKey(key)) : fromKey(key).getDate()), h('div', { class: 'in', 'aria-hidden': 'true' })), (el, key, today) => {
-    const mine = list.filter(v => dayOf(v) === key), there = groups(key).filter(g => kept(g.posts).length), no = v => list.indexOf(v) + 1;
+    const mine = list.filter(v => dayOf(v) === key), there = groups(key).filter(g => g.posts.some(post.active)), no = v => list.indexOf(v) + 1;
     // What is there already is its song's album art, once for each song: so the songs can be spread over the days.
     const songs = [...new Map(there.map(g => { const v = videoOf(g.id), s = songOf(v?.song_id || g.posts[0].song_id); return [s?.id || g.id, { id: s?.id || g.id, s, v }]; })).values()];
     const few = (all, id) => all.length > 4 ? [...all.slice(0, 3), { id, more: `+${all.length - 3}` }] : all, pics = [...few(songs, 'songs'), ...few(mine.map(v => ({ id: v.id, v, no: no(v) })), 'mine')];

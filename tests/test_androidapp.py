@@ -5,6 +5,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from xml.etree import ElementTree
 
 import pytest
@@ -169,6 +170,7 @@ def test_swiped_away_while_a_post_waits_for_its_video(tmp_path, way):
 import json, sys, threading, time
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import postman
 postman.DEVICE = "phone"
 from postman import androidapp, publish, render
@@ -255,6 +257,7 @@ def test_the_phone_says_once_that_a_video_needs_somebody(monkeypatch, tmp_path):
         def zone(self): return "Europe/Lisbon"
         def busy(self, now): pass
         def looking(self): return looking[0]
+        def up(self): return 3600.0
         def notice(self, what): said.append(what)
 
     phone = androidapp.PhoneEngine(Phone())
@@ -283,7 +286,30 @@ def test_the_phone_says_once_that_a_video_needs_somebody(monkeypatch, tmp_path):
     looking[0] = False
     assert then() == [], "seen on the page"
     assert then("ctiktok", status="posted") == [] and then("ctiktok", status="failed") == ["3 videos need you"]
+
+    # The phone was started anew before anybody saw it, and then it is gone from its screen.
+    phone.store.set_setting("_shown", phone.store.setting("_shown") - 7200)
+    assert then() == ["3 videos need you"] and then() == []
+    looking[0] = True
+    assert then() == []
+    looking[0] = False
+    assert then() == [] and not phone.store.setting("_shown"), "somebody has seen it: that is not said again after a restart"
     phone.store.close()
+
+
+def test_a_visit_has_a_few_minutes_and_a_swipe_as_long_as_it_takes(monkeypatch):
+    """Opened for a second in the middle of a visit, and swiped away: the end of that visit does not count any more."""
+    left = iter([True, True, True, False] * 2)
+    phone = SimpleNamespace(seen=lambda: False, closing=lambda: None)
+    monkeypatch.setattr(androidapp, "_engine", SimpleNamespace(visiting=True, busy=lambda: next(left), _phone=phone))
+    monkeypatch.setattr(androidapp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(androidapp, "stop", lambda: None)
+    androidapp._close_when_done(0)
+    assert next(left) is True, "its time is over, so it closed in the middle"
+    monkeypatch.setattr(androidapp.threading, "Thread", lambda target, **_: SimpleNamespace(start=lambda: None))
+    androidapp.leave()
+    androidapp._close_when_done(0)
+    assert next(left) is True and list(left) == [True, True, False], "it was finished"
 
 
 def test_nothing_goes_along_to_another_phone():

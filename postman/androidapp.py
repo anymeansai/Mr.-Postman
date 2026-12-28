@@ -111,16 +111,22 @@ class PhoneEngine(Engine):
 
     def _speak_up(self) -> None:
         """A video needs the person, and nobody looks at the app: the phone says so, once. Who looks sees it there."""
-        posts, told = self.store.rows("posts", "status IN ('failed', 'unsure', 'approved', 'sending')"), self.store.setting("_told", [])
+        posts, looking = self.store.rows("posts", "status IN ('failed', 'unsure', 'approved', 'sending')"), self._phone.looking()
+        before = told, shown = self.store.setting("_told", []), self.store.setting("_shown", 0)
+        if looking:
+            shown = 0
+        elif shown and time.time() - shown > self._phone.up():  # started anew since, and then it has forgotten what it showed
+            told, shown = [], 0
         need = {p["id"] + (" waits" if p["status"] == "approved" else ""): p["video_id"] for p in posts
                 if p["status"] in ("failed", "unsure") or p["status"] == "approved" and (p["extra"] or {}).get("attention")}
-        if need.keys() - set(told) and not self._phone.looking():
-            n = len(set(need.values()))
+        if need.keys() - set(told) and not looking:
+            n, shown = len(set(need.values())), time.time()
             self._phone.notice(f"{many(n, 'video')} {'needs' if n == 1 else 'need'} you")
         # One that waits for a payment is tried again and again. That is no news.
         known = sorted(need.keys() | {k for k in told if k in {p["id"] + " waits" for p in posts if p["status"] in ("approved", "sending")}})
-        if known != told:
+        if (known, shown) != before:
             self.store.set_setting("_told", known)
+            self.store.set_setting("_shown", shown)
 
     def _stay_open(self, videos: int, making: int) -> str:
         return f"{many(videos, 'video')} {'being finished and uploaded' if making else 'uploading'}. You can close the app, it keeps going."
@@ -270,6 +276,7 @@ def close() -> None:
 
 def leave() -> None:
     """The person has swiped the app away. What is being made or sent is finished first, then it closes."""
+    _engine.visiting = False  # who opened it in the middle of a visit has ended that, and its few minutes
     threading.Thread(target=_close_when_done, name="leave", daemon=True).start()
 
 
@@ -294,7 +301,7 @@ def _close_when_done(end: float = float("inf")) -> None:
         except Exception:  # better closed than open for good: what is left is finished by the net
             log.exception("could not see whether something is left")
             busy = False
-        if time.monotonic() > end or not busy:
+        if not busy or _engine.visiting and time.monotonic() > end:
             _engine._phone.closing()
             return stop()
         time.sleep(3)
