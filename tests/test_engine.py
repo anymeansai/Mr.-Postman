@@ -512,7 +512,7 @@ def parts(tmp_path, monkeypatch):
         "pixabay": module("pixabay", PICKS=36, fetch=p.fetch, find=p.find, check=key_check, note=lambda: p.fetch_note,
                           number=lambda path: int(Path(path).stem[3:]) if Path(path).name.startswith("pix") else None,
                           picture=lambda n: Path(p.scan()[0]["thumb"]) if n in p.stock else None),
-        "planner": module("planner", plan_batch=p.plan_batch, replan=p.replan, describe=p.describe, words_of=planner.words_of,
+        "planner": module("planner", plan_batch=p.plan_batch, replan=p.replan, describe=p.describe, words_of=planner.words_of, ending_of=planner.ending_of,
                           shown_in=planner.shown_in, new_footage=planner.new_footage),
         "render": module("render", render=p.render, film=p.film, film_key=p.film_key, picture=p.picture, look=p.look,
                          SOFT={"blur": .02, "dark": .5}, FILM=(540, 960), GRADE_NAMES={"none": "None", "mono": "Black & white", "cold": "Cold"}),
@@ -2913,6 +2913,20 @@ def test_the_same_words_and_look_on_all_videos(app):
     edit(app, one, art={"layout": "none"})
     assert share("art") == {"changed": 2, "making": 2, "left": 0}  # nothing to show is fine everywhere
     ready(app, two, three)
+
+    # The words over and under the artwork go with it, and what else is written on the others stays.
+    edit(app, one, art={"layout": "center"}, ending={"above": "Nova", "below": "Friday"})
+    edit(app, one, text="hook", set={"text": "only on this one"})
+    assert share("art") == {"changed": 2, "making": 2, "left": 1} and share("art")["changed"] == 0
+    ready(app, two, three)
+    for video in (two, three):
+        plan = app.plan(video)
+        assert [t["text"] for t in plan["texts"] if t["pos"] in ("above", "below")] == ["Nova", "Friday"] and plan["hook"]["text"] == "same words"
+        assert "out now" in [t["text"] for t in plan["texts"]]
+    edit(app, one, ending={"above": "Nova", "below": ""})
+    assert share("art")["changed"] == 2
+    ready(app, two, three)
+    assert [t["text"] for t in app.plan(two)["texts"] if t["pos"] in ("above", "below")] == ["Nova"]
 
     app.ok("DELETE", f"/api/videos/{one}/edit")
     app.ok("POST", f"/api/videos/{one}/cover", files={"file": ("me.png", colour_png("lime"))})

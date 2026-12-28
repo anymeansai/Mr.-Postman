@@ -1905,13 +1905,15 @@ class Engine:
             if any(now[k] != art[k] for k in art):
                 change["art"] = art
         def words_for(p):
-            new = {**p, **part("planner").words_of(model, p)}
+            new = {**p, **(part("planner").words_of if "words" in what else part("planner").ending_of)(model, p)}
             here = self.store.get("songs", source["song_id"])["title"]
             for text in new["texts"]:  # another song has another name
                 if text["pos"] == "above" and text["text"] == here:
                     text["text"] = song["title"]
             return new
-        same_words = "words" not in what or _on_top(words_for(plan)) == _on_top(plan)
+        ending = "art" in what and song["cover"] and "from" in plan["cover"] and "from" in model["cover"] and any(
+            text["pos"] in layers.ENDING for p in (model, plan) for text in p.get("texts") or [])  # they stand right at it
+        same_words = "words" not in what and not ending or _on_top(words_for(plan)) == _on_top(plan)
         if same_words and not change:
             return None
         song = self._song_of(video)
@@ -3226,7 +3228,7 @@ def _placed(thing: dict, plan: dict, kind: str) -> dict:
     moved = thing.get("x") is not None or thing.get("y") is not None  # by a hand. Otherwise its style or layout says where it is
     steps = {"type": "letters", "words": "words"}.get(thing.get("anim"))
     return {**thing, "at": at, "frames": end - at, "moved": moved, **part("textart").placed(thing, plan, kind),
-            **({"steps": part("textart").steps(thing)[steps]} if steps else {})}
+            **({"steps": part("textart").steps(thing)[steps]} if steps else {}), **({} if moved else part("textart").beside(thing, plan))}
 
 
 def _moment(frame, plan: dict) -> int:

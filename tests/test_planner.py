@@ -2123,7 +2123,7 @@ def test_the_drop_goes_and_everything_with_it():
                 assert same["clip_id"] == before[f]["clip_id"] and abs(same["src_start"] - before[f]["src_start"]) < .04
                 assert abs(same["frames"] - before[f]["frames"]) <= 1
             hey, was = q["texts"][-1], p["texts"][-1]
-            assert (hey["from"], hey["to"]) == (max(0, was["from"] + shift), was["to"] + shift)
+            assert (hey["from"], hey["to"]) == (max(0, was["from"] + shift), min(was["to"] + shift, q["cover"]["from"]))   # not on the ending
             assert layers.when(q["texts"][0], q) == layers.when(q["cover"], q) and layers.when(q["cover"], q)[0] <= q["frames"] - 45
             assert q["hook"]["to"] == q["cover"]["from"]
             for more in ({"soft": False}, {"size": 1.2}, {"layout": "center"}):          # and it keeps that place
@@ -2134,7 +2134,130 @@ def test_the_drop_goes_and_everything_with_it():
     one, = batch(a, [50, 60], 1, one=True)
     (clip, start), = run_through(one)
     gone = change(one, a, [50, 60], slide=-1)
-    assert run_through(gone) == {(clip, round(start + 4 * a["beat"], 1))}  # the clip goes along too
+    (same, later), = run_through(gone)
+    assert same == clip and abs(later - start - 4 * a["beat"]) < .11      # the clip goes along too
+
+
+def test_there_and_back_again():
+    """The drop goes one way and then back: the ending is where it was, and no text became a flash."""
+    a = lively()
+    for p in batch(a, count=6, ending={"above": "Nova"}):
+        least, most = planner.describe(p, a)["slide"]
+        for by in (most, least, -1, 1):
+            there = change(p, a, slide=by)
+            assert .7 * p["frames"] <= there["cover"]["from"] <= p["frames"] - 45, "it lies over the new pictures, or is cut off"
+            back = change(there, a, slide=-by)
+            assert abs(back["cover"]["from"] - p["cover"]["from"]) <= 42 and back["hook"]["to"] == back["cover"]["from"]
+    p = change(p, a, art={"from": p["drop_frame"] + 60})                   # by hand: it stays at the drop
+    assert change(p, a, slide=1)["cover"]["from"] == pytest.approx(p["cover"]["from"] + 41, abs=1)
+    least, most = planner.describe(p, a)["slide"]
+    for start, end in ((20, 80), (None, 60), (300, 340), (400, None), (30, 40)):
+        q = change(p, a, text="new", set={"text": "hey", "from": start, "to": end})
+        was = layers.when(q["texts"][-1], q)
+        for by in range(least, most + 1):
+            if by:
+                moved = change(q, a, slide=by)
+                (first, last), shift = layers.when(moved["texts"][-1], moved), moved["drop_frame"] - q["drop_frame"]
+                assert last - first >= min(30, was[1] - was[0]) and 0 <= first < last <= 450, (start, end, by)
+                if was[0] + shift >= 0 and was[1] + shift <= 450 and None not in (start, end):
+                    assert (first, last) == (was[0] + shift, was[1] + shift)
+
+
+def test_an_own_text_never_ends_up_on_the_ending():
+    a = lively()
+    for p in batch(a, count=4, ending={"above": "Nova"}):
+        p = change(p, a, text="new", set={"text": "hey", "from": 285, "to": p["cover"]["from"]})
+        for by in range(planner.describe(p, a)["slide"][0], planner.describe(p, a)["slide"][1] + 1):
+            if by:
+                q = change(p, a, slide=by)
+                first, last = layers.when(q["texts"][-1], q)
+                assert last - first >= 30 and last <= q["cover"]["from"], by
+
+
+def test_the_way_in_that_was_picked_stays_in_a_single_clip():
+    a = lively()
+    for length in (12., 40.):
+        for seed in range(5):
+            p, = planner.plan_batch(SONG, a, clips([length]), 1, seed, {"one": True})
+            p = change(p, a, [length], segment=cut_frames(p).index(p["drop_frame"]), into="glitch")
+            for wish in ({"slide": 1}, {"slide": -1}, {"seconds": 17}, {"art": {"mixed": True}}, {"segment": 0, "src_start": .5}, {"clips": "other"}):
+                q = change(p, a, [length], **wish)
+                assert q["segments"][cut_frames(q).index(q["drop_frame"])]["into"]["type"] == "glitch", wish
+
+
+def test_the_drop_stays_when_the_beat_was_put_right_since():
+    a = lively()
+    p, = batch(a, count=1)
+    for now in ({**a, "bpm": 172., "beat": 60 / 172}, {**a, "first_downbeat": a["first_downbeat"] + a["beat"]}):
+        assert planner.describe(p, now)["slide"] == [0, 0]
+        with pytest.raises(planner.PlanError):
+            change(p, now, slide=1)
+
+
+def clip_at(plan):
+    """{frame: second of the clip} for every picture that is no artwork."""
+    return {at: s["src_start"] for s, at in zip(plan["segments"], cut_frames(plan)) if s["clip_id"] != "artwork"}
+
+
+def test_a_short_single_clip_keeps_its_moments():
+    """It starts over at the drop, and what is seen there is a moment of its own: it can be chosen, and nothing else changes it."""
+    a = lively()
+    for length in (14., 12., 8.):
+        p, = batch(a, [length], 1, one=True)
+        drop, was = p["drop_frame"], clip_at(p)
+        chosen = change(p, a, [length], segment=cut_frames(p).index(drop), src_start=1.)
+        check(chosen, a, [length])
+        assert clip_at(chosen)[drop] == 1 and all(clip_at(chosen)[f] == t for f, t in was.items() if f < drop)
+        for by in (-1, 1):
+            q = change(chosen, a, [length], slide=by)
+            check(q, a, [length], by_hand=True)
+            assert clip_at(q)[q["drop_frame"]] == 1
+        mixed = change(chosen, a, [length], art={"mixed": True})
+        assert clip_at(mixed)[drop] == 1 and any(s["clip_id"] == "artwork" for s in mixed["segments"])
+        assert clip_at(change(mixed, a, [length], art={"mixed": False})) == clip_at(chosen)
+        if length == 14:                                                   # the others have not enough left for that
+            assert clip_at(change(chosen, a, [length], seconds=17))[drop] == 1
+
+
+def test_a_single_clip_with_the_artwork_put_in_by_hand():
+    a = lively()
+    p, = batch(a, [9.], 1, one=True)
+    k = cut_frames(p).index(p["drop_frame"])
+    q = change(p, a, [9.], segment=k, clip_id="artwork")
+    assert [s["clip_id"] == "artwork" for s in q["segments"]] == [i == k for i in range(len(p["segments"]))]
+    for wish in ({"slide": 1}, {"slide": -1}, {"seconds": 20}, {"clips": "other"}):
+        after = change(q, a, [9.], **wish)
+        assert next(s["clip_id"] for s, at in zip(after["segments"], cut_frames(after)) if at == after["drop_frame"]) == "artwork", wish
+        assert clip_at(after), wish
+    for i in range(len(p["segments"])):                                    # all of it, and then the drop goes
+        p = change(p, a, [9.], segment=i, clip_id="artwork")
+    assert clip_at(change(p, a, [9.], slide=1))
+
+
+def test_words_at_the_end_for_a_video_without_artwork():
+    a = lively()
+    model, = batch(a, count=1, ending={"above": "Nova", "below": "out now"})
+    for cover in (SONG["cover_path"], None):
+        bare, = planner.plan_batch({**SONG, "cover_path": cover}, a, clips(TWELVE), 1, 1, {"art": {"over": False}})
+        both = {**bare, **planner.words_of(model, bare)}
+        for text in both["texts"]:
+            assert 225 < layers.when(text, both)[0] < 420, "it stands there from the first second"
+        assert "cover" not in planner.words_of(bare, model)
+
+
+def test_only_the_words_at_the_end_for_another_video():
+    a = lively()
+    model, other = batch(a, count=2, ending={"above": "Nova", "below": "out now"})
+    model = change(model, a, ending={"below": "Friday"})
+    other = change(other, a, text="new", set={"text": "mine", "from": 20, "to": 90})
+    both = {**other, **planner.ending_of(model, other)}
+    check(both, a, TWELVE, by_hand=True)
+    assert [t["text"] for t in both["texts"]] == ["mine", "Nova", "Friday"] and len({t["id"] for t in both["texts"]}) == 3
+    assert both["hook"] == other["hook"] and [t["text"] for t in other["texts"]] == ["Nova", "out now", "mine"]
+    none = change(change(model, a, ending={"below": ""}), a, ending={"above": ""})
+    assert [t["text"] for t in planner.ending_of(none, other)["texts"]] == ["mine"]
+    bare, = planner.plan_batch({**SONG, "cover_path": None}, a, clips(TWELVE), 1, 1, {"ending": {"below": "soon"}, "art": {"over": False}})
+    assert [t["text"] for t in bare["texts"]] == ["soon"], "a song without artwork has no artwork to switch off"
 
 
 def test_the_music_comes_and_goes():

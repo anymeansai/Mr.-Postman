@@ -732,6 +732,9 @@ def test_the_ending_stands_at_the_artwork(media):
     art, nova, date = where(x=.4, y=.45, size=.6)                                             # they go where it goes
     assert 0 < art[1] - nova[3] < 30 and 0 < date[1] - art[3] < 30 and (date[0] + date[2]) / 2 == pytest.approx(432, abs=4)
     assert [(t.first, t.last) for t in render._on_top(plan)] == [(30, 60)] * 3
+    for size in (2.2, 3.4):                                                                   # it fills the picture: they lie on it
+        nova, date = where(size=size)[1:]
+        assert nova[1] > 10 and date[3] < 1910 and nova[3] - nova[1] > 90 and date[3] - date[1] > 90
     nova, date = where(layout="none")                                                         # nothing there: both sides of its place
     assert 0 < 980 - nova[3] < 30 and 0 < date[1] - 980 < 30
     for text in (over, under):
@@ -766,7 +769,7 @@ def test_how_a_text_comes_in(media):
             if anim in ("type", "words"):
                 much = (seen[10:36] > 0).sum((1, 2)) / (whole[36] > 0).sum()
                 assert 0 < much[0] < .4 and (np.diff(much) >= 0).all() and len(set(much)) == {"type": 6, "words": 3}[anim]
-                assert (np.abs(seen[12] - whole[36]) > 2)[seen[12] > 2].mean() < .1           # cut off, not drawn anew
+                assert (np.abs(seen[12] - whole[36]) > 2)[seen[12] > 2].mean() < .15          # cut off with a soft edge, not drawn anew
 
 
 @pytest.mark.parametrize("style", textart.STYLES)

@@ -1200,6 +1200,8 @@ def test_one_clip_and_the_words_at_the_end(pretend):
   await page.check('[name=one][value="1"]', { force: true }); assert(await page.isHidden('#m-speed')); assert(await page.isHidden('#m-ways')); await page.uncheck('#m-end-name', { force: true }); await page.fill('#m-end-under', 'Out now'); body = await last(); assert.deepEqual([body.one, body.ending], [true, { name: false, under: 'Out now' }]);
   await reload(); await at('make'); assert(await page.isChecked('[name=one][value="1"]')); assert.equal(await page.inputValue('#m-end-under'), 'Out now'); // remembered
   await page.uncheck('#m-art-on [value=over]', { force: true }); assert(await page.isHidden('#m-end'), 'no artwork at the end, and no words around it'); await page.check('#m-art-on [value=over]', { force: true });
+  // a song without artwork gets these words too, so they are to be seen here
+  await it(s => { s.songs[0].has_cover = false; }); assert(await page.isVisible('#m-end')); assert.match(await page.innerText('#m-end'), /Song name\s+Under it/); await it(s => { s.songs[0].has_cover = true; }); assert.match(await page.innerText('#m-end'), /Song name above the album art\s+Under the album art/);
 
   // a new song: "Out now" may be true for it too, a date is not
   for (const [under, next] of [['Out now', 'Out now'], ['January 9', ''], ['next month', 'next month']]) {
@@ -2776,6 +2778,7 @@ def test_the_ending_makes_itself(pretend):
   await art({ over: { layout: 'endcard', from: 331 } }); await open('v0'); await ready(); await tool('art'); await page.fill('#end-over', 'Night Bus'); await gets({ ending: { above: 'Night Bus' } }); await page.fill('#end-under', 'Out now'); await gets({ ending: { below: 'Out now' } });
   const [, over, under] = await page.evaluate(() => editor.d.view.texts), a = await thing('art'); for (const t of [over, under]) { assert.equal((await thing(t.id)).at, a.at); assert.equal(t.style, 'big_center'); } const [top, card, low] = [await spot(over.id), await spot('art'), await spot(under.id)]; assert(top.y < card.y && low.y > card.y);
   await page.fill('#end-under', 'next month'); await gets({ text: under.id, set: { text: 'next month' } }); // the same text, not one more
+  assert(await page.evaluate(() => editor.d.touched.has('art')), 'the button says that the others have it already');
   // it goes where the artwork goes, also in time
   await pull({ x: card.x, y: card.y }, { x: card.x, y: card.y - 40 }, { up: false }); const up = await spot(over.id); near(up.y, top.y - 40, 2, 'left behind'); await page.mouse.up(); await ready(); near((await spot(over.id)).y, top.y - 40, 2, 'and back'); await page.check('[name=ed-start][value=drop]', { force: true }); await ready(); assert.equal((await thing(over.id)).at, 166);
   await page.fill('#end-over', ''); await gets({ text: over.id, set: { text: '' } }); await tool('text'); assert(!await page.evaluate(id => editor.onTop(id)?.img.getAttribute('src'), over.id), 'empty words are on the video');

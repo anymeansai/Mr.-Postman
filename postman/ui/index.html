@@ -823,7 +823,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
           </fieldset>
           <fieldset class="tight" id="m-end"><legend class="label">Text at the end</legend>
             <div class="opts"><label><input type="checkbox" id="m-end-name"><span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Song name above the album art</span></label></div>
-            <label class="field"><span class="small">Under the album art</span><input type="text" id="m-end-under" maxlength="140" placeholder="Out now, next month, a date" autocomplete="off" enterkeyhint="done"></label>
+            <label class="field"><span class="small" id="m-end-under-t">Under the album art</span><input type="text" id="m-end-under" maxlength="140" placeholder="Out now, next month, a date" autocomplete="off" enterkeyhint="done"></label>
           </fieldset>
         </div>
         <fieldset class="tight" id="m-ways"><legend class="label">How the pictures change</legend>
@@ -1959,7 +1959,7 @@ function paintLook() {
   txt($('m-pace-t'), PACES[M.pace]);
   for (const b of all('input', $('m-ways'))) b.checked = ways.includes(b.value);
   for (const r of all('[name=one]')) r.checked = !!r.value === M.one; txt($('m-one-t'), M.one ? 'It runs from start to end. A short one starts again at the drop.' : 'They change on the beat.'); show($('m-speed'), !M.one); show($('m-ways'), !M.one);
-  show($('m-end'), song.has_cover && M.art.over); $('m-end-name').checked = M.name; if (document.activeElement !== $('m-end-under')) $('m-end-under').value = underArt();
+  show($('m-end'), M.art.over || !song.has_cover); txt($('m-end-name').nextElementSibling.lastChild, song.has_cover ? 'Song name above the album art' : 'Song name'); txt($('m-end-under-t'), song.has_cover ? 'Under the album art' : 'Under it'); $('m-end-name').checked = M.name; if (document.activeElement !== $('m-end-under')) $('m-end-under').value = underArt();
   txt($('m-ways-t'), ways.length ? 'Plain cuts are always in there too.' : 'Only plain cuts.');
   txt($('go-one').firstChild, `Make ${plural(n, 'video')}`); txt($('go-one').lastChild, n === 1 ? 'You see it first. Nothing goes out by itself.' : 'You see them first. Nothing goes out by itself.');
 }
@@ -2366,7 +2366,7 @@ const editor = {
     if (d === this.d) clearError(from); if (what) this.touch(d, what);
     try { await this.change(d, body); } catch (e) { this.tell(d, from, e); }
   },
-  touch(d, what) { d.touched.add(what); for (const x of this.desks.values()) x.shared.delete(what); if (what === 'caption') d.kept = false; },
+  touch(d, what) { if (what === 'words' && (d.tool === 'art' || d.view?.texts.find(t => t.id === d.words)?.pos in ENDING)) this.touch(d, 'art'); /* the words of the ending go with either of them */ d.touched.add(what); for (const x of this.desks.values()) x.shared.delete(what); if (what === 'caption') d.kept = false; },
   tell(d, from, e) { if (d === this.d) { if (e.seen) return; const el = typeof from === 'string' ? $(from) : from; complain(el.closest('[data-err]')?.offsetParent ? el : $('tl-play'), e.message, e.status); } // what it is about can be closed by now
     else toast(`Not saved yet: ${e.message}`); },
   // Sent when the hand rests for a moment. Going on, or to another video, does not wait for that.
@@ -2415,6 +2415,7 @@ const editor = {
     t.x ??= base.x; t.y ??= base.y; const late = id !== 'art' && (t.from === 'art' || t.to === 'art') && !!d.mine.art?.from; // it goes where the artwork goes
     const side = id !== 'art' && !mine.x && !mine.y && base.moved === false && { above: -1, below: 1 }[base.pos], arts = side && d.mine.art && d.view.art && this.thing(d, 'art'); // the words of the ending stay right at the artwork, wherever that is pulled to
     if (arts && arts.layout === d.view.art.layout) { const was = d.view.art; t.x += arts.x - was.x; t.y += arts.y - was.y + side * (arts.size / was.size - 1) * was.h / 2; } if (side && mine.size) t.y += side * (t.size / base.size - 1) * base.h / 2;
+    if (side && base.half) { const half = base.half * t.size / base.size; t.y = between(half, t.y - base.y + base.free, 1 - half); } // never out of the picture
     if (mine.from || mine.to || late) { const [first, end] = span(t, d.view, id === 'art' ? null : d.view.art ? this.thing(d, 'art').at : base.from === 'art' ? base.at : null); t.at = first; t.frames = end - first; }
     return t;
   },

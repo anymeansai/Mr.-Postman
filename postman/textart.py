@@ -516,17 +516,30 @@ def _place(thing: dict, middle: tuple) -> tuple[float, float]:
 def stood(thing: dict, plan: dict) -> dict:
     """A text right above or right below the artwork, with its x and y filled in where nobody moved it. It goes where the
     artwork goes, and touches it: there is air of its own around the letters. Anything else stays as it is."""
-    side = {"above": -1, "below": 1}.get(thing.get("pos"))
-    if not side:
+    if thing.get("pos") not in layers.ENDING:
         return thing
+    x, y, half = _next_to_art(thing, plan)
+    by_itself = {"x": x, "y": min(max(half, y), 1 - half)}
+    return {**thing, **{k: v for k, v in by_itself.items() if thing.get(k) is None}}
+
+
+def beside(thing: dict, plan: dict) -> dict:
+    """For the page, while the artwork is pulled or gets bigger: how high the words would be when there was no end to the
+    picture, and how near its edge their middle can come. Nothing for any other text."""
+    return dict(zip(("free", "half"), _next_to_art(thing, plan)[1:])) if thing.get("pos") in layers.ENDING else {}
+
+
+def _next_to_art(thing: dict, plan: dict) -> tuple[float, float, float]:
+    """x and y of a text that stands right at the artwork, and how far its middle has to stay from the edge of the picture. With
+    artwork that fills the picture the words lie on it."""
+    side = {"above": -1, "below": 1}[thing["pos"]]
     cover, path = plan.get("cover") or {}, plan.get("cover_path")
     layout, middle, _ = _shape(cover, "art", path)
     x, y = _place(cover, middle) if layout else CARDS["endcard"].middle
     high = _card_size(CARDS[layout], path)[1] * (cover.get("size") or 1) if layout else 0
     block = _shape(thing, "text")[0]
     tall = (block.tall if block else FLAT) * (thing.get("size") or 1)
-    by_itself = {"x": x / WIDE, "y": (y + side * (high + tall) / 2) / TALL}
-    return {**thing, **{k: v for k, v in by_itself.items() if thing.get(k) is None}}
+    return x / WIDE, (y + side * (high + tall) / 2) / TALL, (tall / 2 + 30) / TALL
 
 
 def placed(thing: dict, plan: dict, kind: str = "text") -> dict:
@@ -613,7 +626,9 @@ def cut(text: dict, parts: list, w: int, h: int, box: tuple) -> Image.Image:
     for top, bottom, left, right in parts:
         corners = [((x - 0.5) * at["w"] * w, (y - 0.5) * at["h"] * h) for x, y in ((left, top), (right, top), (right, bottom), (left, bottom))]
         pen.polygon([((at["x"] * w + x * cos - y * sin - box[0]) * SS, (at["y"] * h + x * sin + y * cos - box[1]) * SS) for x, y in corners], fill=255)
-    return mask.reduce(SS)
+    block = _shape(text, "text")[0]                      # up to the edge the shadow gets less, or it ends in a straight line
+    soft = block.size * (text.get("size") or 1) * w / WIDE * (.06 if text.get("anim") == "words" else .015)
+    return mask.reduce(SS).filter(ImageFilter.GaussianBlur(soft)).point([max(0, 2 * v - 255) for v in range(256)])
 
 
 def _drawn_thing(what, thing: dict, cover, px: float, at: tuple, canvas: tuple, ss: int = SS) -> Image.Image:
