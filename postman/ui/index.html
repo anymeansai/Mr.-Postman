@@ -1902,6 +1902,7 @@ addEventListener('keydown', e => { // space plays, but never steals the key from
 const clips = { list: null, picked: new Set(M.picked), src: 'all' };
 // How far the clips go before a video has to show a moment that an earlier one showed. With footage for months there is nothing to say.
 function howNew({ fresh, shown, seconds }) {
+  if (M.one) return ''; // then it is the number of clips that counts
   const n = fresh / M.seconds;
   return n >= 1 ? n < 61 ? `, enough new footage for about ${plural(Math.floor(n), 'video')}` : '' : shown > 1 ? `. ${seconds - shown < 1 ? 'Every part was used before' : 'Not enough new footage for a whole video'}. Add clips to keep it fresh.` : '';
 }
@@ -2069,8 +2070,8 @@ $('pick').addEventListener('close', () => { $('pk-grid').querySelector('video')?
 
 // Before a video shows what is in another one already, the person says so. Stock clips are not asked about: there are always new ones.
 async function mayRepeat(count, ids) {
-  const own = ids.length ? (await call('GET', '/api/clips')).filter(c => ids.includes(c.id)) : [S.clips], sum = key => own.reduce((all, c) => all + c[key], 0);
-  const n = Math.floor(sum('fresh') / M.seconds), rest = count - n;
+  const own = ids.length || M.one ? (await call('GET', '/api/clips')).filter(c => !ids.length || ids.includes(c.id)) : [S.clips], sum = key => own.reduce((all, c) => all + c[key], 0);
+  const n = M.one ? own.reduce((all, c) => all + Math.max(Math.floor(c.fresh / M.seconds), c.shown < 1 ? 1 : 0), 0) /* each video takes a clip of its own, also a short one */ : Math.floor(sum('fresh') / M.seconds), rest = count - n;
   if (!(rest > 0) || count === 1 && sum('shown') < 1) return true; // enough, or nobody knows (then it is NaN), or the very first video, which has nothing to repeat
   return ask({
     title: n ? `New footage for only ${plural(n, 'video')}` : 'Not enough new footage', bad: false, yes: count === 1 ? 'Make it anyway' : 'Make them anyway',
@@ -2088,7 +2089,7 @@ async function makeVideos(count) {
   if (mode === 'stock' || mode === 'mix') { if (M.term.trim()) body.stock_term = M.term.trim(); await shelf.line; body.stock_skip = [...shelf.out]; }
   if (hooks.length) body.hooks = hooks;
   if ((mode === 'folder' && !c.reading || mode === 'pick') && !await mayRepeat(count, body.clip_ids)) return;
-  const { video_ids } = await call('POST', '/api/batches', body);
+  const { video_ids } = await call('POST', '/api/batches', body); M.under[M.song] = body.ending.under; keepM(); // also when it came from the last song: this one keeps it
   clearError($('c-up')); shelf.asked = null; if (P.wish) P.wish.ids = video_ids; // these are the ones for that day
   await refresh();
   R.batch = videoOf(video_ids[0])?.batch_id ?? null; P.only = null; P.mine = false;
@@ -3851,6 +3852,7 @@ function tooLate(day) { // and says so
 function giveDay(id, day) {
   const list = todo(), v = list.find(v => v.id === id); if (!v || dayOf(v) === day || tooLate(day)) return;
   P.month ||= shownMonth(list); P.past.push(asItWas()); P.mine = P.placed = true; P.slots[id] = slotOn(day);
+  if ($('p-rows').contains(document.activeElement)) document.activeElement.blur(); // a box that has the cursor is not written, and it may be the one of this video
   P.said = `${list.length === 1 ? 'Your video' : `Video ${list.indexOf(v) + 1}`} is on ${asShort(fromKey(day))} now.`; clearError($('p-go')); byHand();
 }
 const shownMonth = list => P.month || monthsOn(fromKey(list.map(dayOf).filter(Boolean).sort()[0] || dayKey(new Date())), 0);

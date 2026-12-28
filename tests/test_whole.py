@@ -313,7 +313,7 @@ def edit_it(program, video):
     for change in ({"text": "hook", "set": first}, {"text": "new", "set": more}, {"art": {"layout": "corner", "from": 300}}):
         view = program.ask("POST", f"{path}/edit", change)
         assert view["film"] == before["film"] and view["changed"], change
-    assert {k: view["texts"][0][k] for k in first} == first and [t["at"] for t in view["texts"]] == [0, before["drop_frame"]]
+    assert {k: view["texts"][0][k] for k in first} == first and [t["at"] for t in view["texts"]] == [0, 300, before["drop_frame"]]  # the name of the song goes with the artwork
     shots = {shot["clip_id"]: shot["at"] + 3 for shot in view["segments"]}  # one of the clips is grey, but not two of them
     colour = {grade: max(np.ptp(picture_of(program.http.get(f"{path}/edit/look/{grade}.jpg", params={"at": at}).content, 90, 160),
                                 axis=2).mean() for at in list(shots.values())[:2]) for grade in ("none", "mono")}

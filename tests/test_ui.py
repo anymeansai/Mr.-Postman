@@ -830,6 +830,10 @@ def test_a_video_is_held_and_dragged_to_another_day(pretend):
   // from the list, with the days out of sight: near the edge the page moves on
   await p.evaluate(() => scrollTo(0, $('p-rows').getBoundingClientRect().top + scrollY - 200)); assert((await p.mid(cell(4)))[1] < 0); from = await p.held('#p-rows li:nth-child(3) .got'); await p.pull(from, [200, 100], false);
   await p.waitForFunction(k => $('p-days').querySelector(`[data-day="${k}"]`).getBoundingClientRect().top > 170, key(4)); await p.pull([200, 100], await p.mid(cell(4)), false); await p.waitForTimeout(60); await p.pull(await p.mid(cell(4)), await p.mid(cell(4))); assert.deepEqual(await p.days(), [9, 9, 4].map(key)); assert(!await p.isVisible('#watch'), 'and then it played');
+
+  // a day that was typed in the list still has the cursor: the list goes along with the drag all the same
+  const typed = p.locator('#p-rows li:nth-child(2) [type=date]'); await typed.fill(key(5)); assert.deepEqual(await p.days(), [9, 5, 4].map(key)); await p.evaluate(() => $('p-days').scrollIntoView({ block: 'center' })); await p.waitForTimeout(100); assert.equal(await p.evaluate(() => document.activeElement.type), 'date');
+  await p.pull(await p.held(cell(5) + ' .got'), await p.mid(cell(8))); assert.deepEqual(await p.days(), [9, 8, 4].map(key)); assert.equal(await typed.inputValue(), key(8), 'two days for one video');
 """)
 
 
@@ -1201,6 +1205,9 @@ def test_one_clip_and_the_words_at_the_end(pretend):
   for (const [under, next] of [['Out now', 'Out now'], ['January 9', ''], ['next month', 'next month']]) {
     await page.evaluate(() => localStorage.clear()); await it(s => { s.settings.look = { pace: 'auto', transitions: ['cut'], one: false, ending: { name: true, under } }; }, false); await reload(); await at('make'); await page.click('#m-songs button >> nth=0'); assert.equal(await page.inputValue('#m-end-under'), next, under);
   }
+  // a song keeps the words that it was made with, also when they came from the one before it
+  await it(s => { s.settings.look.ending.under = 'Out now'; }, false); await page.evaluate(() => localStorage.clear()); await reload(); await at('make'); await page.click('#m-songs button >> nth=0'); body = await last(); assert.equal(body.ending.under, 'Out now');
+  await it(s => { s.settings.look = { ...s.settings.look, ending: { name: true, under: 'next month' } }; }, false); await reload(); await at('make'); await page.evaluate(() => refresh()); assert.equal(await page.inputValue('#m-end-under'), 'Out now', 'the words of another song');
 """)
 
 
@@ -1782,7 +1789,11 @@ def test_it_asks_before_it_repeats_anything(pretend):
   // Picked ones count by themselves, however much there is in the others
   await it(s => { s.clips.fresh = 500; s.clips.shown = 50; }); await answer('GET /api/clips', 200, [30, 3].map((fresh, i) => ({ id: 'c' + i, name: `c${i}.mp4`, duration: 30.1, source: 'mine', fresh, shown: 30 - fresh })));
   await at('make'); await page.check('[name=mode][value=pick]'); await page.click('#c-choose'); await page.locator('#pk-grid .sel').nth(1).click(); await page.click('#pk-use');
-  await page.click('#go-one'); await page.waitForSelector('#ask[open]'); assert.match(await box(), /^Not enough new footage/); assert.equal(await made(), 3);
+  await page.click('#go-one'); await page.waitForSelector('#ask[open]'); assert.match(await box(), /^Not enough new footage/); assert.equal(await made(), 3); await page.click('#ask-no'); await shut();
+  // One clip in each video: then the clips count, and a short one is enough for a video
+  await answer('GET /api/clips', 200, [[8, 0], [8, 0], [34, 0], [2, 28]].map(([fresh, shown], i) => ({ id: 'c' + i, name: `c${i}.mp4`, duration: fresh + shown, source: 'mine', fresh, shown }))); await page.check('[name=mode][value=folder]'); await page.check('[name=one][value="1"]', { force: true });
+  await page.evaluate(() => { howMany().count = 5; paint(); }); await page.click('#go-one'); await page.waitForSelector('#ask[open]'); assert.match(await box(), /^New footage for only 4 videos/); await page.click('#ask-no'); await shut();
+  await page.evaluate(() => { howMany().count = 4; paint(); }); await page.click('#go-one'); await page.waitForFunction(() => location.hash.startsWith('#review')); assert.equal(await made(), 4);
 """)
 
 
