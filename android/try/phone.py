@@ -35,7 +35,8 @@ def shell(line) -> str:
 
 
 def pid() -> str:
-    return shell(f"pidof {APP} || true")
+    """There are two of them for a moment while the app starts another program: it copies itself first. The app is the older one."""
+    return min(shell(f"pidof {APP} || true").split(), key=int, default="")
 
 
 def screen() -> bytes:

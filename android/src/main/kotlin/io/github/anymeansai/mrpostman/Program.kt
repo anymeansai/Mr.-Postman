@@ -11,6 +11,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Binder
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -142,6 +143,7 @@ class Program : Service() {
         .setContentText(if (!open) "It closes by itself when it's done." else if (working) "You can close the app, it keeps going."
             else "Swipe the app away to close it.")
         .setContentIntent(toOpen())
+        .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }  // not 10 s later
         .build()
 
     private fun toOpen() = PendingIntent.getActivity(
