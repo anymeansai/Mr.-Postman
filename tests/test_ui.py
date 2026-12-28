@@ -1537,6 +1537,39 @@ def test_clips_can_be_added_without_a_song(pretend):
 """)
 
 
+def test_how_far_the_clips_go(pretend):
+    """Next to how many there are: for how many videos of this length they have moments that nobody saw yet."""
+    tell(pretend, r"""
+  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 8, seconds: 96, problems: [], fresh: 95.5, shown: 0, takes: 0.97 }; });
+  await at('make'); await page.click('#m-songs button'); const says = async words => assert.equal(await page.innerText('#t-folder'), words);
+  await says('8 clips ready, enough new footage for about 6 videos'); // 15 seconds each
+  await page.fill('#m-secs', '45'); await says('8 clips ready, enough new footage for about 2 videos');
+  await page.fill('#m-secs', '60'); await says('8 clips ready, enough new footage for about 1 video');
+  await page.fill('#m-secs', '15'); await it(s => { s.clips.fresh = 9; s.clips.shown = 86.5; });
+  await says('8 clips ready. Not enough new footage for a whole video. Add clips to keep it fresh.');
+  await it(s => { s.clips.fresh = 0.4; s.clips.shown = 95.1; }); await says('8 clips ready. Every part was used before. Add clips to keep it fresh.');
+  for (const width of [360, 412, 1280]) {
+    await page.setViewportSize({ width, height: 800 }); const [wide, box, row] = await page.evaluate(() => [document.documentElement.scrollWidth, ...['#t-folder', '#t-folder'].map((q, i) => { const e = document.querySelector(q), b = (i ? e.closest('label') || e.parentElement : e).getBoundingClientRect(); return [b.left, b.right, b.bottom]; })]);
+    assert(wide <= width && box[0] >= row[0] && box[1] <= row[1] + 1 && box[2] <= row[2] + 1, `it does not fit at ${width}: ${[wide, box, row]}`);
+  }
+  await it(s => { s.clips.fresh = 1; s.clips.shown = 0; s.clips.count = 1; }); await says('1 clip ready'); // one short clip that no video used: nothing was used before
+  await it(s => { s.clips.fresh = 9000; s.clips.count = 500; }); await says('500 clips ready'); // for months
+  await it(s => { delete s.clips.fresh; delete s.clips.shown; delete s.clips.takes; }); await says('500 clips ready');
+""")
+
+
+def test_how_far_the_picked_clips_go(pretend):
+    tell(pretend, r"""
+  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 6, seconds: 180, problems: [], fresh: 130, shown: 50, takes: 1 }; });
+  await answer('GET /api/clips', 200, [30, 30, 0.2].map((fresh, i) => ({ id: 'c' + i, name: `c${i}.mp4`, duration: 30.1, source: 'mine', fresh })));
+  await at('make'); await page.click('#m-songs button'); await page.check('[name=mode][value=pick]'); await page.click('#c-choose'); await page.waitForSelector('#pk-grid .sel');
+  const says = async words => assert.equal(await page.innerText('#pk-n'), words), pick = i => page.locator('#pk-grid .sel').nth(i).click();
+  await says('None picked yet'); await pick(0); await says('1 picked, enough new footage for about 2 videos');
+  await pick(1); await says('2 picked, enough new footage for about 4 videos');
+  await page.click('#pk-none'); await pick(2); await says('1 picked. Every part was used before. Add clips to keep it fresh.');
+""")
+
+
 def test_the_whole_song_name_can_be_read(pretend):
     """It goes into every post, so what is wrong with it must not hide behind three dots."""
     tell(pretend, r"""

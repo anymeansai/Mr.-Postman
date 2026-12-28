@@ -1848,12 +1848,17 @@ addEventListener('keydown', e => { // space plays, but never steals the key from
 
 /* ---------- choosing clips ---------- */
 const clips = { list: null, picked: new Set(M.picked), src: 'all' };
+// How far the clips go before a video has to show a moment that an earlier one showed. With footage for months there is nothing to say.
+function howNew({ fresh, shown }) {
+  const n = fresh / M.seconds / S.clips.takes;
+  return n >= 1 ? n < 61 ? `, enough new footage for about ${plural(Math.floor(n), 'video')}` : '' : shown > 1 ? `. ${n < 0.1 ? 'Every part was used before' : 'Not enough new footage for a whole video'}. Add clips to keep it fresh.` : '';
+}
 function paintClips() {
   const c = S.clips, key = S.keys.pixabay, stock = M.mode === 'stock' || (M.mode === 'folder' && M.mix);
   for (const r of all('input[name=mode]')) if (r.checked !== (r.value === M.mode)) r.checked = r.value === M.mode;
   if (c.count && !clips.had) { clearError($('go-one')); clearError($('c-choose')); } // "Your clips folder is empty"
   clips.had = c.count;
-  txt($('t-folder'), c.count ? `${plural(c.count, 'clip')} ready` : c.reading ? 'Reading your clips' : 'Empty right now');
+  txt($('t-folder'), c.count ? `${plural(c.count, 'clip')} ready${howNew(c)}` : c.reading ? 'Reading your clips' : 'Empty right now');
   txt($('t-pick'), clips.picked.size ? `${clips.picked.size} picked` : 'You choose which ones');
   txt($('t-stock'), key ? 'Free videos from Pixabay' : 'Needs a free key');
   show($('c-folder'), M.mode === 'folder'); show($('c-pick'), M.mode === 'pick');
@@ -1982,7 +1987,8 @@ function paintPicker() {
     h('button', { class: 'peek', 'aria-label': `Play ${c.name}`, onclick: e => peek(e.currentTarget.parentElement, c) }, icon('play')),
     h('span', { class: 'len' }, clock(c.duration))), (el, c) => attr(el.querySelector('.sel'), 'aria-pressed', clips.picked.has(c.id)));
   const n = clips.picked.size;
-  txt($('pk-n'), n ? `${n} picked` : 'None picked yet'); txt($('pk-use'), n ? `Use ${plural(n, 'clip')}` : 'Use these'); show($('pk-del'), n); show($('pk-none'), n);
+  const mine = clips.list.filter(c => clips.picked.has(c.id)), sum = f => mine.reduce((all, c) => all + f(c), 0);
+  txt($('pk-n'), n ? `${n} picked${howNew({ fresh: sum(c => c.fresh), shown: sum(c => c.duration - c.fresh - 0.1) })}` : 'None picked yet'); txt($('pk-use'), n ? `Use ${plural(n, 'clip')}` : 'Use these'); show($('pk-del'), n); show($('pk-none'), n);
 }
 function peek(box, clip) {
   const old = $('pk-grid').querySelector('video'), mine = old && old.parentElement === box;

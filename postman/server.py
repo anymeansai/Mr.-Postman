@@ -325,7 +325,7 @@ def create_app(engine: Engine, port: int, token: str, on_quit: Callable[[], None
 
     # clips
 
-    simple("GET", "/api/clips", lambda: [engine.clip_view(c) for c in engine.clips()])
+    simple("GET", "/api/clips", lambda: engine.clip_views(engine.clips()))
 
     @route("POST", "/api/clips")
     async def add_clips(request: Request):
