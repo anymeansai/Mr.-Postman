@@ -566,17 +566,66 @@ def test_the_tick_belongs_to_what_is_on_the_page(pretend):
 """)
 
 
-def test_a_video_that_gets_ready_later_does_not_slip_in(pretend):
+def test_a_video_that_gets_its_cuts_later_does_not_slip_in(pretend):
+    """Nobody could have watched it yet. So Next is not there before all of them can be played, and who comes here another way goes on without it."""
     tell(pretend, r"""
-  await it(s => { s.videos.push({ ...s.videos[0], id: 'v3', status: 'rendering', progress: 0.5 }); });
-  await at('review'); await page.click('text=Carry on with the 2 that are ready'); await page.waitForSelector('#p-go >> visible=true');
+  await it(s => { s.videos.push({ ...s.videos[0], id: 'v3', status: 'queued', planned: false, progress: 0 }); });
+  await at('review'); await seen('#r-grid .vid'); assert(await page.isHidden('#r-next')); await at('review/post'); await page.waitForSelector('#p-go >> visible=true');
   await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#p-seen');
-  await it(s => { s.videos[3].status = 'ready'; });
+  await it(s => { Object.assign(s.videos[3], { status: 'rendering', planned: true }); });
   assert.equal(await page.innerText('#p-seen-t'), 'I watched these 2 videos'); assert(await page.isChecked('#p-seen'));
   await page.click('#p-go'); await page.waitForSelector('text=The pretend server says no.');
   assert.deepEqual((await asked('/api/approve'))[0].video_ids, ['v0', 'v1']);
   await page.click('#p-back'); await next(); // now all three
   assert.equal(await page.innerText('#p-seen-t'), 'I watched these 3 videos'); assert(!await page.isChecked('#p-seen'));
+""")
+
+
+def test_planning_while_the_videos_are_being_made(pretend):
+    """From the overview: everything on "Where and when" works, and nothing falls off or jumps when they get finished."""
+    tell(pretend, DAYS + r"""
+  const making = n => it(s => { s.videos.forEach((v, i) => Object.assign(v, i < n ? { status: i ? 'queued' : 'rendering', planned: true, cover: { kind: 'frame', frame: 12 } } : { status: 'ready' })); });
+  await making(2); await at('review'); assert.equal(await page.innerText('#r-count'), 'Still finishing them'); await next(); assert.equal(await page.innerText('#p-title'), '2 videos');
+  const line = () => page.innerText('#p-still'), pics = () => page.$$eval('#p-fan img', all => all.map(i => new URL(i.src).pathname));
+  assert.equal(await line(), 'Still finishing your videos. You can schedule them now, they go out by themselves.'); assert.deepEqual(await pics(), ['/api/videos/v0/frame/12', '/api/videos/v1/frame/12'], 'a picture that is not there yet');
+  await press(key(4)); await press(key(6)); await page.fill('#p-time', '19:30'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#tt-comment'); await page.check('#p-seen');
+  const places = () => page.evaluate(() => ['p-title', 'p-facts', 'p-seen', 'p-go', 'p-rows'].map(id => { const r = $(id).getBoundingClientRect(); return [id, r.top, r.left, r.height]; })), was = await places();
+  await making(1); assert(await page.isChecked('#p-seen')); await making(0); assert.equal(await line(), 'Your videos are finished.'); assert.deepEqual(await places(), was, 'it jumps when they are done');
+  assert.deepEqual(await pics(), ['/api/videos/v0/thumb', '/api/videos/v1/thumb']); assert(await page.isChecked('#p-seen'), 'the tick went away because they are finished'); assert(await page.isHidden('#p-sum .err')); assert.deepEqual(await days(), [key(4), key(6)]);
+  await making(1); assert.deepEqual((await send()).times, { v0: key(4) + 'T19:30', v1: key(6) + 'T19:30' }); assert.equal((await asked('/api/approve'))[0].tiktok.privacy, 'SELF_ONLY');
+
+  // another version is another video, and one that did not work goes nowhere
+  await it(s => { s.posts = s.posts.filter(p => p.video_id === 'v2'); }); await making(2); await at('review'); await next(); await page.check('#p-seen'); await it(s => { s.videos[0].rev = 2; }); assert(!await page.isChecked('#p-seen'));
+  await it(s => { Object.assign(s.videos[0], { status: 'failed', error: 'No space left.' }); }); assert.equal(await page.innerText('#p-title'), '1 video'); assert.equal(await line(), 'Still finishing your video. You can schedule it now, it goes out by itself.');
+  await it(s => { Object.assign(s.videos[1], { status: 'failed', error: 'No space left.' }); }); await page.waitForFunction(() => location.hash === '#review'); await seen('text=No space left.');
+""")
+
+
+def test_nothing_to_finish_nothing_to_say(pretend):
+    tell(pretend, r"""
+  await at('review'); await next(); assert(await page.isHidden('#p-still')); await it(s => { for (const v of s.videos) v.status = 'rendering'; }); await page.waitForSelector('#p-still >> visible=true');
+  await page.click('#p-back'); await it(s => { for (const v of s.videos) v.status = 'ready'; }); await next(); assert(await page.isHidden('#p-still'), 'old news');
+""")
+
+
+def test_a_post_whose_video_is_still_being_made(pretend):
+    """In plain words, everywhere it can be seen. And it can still be moved, cancelled and watched."""
+    tell(pretend, DAYS + r"""
+  await some(1, s => { Object.assign(s.videos[0], { status: 'rendering', progress: 0.4, planned: true, cover: { kind: 'frame', frame: 12 } }); }); await at('review'); assert.equal(await page.innerText('#r-next'), 'Next: post it'); await next();
+  assert.match(await facts(), /As soon as it is finished/); assert.equal(await page.innerText('#p-still'), 'Still finishing your video. You can post it now, it goes out by itself.');
+  await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.equal((await send()).when, 'now'); await seen('text=Done. It goes out as soon as it is finished.');
+  const row = () => page.innerText('.pr .st'); assert.equal(await row(), 'Being made'); await seen('.pr >> text=It goes out by itself as soon as it is finished.'); assert.match(await page.getAttribute('.day.sel .n', 'aria-label'), /Being made/); assert.match(await page.evaluate(() => document.querySelector('.grp img').src), /m0\/frame\/12/);
+  assert.match(await page.innerText('.day.sel .chip .w'), /Being made/); assert(await page.isVisible('.grp >> text=Move')); assert(await page.isVisible('.grp >> text=Cancel'));
+  await at('review'); await page.click('#r-done summary'); assert.equal(await page.innerText('#r-grid2 .wait span'), 'Still making it. It goes out by itself.'); assert.equal(await page.innerText('#r-next'), 'See the calendar'); assert.equal(await page.innerText('#r-count'), 'Nothing left to do here');
+  await page.click('#foot-quit'); assert.equal(await page.innerText('#ask-t'), '1 post still has to be handed over. That carries on the next time you open it.'); await page.click('#ask-no');
+
+  // planned for a day: it is that day that counts
+  await it(s => { s.posts[0].when = noon(2); }); await at('calendar'); await page.click(`#cal-days [data-day="${key(2)}"]`); await seen('.pr >> text=It still goes out at this time, by itself.');
+  await it(s => { s.videos[0].status = 'ready'; }); assert.equal(await row(), 'Waiting'); assert(await page.isHidden('.pr p')); assert.match(await page.evaluate(() => document.querySelector('.day.sel .chip img').src), /m0\/thumb/);
+
+  // it could not be made: what helps is a new version, and trying the same again does not
+  await it(s => { s.videos[0].status = 'failed'; Object.assign(s.posts[0], { status: 'failed', detail: 'The video could not be made. Press New version.' }); }); await seen('.pr >> text=The video could not be made.'); assert.equal(await page.locator('.pr >> text=Try again').count(), 0);
+  await page.click('.pr button >> text=New version'); await page.waitForFunction(() => location.hash === '#review/edit/m0'); assert.equal((await asked('/api/videos/m0/remix')).length, 1);
 """)
 
 
@@ -1579,9 +1628,9 @@ def test_fewer_days_than_videos_leaves_the_rest_in_review(pretend):
 
 
 def test_a_press_on_a_day_puts_a_video_there(pretend):
-    """The Calendar only showed what was there. Now a day takes a video: one that is ready, or a new one."""
+    """The Calendar only showed what was there. Now a day takes a video: one that can be watched, or a new one."""
     tell(pretend, DAYS + r"""
-  await itIs(2026, 11, 30, 9); await some(3, s => { s.settings.last_post = { platforms: ['tiktok'], when: 'now', time: '18:00', vary: 15 }; s.videos[2].status = 'rendering'; s.posts = [{ ...post(0), when: new Date(2027, 0, 5, 18).toISOString() }]; }); await at('calendar');
+  await itIs(2026, 11, 30, 9); await some(3, s => { s.settings.last_post = { platforms: ['tiktok'], when: 'now', time: '18:00', vary: 15 }; Object.assign(s.videos[2], { status: 'queued', planned: false }); s.posts = [{ ...post(0), when: new Date(2027, 0, 5, 18).toISOString() }]; }); await at('calendar');
   const open = async k => { await page.click('#cal-today'); while (!await page.locator(`#cal-days [data-day="${k}"]`).count()) await page.click('#cal-next'); await page.click(`#cal-days [data-day="${k}"]`); };
   await open('2026-12-29'); assert.equal(await page.innerText('#panel'), 'Tuesday, December 29\n\nNo posts on this day.');
   await open('2027-01-05'); assert.equal(await page.locator('#pn-list > *').count(), 1); assert.equal(await page.innerText('#pn-add h2'), 'Add a post on Tuesday, January 5');
@@ -1600,8 +1649,10 @@ def test_a_press_on_a_day_puts_a_video_there(pretend):
 def test_a_day_with_no_video_to_choose_from(pretend):
     """It said "Every video has its day already", also to somebody who had none, or whose videos were still being made."""
     tell(pretend, DAYS + r"""
-  const says = async () => { await at('calendar'); assert.equal(await page.innerText('#pn-add p'), 'No finished video is waiting for a day.'); assert.equal(await page.locator('#pn-pics button').count(), 0); assert(await page.isVisible('#pn-make')); };
-  await some(0); await says(); await some(2, s => { for (const v of s.videos) v.status = 'rendering'; }); await says();
+  const says = async () => { await at('calendar'); assert.equal(await page.innerText('#pn-add p'), 'No video is waiting for a day.'); assert.equal(await page.locator('#pn-pics button').count(), 0); assert(await page.isVisible('#pn-make')); };
+  await some(2, s => { for (const v of s.videos) Object.assign(v, { status: 'queued', planned: false }); }); await says(); // nothing to watch yet
+  await some(2, s => { for (const v of s.videos) Object.assign(v, { status: 'rendering', planned: true }); }); assert.equal(await page.locator('#pn-pics button').count(), 2, 'they have their cuts, so they can get a day');
+  await page.click('#pn-pics button >> nth=1'); await page.waitForSelector('#p-go >> visible=true'); assert.equal(await page.innerText('#p-title'), '1 video'); await some(0); await says();
 """)
 
 
@@ -2843,20 +2894,20 @@ def test_a_change_from_before_is_still_there(pretend):
 """)
 
 
-def test_going_on_saves_and_waits_by_itself(pretend):
+def test_going_on_saves_and_does_not_wait(pretend):
+    """Next goes to "Where and when" right away. The finished videos are made meanwhile."""
     edit(pretend, r"""
   await it(s => { s.posts = []; s.slow = 2; }); await open('v0'); await tool('filter'); await page.check('[name=ed-grade][value=cold]', { force: true }); await stands('Saved'); await ready();
-  await freeze(true); await page.click('#ed-go'); await says("Making the full version. I'll go on by myself."); assert.equal((await asked('/api/videos/v0/edit/save')).length, 1); await seen('text=Almost there');
-  assert(await page.isHidden('#ed-wait'), 'a black hole instead of the video'); assert(await page.isHidden('#ed-pill')); // the film is the same, so it can be watched meanwhile
-  await page.click('#ed-stay'); await page.waitForFunction(() => $('ed-go').textContent.startsWith('Next: where and when')); await says(''); await freeze(false); await page.waitForFunction(() => videoOf('v0').status === 'ready'); assert.equal(await where(), '#review/edit/v0', 'went on after Stay here');
+  await freeze(true); await page.click('#ed-go'); await comes('#review/post'); assert(await page.evaluate(() => making(videoOf('v0')))); assert.equal((await asked('/api/videos/v0/edit/save')).length, 1);
+  assert.equal(await page.innerText('#p-title'), '3 videos'); await comesUp('#p-still >> text=Still finishing your videos.'); await freeze(false); await comesUp('#p-still >> text=Your videos are finished.'); assert.equal(await where(), '#review/post');
 
-  await freeze(true); await page.check('[name=ed-grade][value=warm]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await comesUp('#ed-pill >> text=Updating'); // saved before its film was there, so the picture is still the old one
-  await comesUp('text=Carry on with the 2 that are ready'); await freeze(false); await comes('#review/post'); assert.equal(await page.innerText('#p-title'), '3 videos'); assert.equal((await asked('/api/videos/v0/edit/save')).length, 2);
+  // saved before its film was there: the video is made all the same, and who comes back meanwhile stays
+  await open('v0'); await tool('filter'); await freeze(true); await page.check('[name=ed-grade][value=warm]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await comes('#review/post'); await comesUp('#p-still >> text=Still finishing');
+  await open('v0'); await says(''); assert(!await page.isDisabled('#ed-go')); await comesUp('#ed-pill >> text=Getting your video ready'); await freeze(false); await ready(); await page.waitForFunction(() => videoOf('v0').status === 'ready'); await page.evaluate(() => refresh()); assert.equal(await where(), '#review/edit/v0', 'it went on by itself');
 
-  // another cover in the meantime is work too, so it stays
-  await open('v0'); await tool('filter'); await freeze(true); await page.check('[name=ed-grade][value=cold]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await says("Making the full version. I'll go on by myself."); await tool('cover'); await page.evaluate(() => { const r = document.querySelector('[name=cv-kind][value=art]'); r.checked = true; r.onchange(); }); await page.waitForFunction(() => !editor.d.saving); await says(''); await freeze(false); await page.waitForFunction(() => videoOf('v0').status === 'ready'); await page.waitForTimeout(300); assert.equal(await where(), '#review/edit/v0', 'it went on in the middle of the cover');
-  // while it only waits for an answer nothing is being made, so there is no number to say
-  assert.equal(await page.evaluate(() => { editor.going = {}; editor.say(); const said = $('ed-say').textContent; editor.going = null; editor.say(); return said; }), '');
+  // not before every one of them has its cuts, for until then there is nothing to watch
+  await it(s => { Object.assign(s.videos[1], { status: 'queued', planned: false }); }); assert(await page.isDisabled('#ed-go')); await it(s => { Object.assign(s.videos[1], { status: 'rendering', planned: true }); }); assert(!await page.isDisabled('#ed-go'));
+  await it(s => { Object.assign(s.videos[2], { status: 'failed', error: 'A clip was gone.' }); }); await page.click('#ed-go'); await comes('#review/post'); await comesUp("text=1 video didn't work. You find it in Review."); assert.equal(await page.innerText('#p-title'), '2 videos'); await it(s => { for (const v of s.videos) v.status = 'ready'; });
 
   // just this one
   await open('v1'); await page.click('#ed-more'); await page.click('text=Post just this one'); await comes('#review/post'); await comesUp('#p-title >> text=/^1 video$/'); assert.equal((await asked('/api/videos/v1/edit/save')).length, 0);
@@ -3050,6 +3101,30 @@ def test_what_was_typed_right_before_closing(pretend):
   for (let n = 0; n < 60 && !await patch(); n++) await page.waitForTimeout(50);
   assert.equal((await patch())?.captions.all.caption, 'last caption'); assert.deepEqual(await sent(), [{ text: 'hook', set: { text: 'last words' } }]);
   await page.keyboard.up('Meta'); await tool('text'); await page.fill('#ed-hook', 'one more'); await page.keyboard.down('Meta'); await gets({ text: 'hook', set: { text: 'one more' } });
+""")
+
+
+def test_what_was_watched_stays_watched_when_the_file_is_there(pretend):
+    """The editor played the film of exactly this video, also of a change that was just made. Another one that nobody played is not ticked."""
+    edit(pretend, r"""
+  await it(s => { s.posts = []; s.videos = s.videos.slice(0, 2); }); const play = () => page.evaluate(() => { const film = $('ed-video'), d = editor.d; d.played = new Set(Array.from({ length: Math.ceil(film.duration * 4) }, (_, i) => i)); editor.last_t = film.currentTime; });
+  const watch = async () => { await ready(); await page.click('#ed-big'); await page.waitForFunction(() => editor.playing && !$('ed-video').paused && !$('ed-video').muted); await play(); await page.waitForFunction(() => editor.d.watched === editor.d.turn); await page.evaluate(() => editor.stop()); };
+  await open('v0'); await tool('filter'); await page.check('[name=ed-grade][value=cold]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await watch(); await freeze(true);
+  await page.click('#ed-more'); await page.click('text=Post just this one'); await comes('#review/post'); assert(await page.evaluate(() => making(videoOf('v0')))); assert(await page.isChecked('#p-seen'), 'watched, but not ticked');
+  await freeze(false); await comesUp('#p-still >> text=Your video is finished.'); assert(await page.isChecked('#p-seen')); assert.equal(await page.evaluate(() => P.changed), false);
+  await page.click('#p-back'); await page.click('#r-next'); await comes('#review/post'); assert.equal(await page.innerText('#p-title'), '2 videos'); assert(!await page.isChecked('#p-seen'), 'nobody has watched the other one');
+
+  // changed after that: then it is another video
+  await open('v0'); await freeze(true); await tool('filter'); await page.check('[name=ed-grade][value=mono]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-more'); await page.click('text=Post just this one'); await comes('#review/post'); assert(!await page.isChecked('#p-seen'), 'ticked for the video before the change');
+""")
+
+
+def test_watching_a_video_on_the_calendar_before_it_is_finished(pretend):
+    """Its film is there, so nobody looks at an empty page. Changing it is not possible any more."""
+    edit(pretend, r"""
+  await it(s => { Object.assign(s.videos[2], { status: 'rendering', planned: true, progress: 0.3 }); s.posts[0].status = 'approved'; }); await open('v2'); await comesUp("text=It's on the calendar and still being made. To change it, cancel its posts first."); await ready(); assert.match(await page.evaluate(() => $('ed-video').src), /^blob:/); assert.equal(await page.locator('.thing').count(), 1);
+  assert.deepEqual(await page.locator('#ed-bar button:enabled').allTextContents(), ['Caption', 'Cover']); assert(await page.isHidden('#ed-pill')); await page.click('#ed-big'); await page.waitForFunction(() => editor.playing); await page.evaluate(() => editor.stop());
+  await it(s => { s.videos[2].status = 'ready'; }); await page.waitForFunction(() => /videos\/v2\/file/.test($('ed-video').src)); assert.equal(await page.locator('.thing').count(), 0); await comesUp("text=It's on the calendar. To change it, cancel its posts first.");
 """)
 
 
@@ -3463,8 +3538,10 @@ def test_what_is_pressed_in_the_meantime_counts(pretend):
   // "Choose" answers late: by then the next video is open, and it keeps its clip
   let letGo; const late = new Promise(ok => { letGo = ok; }); await page.route('**/api/clips', async r => { await late; await r.continue(); }); await tool('clips', 'clip'); await page.click('#tl-choose'); await page.click('#ed-next'); await comes('#review/edit/v1'); letGo(); await page.waitForTimeout(1000); assert.equal(await page.locator('dialog[open]').count(), 0, 'a window for the video before'); assert.deepEqual([await sent('v0'), await sent('v1')], [[], []]);
 
-  // it goes on by itself when everything is saved, but never away from somebody who types
-  await page.unroute('**/api/clips'); await open('v0'); await ready(); await tool('text'); await page.fill('#ed-hook', 'other words'); await freeze(true); await page.waitForFunction(() => !editor.d.sending && editor.d.view.texts[0].text === 'other words'); await page.click('#ed-go'); await page.waitForFunction(() => $('ed-go').getAttribute('aria-busy') === 'true'); await page.click('#ed-hook'); await page.keyboard.type(' and'); await freeze(false); await page.evaluate(() => refresh()); await page.waitForTimeout(2500); assert.equal(await where(), '#review/edit/v0', 'the page went away under the hands'); await page.keyboard.type(' more'); assert.match(await page.inputValue('#ed-hook'), / and more/); assert.equal(await page.evaluate(() => $('ed-go').getAttribute('aria-busy')), null);
+  // Next goes on as soon as everything is saved. What was typed on while the answer was slow is part of the video too
+  await page.unroute('**/api/clips'); await open('v0'); await ready(); await tool('text'); await page.fill('#ed-hook', 'other words'); await page.waitForFunction(() => !editor.d.sending && editor.d.view.texts[0].text === 'other words');
+  let go; const slow = new Promise(ok => { go = ok; }); await page.route('**/api/videos/v0/edit/save', async r => { await slow; await r.continue(); }); await page.click('#ed-go'); await page.waitForFunction(() => $('ed-go').getAttribute('aria-busy') === 'true'); assert.equal(await where(), '#review/edit/v0');
+  await page.click('#ed-hook'); await page.keyboard.press('End'); await page.keyboard.type(' and more'); go(); await comes('#review/post'); await page.waitForFunction(() => videoOf('v0').hook === 'other words and more' && !videoOf('v0').unsaved && videoOf('v0').status === 'ready'); assert.equal(await where(), '#review/post');
 """)
 
 

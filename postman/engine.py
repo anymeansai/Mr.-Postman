@@ -346,6 +346,7 @@ class Engine:
         self._hear_lock = threading.Lock()
         self._heard_again: set[str] = set()
         self._post_lock = threading.Lock()  # one person-made change to posts at a time
+        self._soon = self._staying_up = False  # a post is waiting for its video or its minute, see _due and _stay_up
         self._clip_lock = threading.Lock()
         self._clips: list[dict] = []
         self._clips_new: dict[str, dict] = {}  # added while the folder was being read, so that reading may have missed them
@@ -392,6 +393,7 @@ class Engine:
         end = time.monotonic() + timeout
         for thread in self._threads:
             thread.join(max(0.1, end - time.monotonic()))
+        self._stay_up(False)
         self._threads.clear()
 
     def _loop(self, name: str, step: Callable[[], bool], idle: float) -> None:
@@ -862,8 +864,12 @@ class Engine:
                                   order="rev > 1 DESC, created, n")
         if not waiting:
             return self._draw_next_cover()
+        turn: dict[str, int] = {}  # those with a post first, in the order in which they go out
+        for post in self.store.rows("posts", "status = 'approved'", order="COALESCE(at, ''), seq"):
+            turn.setdefault(post["video_id"], len(turn))
         with self.awake:
-            self._render(waiting[0])
+            self._render(min(waiting, key=lambda v: turn.get(v["id"], len(turn))))
+        self._wake["send"].set()  # its posts have waited for this
         return True
 
     def _plan(self, videos: list[dict]) -> None:
@@ -1075,7 +1081,8 @@ class Engine:
         try:
             made = part("render").render(video["plan"], str(draft), on_progress=progress)
             self._keep_video(video, Path(made["path"]), made)
-            self._picture_cover(video_id)
+            if not self.store.get("videos", video_id)["pictured"]:
+                self._picture_cover(video_id)
         except Stopped:
             self.store.swap("videos", video_id, {"status": "rendering", "rev": video["rev"]}, status="queued")
         except Exception as problem:
@@ -1109,10 +1116,12 @@ class Engine:
                 label = " - ".join(filter(None, (song["artist"], song["title"])))
                 kept = place(made, self.paths.videos_dir(),
                              clean_name(f"{label.replace('/', '-')} {video['n']:02d}.mp4"), taken)
-            if facts.get("thumb") and Path(facts["thumb"]) != thumb and Path(facts["thumb"]).exists():
+            # The artwork or an own picture was drawn when its post was approved, and stays what it was then.
+            drawn = (now["pictured"] or "frame-").split("-")[0] != "frame" and self._on_its_way(video["id"])
+            if not drawn and facts.get("thumb") and Path(facts["thumb"]) != thumb and Path(facts["thumb"]).exists():
                 shutil.move(facts["thumb"], thumb)
             self.store.update("videos", video["id"], status="ready", error=None, path=str(kept),
-                              thumb=str(thumb) if thumb.exists() else None, pictured=None,
+                              thumb=str(thumb) if thumb.exists() else None, pictured=now["pictured"] if drawn else None,
                               duration=facts.get("duration") or video["duration"])
 
     # the cover: what people see on the profile
@@ -1426,7 +1435,15 @@ class Engine:
         written."""
         if video["status"] == "rendering":
             self._abandoned.add((video["id"], video["rev"]))
+        self._forget_no_video(video["id"])
         self.store.update("videos", video["id"], status="queued", error=None, rev=video["rev"] + 1, draft=None, **new)
+
+    def _forget_no_video(self, video_id: str) -> None:
+        """Posts that failed because their video could not be made. Now it is made anew or gone, so nobody has to hear about
+        them any more."""
+        for post in self.store.rows("posts", "video_id = ? AND status = 'failed'", (video_id,)):
+            if (post["extra"] or {}).get("no_video"):
+                self._set_post(post, "cancelled", detail="Its video could not be made.")
 
     def remix(self, video_id: str) -> dict:
         with self._draft_lock:
@@ -1455,6 +1472,7 @@ class Engine:
             with self.store.tx():
                 video = self._video(video_id)
                 self._must_be_free(video, "delete")
+                self._forget_no_video(video_id)
                 self.store.update("videos", video_id, deleted=True, plan=None, draft=None, past=_with_past(video))
                 if video["status"] == "rendering":
                     self._abandoned.add((video_id, video["rev"]))
@@ -1473,7 +1491,10 @@ class Engine:
         return newest[0] if newest else None
 
     def _on_screen(self, video: dict, top: Try | None) -> dict:
-        """The plan the editor shows. The artwork from back then may have been replaced: today's is what a change would get."""
+        """The plan the editor shows. The artwork from back then may have been replaced: today's is what a change would get.
+        A video that is still being made for its post keeps the one it was approved with."""
+        if _in_work(video) and self._live_posts(video["id"]):
+            return video["plan"]
         return _with_art(top.plan if top else self._plan_of(video), self.store.get("songs", video["song_id"]))
 
     def _has_old_art(self, video: dict) -> bool:
@@ -1815,7 +1836,8 @@ class Engine:
     # ------------------------------------------------------------ approving
 
     def approve(self, request: dict) -> dict:
-        """The only way a post is ever created. All of it goes through, or none of it."""
+        """The only way a post is ever created. All of it goes through, or none of it. A video may still be in the making: the
+        editor has played it, and its post waits for the finished file, see _due."""
         if request.get("previewed") is not True:
             raise Refused("Watch the videos first, then tick the box that says you have watched them.")
         if request.get("consent") is not True:
@@ -1823,7 +1845,7 @@ class Engine:
         platforms = [p for p in PLATFORMS if p in _list(request.get("platforms"))]
         if not platforms or len(platforms) != len(set(_list(request["platforms"]))):
             raise Refused("Pick at least one place to post.")
-        videos = [self._ready_video(v) for v in dict.fromkeys(_list(request.get("video_ids")))]
+        videos = [self._ready_video(v, soon=True) for v in dict.fromkeys(_list(request.get("video_ids")))]
         if not videos:
             raise Refused("Pick at least one video.")
         self._all_saved(videos)
@@ -1840,12 +1862,13 @@ class Engine:
         else:
             raise Refused("Choose Right now, or pick a day and time.")
         for video in videos:
-            self._picture_cover(video["id"])  # nearly always there already
+            if not (_in_work(video) and self._cover_now(video)[0] == "frame"):
+                self._picture_cover(video["id"])  # nearly always there already
         routes, now, made = self.settings()["routes"], self.now(), []
         with self._draft_lock, self.store.tx():
             # Checked again in here, so two clicks at the same moment cannot both get through.
             self._not_twice(videos, platforms)
-            videos = [self._ready_video(v["id"]) for v in videos]
+            videos = [self._ready_video(v["id"], soon=True) for v in videos]
             self._all_saved(videos)
             covers = [self._approved_cover(v) for v in videos]
             for platform in platforms:
@@ -1914,7 +1937,9 @@ class Engine:
         """The cover goes along like the words: a later one does not change it. Without one the platform takes its own."""
         kind, frame, key = self._cover_now(video)
         file = self._cover_file(video["id"], key)
-        if video["pictured"] != key or not file.exists():
+        # A moment comes out of the finished file, so with that one, see _render and _send.
+        soon = kind == "frame" and (_in_work(video) or not video["pictured"] and (video["id"], key) not in self._no_cover)
+        if not soon and (video["pictured"] != key or not file.exists()):
             if (video["id"], key) in self._no_cover or not video["plan"]:
                 return {}
             raise Refused(f"The cover of {_named(video)} was changed just now. Press the button again.", 409)
@@ -1922,8 +1947,11 @@ class Engine:
         moment = {"ms": int((frame + .5) * 1000 / FPS)} if kind == "frame" else {}
         return {"cover": {"kind": kind, "path": str(file), **moment}}
 
-    def _ready_video(self, video_id, no_file: str = "Press New version on it, or delete it.") -> dict:
+    def _ready_video(self, video_id, no_file: str = "Press New version on it, or delete it.", soon: bool = False) -> dict:
+        """soon: also one that has its cuts and only has to be finished."""
         video = self._video(str(video_id))
+        if soon and _in_work(video):
+            return video
         if video["status"] == "failed":
             raise Refused(f"{_named(video)} could not be made. Press New version on it, or delete it.", 409)
         if video["status"] != "ready":
@@ -2028,24 +2056,36 @@ class Engine:
 
     def _due(self) -> dict | None:
         """The next post to hand over. Scheduled ones go up right away too: the platform keeps them until their
-        time, so the Mac can be off by then."""
-        now = self.now()
-        for post in self.store.rows("posts", "status = 'approved'", order="cancel DESC, COALESCE(at, ''), seq"):
+        time, so the Mac can be off by then. One whose video is still being made lets the others go first."""
+        now, posts = self.now(), self.store.rows("posts", "status = 'approved'", order="cancel DESC, COALESCE(at, ''), seq")
+        making = {v["id"] for v in self.store.rows("videos", "status IN ('queued', 'rendering')")} if posts else set()
+        self._soon = False
+        for post in posts:
             at, next_try = parse_iso(post["at"]), parse_iso(post["next_try"])
             if next_try and next_try > now:
                 continue
             if post["cancel"]:  # taking one back can't wait
                 return post
-            if at and now < at < now + TOO_CLOSE.get(post["platform"], 3 * MINUTE):
+            close = at and now < at < now + TOO_CLOSE.get(post["platform"], 3 * MINUTE)
+            if close or post["video_id"] in making and not (at and now - at > LATE):
+                self._soon = True
                 continue
             return post
         return None
 
+    def _stay_up(self, wanted: bool) -> None:
+        """From the moment a post waits for its video until it is handed over, in one go: a phone in a pocket dozes off in the
+        smallest gap between the two, and then nothing sends the post."""
+        if wanted is not self._staying_up:
+            self._staying_up = wanted
+            self.awake.__enter__() if wanted else self.awake.__exit__(None, None, None)
+
     def _send(self) -> bool:
+        self._keep_in_line()
         post = self._due()
+        self._stay_up(bool(post) or self._soon)
         if not post:
             return False
-        self._keep_in_line()
         if not self.store.swap("posts", post["id"], {"status": "approved"}, status="sending", detail=None,
                                tries=post["tries"] + 1, next_try=None):
             return True
@@ -2054,7 +2094,11 @@ class Engine:
         video = self.store.get("videos", post["video_id"])
         before = dict(post["resume"] or {})
         if not _may_be_out(before):  # else the sender has to look first
-            if not video or not video["path"] or not Path(video["path"]).exists():
+            if video and video["status"] == "failed":  # then there may still be a file, but of the version before
+                self._set_post(post, "failed", extra={**(post["extra"] or {}), "no_video": True}, detail=(
+                    f"The video could not be made. {video['error'] or ''} You find it in Review. Schedule it again after that."))
+                return True
+            if not _in_work(video) and not _has_file(video):
                 self._set_post(post, "failed", detail=f"The video file is gone from your Videos folder. {PUT_BACK}")
                 return True
             if at and now - at > LATE:  # a pile of late posts all at once is not what was approved
@@ -2074,6 +2118,9 @@ class Engine:
                 stop_here()
             before = state
 
+        cover = (post["options"].get("cover") or {}).get("path")
+        if cover and not Path(cover).exists():  # approved before the video was finished, and closed right after that
+            self._picture_cover(video["id"])
         out = part("publish").Outgoing(
             platform=post["platform"], video_path=video["path"], title=post["title"], caption=post["caption"],
             when=at if at and at > now else None, idem_key=post["idem_key"], options=post["options"],
@@ -2099,7 +2146,7 @@ class Engine:
         now = self.now()
         with self.store.tx():
             for post in self.store.rows("posts", "status = 'approved' AND cancel = 0 AND at IS NOT NULL"):
-                if post["options"].get("again") == post["at"] and now - parse_iso(post["at"]) <= LATE:
+                if post["options"].get("again") == post["at"] and MINUTE < now - parse_iso(post["at"]) <= LATE:
                     self.store.update("posts", post["id"], at=iso(now), options={**post["options"], "again": iso(now)})
 
     def _send_failed(self, post: dict, problem: Exception, name: str) -> None:
@@ -2242,7 +2289,7 @@ class Engine:
             elif post["status"] != "failed":
                 raise Refused("This post does not need another try.", 409)
             else:
-                video = self._ready_video(post["video_id"], PUT_BACK)
+                video = self._ready_video(post["video_id"], PUT_BACK, soon=True)
                 self._all_saved([video])
                 if self._changed_since(post, video):
                     raise Refused("This post has an older version of the video or its words. Press Leave it, "
@@ -2931,7 +2978,10 @@ class Engine:
         if stuck:
             alert("stuck", "warn", f"{many(len(stuck), 'post')} not uploaded yet. {stuck[0]['detail']}", "Show", "calendar")
         if going:
-            alert("uploading", "info", f"Keep Mr. Postman open until uploading finishes: {many(going, 'post')} to go.")
+            making = {p["video_id"] for p in busy if _in_work(videos.get(p["video_id"]))}
+            what = "uploading finishes" if not making else "your video is finished and uploaded" if len(making) == 1 else (
+                "your videos are finished and uploaded")
+            alert("uploading", "info", f"Keep Mr. Postman open until {what}: {many(going, 'post')} to go.")
         held: dict[tuple, int] = {}
         for post in posts:
             extra = post["extra"] or {}
@@ -3164,6 +3214,11 @@ def _not_ready(song: dict) -> str:
 def _named(video: dict | None) -> str:
     name = video and (video.get("hook") or (video.get("path") and Path(video["path"]).stem))
     return f"“{' '.join(name.split())}”" if name else "This video"
+
+
+def _in_work(video: dict | None) -> bool:
+    """It has its cuts, so the editor can play it. Only the finished file is not there yet."""
+    return bool(video and video["status"] in ("queued", "rendering") and video["plan"])
 
 
 def _has_file(video: dict | None) -> bool:

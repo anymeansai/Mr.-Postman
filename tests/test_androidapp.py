@@ -147,6 +147,63 @@ print(json.dumps({"told": told, "over": done, "beside": 8274 <= int(port) < 8324
                    "beside": True}, done.stderr  # the copy for trying never takes the place of the real one
 
 
+def test_swiped_away_while_a_post_waits_for_its_video(tmp_path):
+    """It stays, and stays awake in one go, until the video is finished and handed over. Then it closes by itself."""
+    script = """
+import json, sys, threading, time
+from pathlib import Path
+import postman
+postman.DEVICE = "phone"
+from postman import androidapp, publish, render
+from postman.store import iso
+
+told, over = [], threading.Event()
+class Phone:
+    def busy(self, now): told.append(["busy", now])
+    def zone(self): return "Europe/Lisbon"
+    def seen(self): return False
+    def daily(self, on): told.append(["daily", on])
+    def closed(self): over.set()
+
+class Zernio:
+    def __init__(self, platform): self.platform = platform
+    def check(self): return {"ok": self.platform == "tiktok", "name": "@nova", "detail": ""}
+    def limits(self): return {"privacy": []}
+    def status(self, remote_id, extra): return publish.Result(state="posted", remote_id=remote_id)
+    def send(self, out):
+        told.append(["sent", open(out.video_path).read()])
+        return publish.Result(state="posted", remote_id="r")
+publish.get = lambda platform, settings: Zernio(platform)
+
+def make(plan, path, on_progress):
+    while androidapp._engine.state()["jobs"]["rendering"] is None:
+        time.sleep(0.01)
+    androidapp.leave()
+    time.sleep(1)
+    Path(path).write_text("the new film")
+    return {"path": path}
+render.render = make
+
+home, data = sys.argv[1:]
+androidapp.PhoneEngine.start = lambda self, start=androidapp.PhoneEngine.start: (fill(self), start(self))
+def fill(engine):
+    now, film = iso(engine.now()), engine.paths.videos_dir() / "one.mp4"
+    film.write_text("the film from before the change")
+    engine.store.insert("songs", id="s", title="Night Bus", audio="x", status="ready", created=now)
+    engine.store.insert("videos", id="v", song_id="s", batch_id="b", n=1, status="queued", rev=2, plan={"duration": 15, "segments": []}, path=str(film), created=now,
+                        captions={place: {"title": "", "caption": ""} for place in ("tiktok", "instagram", "youtube", "facebook")})
+    engine.store.insert("posts", id="p", video_id="v", platform="tiktok", route="zernio", status="approved", options={"rev": 2}, idem_key="k", resume={}, tries=0, cancel=False, seq=1, created=now, extra={})
+androidapp.start(Phone(), home, data, "/bin/echo")
+done = over.wait(40)
+print(json.dumps({"told": told, "over": done}))
+"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MRPOSTMAN")} | {"PYTHONPATH": str(ROOT)}
+    done = subprocess.run([sys.executable, "-c", script, tmp_path / "home", tmp_path / "data"], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout.splitlines()[-1])
+    assert got["over"] and [t for t in got["told"] if t[0] != "daily"] == [["busy", True], ["sent", "the new film"], ["busy", False]], (got, done.stderr)
+
+
 def test_nothing_goes_along_to_another_phone():
     """allowBackup="false" is not enough for a move from phone to phone, says Android's own page about it."""
     main, android = ROOT / "android/src/main", "{http://schemas.android.com/apk/res/android}"
