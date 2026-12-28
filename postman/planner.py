@@ -1001,30 +1001,35 @@ def _good(spots, analysis):
     waits, longest = _waits(bars), _longest_build(bars)
     real, short = _drops_with_a_build(analysis)
 
-    def starts_in(drops, wanted):
-        """The windows that start in the build of one of these drops. wanted(build): which waits are fine."""
-        return [w for w in spots if w["drop_bar"] and w["start_bar"] + w["drop_bar"] in drops
-                and w["drop_bar"] in wanted(drops[w["start_bar"] + w["drop_bar"]][0])]
+    def before(drop, least, most):
+        """The windows with so many bars before this drop."""
+        return [w for w in spots if w["drop_bar"] and w["start_bar"] + w["drop_bar"] == drop and least <= w["drop_bar"] <= most]
 
-    def usual(build):
-        """All of a short build, up to 8 bars of it in a long video, and in the others one bar more or less for a change."""
-        most = min(build, max(waits))
-        return range(most if waits is LONG_WAITS else min(most, 3 if bars > 8 else 2), most + 1)
-    build = starts_in(real, usual)
+    def usual(drops):
+        """The windows that start in the build of one of these drops: with all of a short build, up to 8 bars of it in a long
+        video, and in the others one bar more or less for a change. Where there is a hole, a shorter build that is heard."""
+        out = []
+        for drop, (build, _) in drops.items():
+            there = _heard(before(drop, 1, min(build, max(waits))), analysis)
+            most = max((w["drop_bar"] for w in there), default=0)
+            out += [w for w in there if w["drop_bar"] >= (most if waits is LONG_WAITS else min(most, 3 if bars > 8 else 2))]
+        return _heard(sorted(out, key=spots.index), analysis)      # still the best first
+    build = usual(real)
     if build:                                            # two bars of drums and then calm again are not what people wait for
-        lasts = [min(1, real[w["start_bar"] + w["drop_bar"]][1] / (bars - w["drop_bar"])) for w in build]
-        return _heard([w for w, much in zip(build, lasts) if much >= .75 * max(lasts)], analysis)
+        lasts = [real[w["start_bar"] + w["drop_bar"]][1] / (bars - w["drop_bar"]) for w in build]
+        most = max((min(1, much) for much in lasts if much < math.inf), default=0)
+        return [w for w, much in zip(build, lasts) if much >= .75 * most]
     most = max(bars * 2 / 3, bars - 3)
-    late = starts_in(real, lambda build: range(longest + 1, min(build, int(most)) + 1))
+    late = [w for drop, (build, _) in real.items() for w in before(drop, longest + 1, min(build, most))]
     if late:                                             # the song is over soon after it: rather a long wait than no drop
-        return _soonest(late, analysis)
-    build = starts_in(short, usual)
+        return _soonest(sorted(late, key=spots.index), analysis)
+    build = usual(short)
     if build:
-        return _heard(build, analysis)
+        return build
     # No drop that anything leads up to. Then a drop at least, and else the places where it gets busier.
-    build = [w for w in spots if 1 <= (w["drop_bar"] or 0) <= longest]
+    build = _heard([w for w in spots if 1 <= (w["drop_bar"] or 0) <= longest], analysis)
     if build:
-        return _heard([w for w in build if w["drop_bar"] > 1] or build, analysis)
+        return [w for w in build if w["drop_bar"] > 1] or build
     late = [w for w in spots if longest < (w["drop_bar"] or 0) <= most]
     if late:
         return _soonest(late, analysis)
@@ -1034,14 +1039,14 @@ def _good(spots, analysis):
 
 def _drops_with_a_build(analysis):
     """({bar: (how many bars of build are before it, how many it lasts)} of the drops, the same of those with a stop of 2 or 3
-    bars before them). The first drop is one when somebody put it there, whatever it sounds like."""
+    bars before them). The first drop is one when somebody put it there, whatever it sounds like and for as long as it takes."""
     real, short = {}, {}
     if not analysis.get("drops"):
         return real, short
     for i, (d, (build, lasts)) in enumerate(zip(analysis["drops"], beats.builds(analysis))):
         d, sure = _bar_index(analysis, d), not i and analysis.get("drop_ok")
         if sure:
-            build, lasts = d if build < 2 else build, max(lasts, beats.BUILD)
+            build, lasts = d if build < 2 else build, math.inf if beats.by_hand(analysis) else max(lasts, beats.BUILD)
         if sure or min(build, lasts) >= beats.BUILD:
             real[d] = build, lasts
         elif build >= 2:
@@ -1050,8 +1055,9 @@ def _drops_with_a_build(analysis):
 
 
 def _soonest(spots, analysis):
+    spots = _heard(spots, analysis)
     least = min(w["drop_bar"] for w in spots)
-    return _heard([w for w in spots if w["drop_bar"] <= least + 2], analysis)
+    return [w for w in spots if w["drop_bar"] <= least + 2]
 
 
 def _heard(spots, analysis):
@@ -1334,8 +1340,13 @@ def _change_video(new, analysis, clips, change, rng):
         new["sections"] = _wanted_sections(new, analysis, _set_by_hand(new))
         _recut(new, analysis, clips, _anew(new, before), rng)
     if {"start_bar", "seconds", "flow"} & set(change):
-        if "flow" in change or not _is_there(new, start_bar, analysis):
-            _move(new, _window(analysis, start_bar, frames, _song_parts(analysis)), analysis, change.get("flow"))
+        there, drop = _is_there(new, analysis), _drop_beat(new)
+        if "flow" in change or not there or start_bar != new["start_bar"]:
+            # Only somebody who puts it on another bar wants another drop, or one who leaves no room for this one.
+            stays = there and drop is not None and (start_bar == new["start_bar"] or "start_bar" not in change)
+            drop = new["start_bar"] + drop // 4 - start_bar if stays else None
+            drop = None if drop is None or drop * _bar(analysis) > (frames - BLINK) / FPS else drop
+            _move(new, _window(analysis, start_bar, frames, _song_parts(analysis), drop), analysis, change.get("flow"))
             _recut(new, analysis, clips, _anew(new), rng, moved=True)
         elif frames != new["frames"]:
             _other_length(new, frames, analysis, clips, rng)
@@ -1352,11 +1363,14 @@ def _start_for(plan, frames, analysis):
     return start + drop // 4 - max(1, _longest_build(bars))
 
 
-def _is_there(plan, start_bar, analysis):
-    """Does the plan start there already? Not when the beat or the drop was put right since."""
-    window = _window(analysis, start_bar, plan["frames"], _song_parts(analysis))
-    return (plan["drop_frame"] == _drop_frame(window, analysis) and abs(plan["bpm"] - analysis["bpm"]) < .001
-            and abs(plan["start"] - window["start"]) < .001)
+def _is_there(plan, analysis):
+    """Is the music still where the plan has it? Not when the beat was put right since, or the drop, by hand. One that is only
+    not called a drop any more stays the drop of this video: 1.4 found some that are none."""
+    window = _window(analysis, plan["start_bar"], plan["frames"], _song_parts(analysis))
+    if abs(plan["bpm"] - analysis["bpm"]) > .001 or abs(plan["start"] - window["start"]) > .001:
+        return False
+    return (plan["drop_frame"] == _drop_frame(window, analysis) or window["drop_bar"] is None or not beats.by_hand(analysis)
+            or plan["start_bar"] + window["drop_bar"] != _bar_index(analysis, analysis["drops"][0]))
 
 
 def _move(new, window, analysis, flow=None):

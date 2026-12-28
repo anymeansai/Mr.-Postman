@@ -606,6 +606,15 @@ def test_the_drop_somebody_pointed_at_is_one():
     assert {p["start_bar"] + drop_beat(p) // 4 for p in batch(with_drops(a, 50, 82, drop_ok=False), count=14)} == {82}
 
 
+def test_a_short_drop_only_counts_when_somebody_put_it_there():
+    """Four bars and then calm again are not what people wait for, when there is a longer one. But whoever points at it means it."""
+    a = lively(parts=[("intro", 16), ("build", 8), ("drop", 4), ("pad", 12), ("build", 8), ("drop", 32)])
+    for mine, drops in ((False, {48}), (True, {24, 48})):
+        for seconds in (15, 30):
+            plans = batch(with_drops(a, 24, 48, by_hand=mine), count=8, seconds=seconds)
+            assert {p["start_bar"] + drop_beat(p) // 4 for p in plans} == drops
+
+
 def test_a_song_without_a_real_drop_still_builds_up_to_the_best_it_has():
     a = with_drops(lively(parts=[("intro", 2), ("drop", 16), ("pad", 2), ("drop", 16), ("pad", 3), ("drop", 24)]), 20, 39)
     assert {(p["start_bar"], drop_beat(p) // 4) for p in batch(a, count=14)} <= {(18, 2), (36, 3), (37, 2)}
@@ -624,6 +633,15 @@ def test_no_video_starts_in_a_hole():
     for seconds in (8, 15):
         plans = batch(a, count=9, seconds=seconds)
         assert {p["start_bar"] for p in plans} & {21, 22, 23, 72} and all(p["drop_frame"] and p["start_bar"] != 24 for p in plans)
+
+
+@pytest.mark.parametrize("seconds, starts", [(15, {21, 22, 23, 61, 62, 63}), (30, {19, 59}), (60, {19, 59})])
+def test_no_long_video_starts_in_a_hole(seconds, starts):
+    """Long ones start 8 bars before the drop, and there the song holds its breath, both times: then one bar later."""
+    a = with_drops(lively(parts=[("intro", 18), ("build", 8), ("drop", 32), ("build", 8), ("drop", 44)]), 26, 66)
+    at = [(k / 10 - a["first_downbeat"]) / (4 * a["beat"]) for k in range(int(a["duration"] * 10))]
+    a["level"] = [.004 if 18 < b < 19 or 58 < b < 59 else .5 for b in at]
+    assert {p["start_bar"] for p in batch(a, count=9, seconds=seconds)} == starts
 
 
 def test_a_stutter_never_gets_a_whip():
@@ -1032,6 +1050,22 @@ def test_another_length_only_changes_the_end():
                 assert p["drop_frame"] / FPS > 2 / 3 * seconds
             assert q["drop_frame"] and q["drop_frame"] / FPS <= 2 / 3 * seconds
     assert longer > 80
+
+
+def test_another_length_keeps_a_drop_that_is_not_in_the_list_any_more():
+    """1.4 took a stop inside a drop for one, and made videos for it. Nobody asked for another part of the song."""
+    a = lively(parts=STOPS)
+    made, now = with_drops(a, 42), with_drops(a, 24, 82, by_hand=False)
+    for p in batch(made, count=6):
+        assert change(p, now, start_bar=p["start_bar"]) == p
+        for seconds in (8.2, 15.5, 21, 30):
+            assert change(p, now, seconds=seconds) == change(p, made, seconds=seconds)
+        early = change(p, made, start_bar=38)            # four bars before it, and then three and a half in all: no room for it
+        assert early["drop_frame"] and change(early, now, start_bar=38, seconds=5, flow="other")["drop_frame"] is None
+        assert change(p, now, start_bar=20)["drop_frame"] == planner._drop_frame({"drop_bar": 4}, a)     # another part has its own drop
+        # And when somebody puts the drop right, the video goes along.
+        right = change(p, with_drops(a, 43, 82, by_hand=True), seconds=15.5)
+        assert right["start_bar"] + drop_beat(right) // 4 == 43
 
 
 @pytest.mark.parametrize("bpm", [128, 174, 200, 300])
