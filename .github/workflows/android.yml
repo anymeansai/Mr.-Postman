@@ -107,7 +107,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     continue-on-error: ${{ matrix.shaky == true }}
-    steps: &try
+    steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: not-for-a-phone, path: android/out}
@@ -128,18 +128,7 @@ jobs:
         env: {ONLY: "${{ matrix.only }}"}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}${{ matrix.again }}", path: android/out/seen}
-
-  # 1.5.0 failed twice on Android 16, each time somewhere else, and then not in eight tries. So its first part runs some more times.
-  again:
-    if: ${{ !inputs.release }}
-    needs: app
-    strategy:
-      fail-fast: false
-      matrix: {api: ["36"], target: [google_apis, google_apis_ps16k], only: [by_hand], again: [1, 2, 3]}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps: *try
+        with: {name: "seen-${{ matrix.api }}-${{ matrix.target }}", path: android/out/seen}
 
   # So that nobody waits for the try, and then the key was not copied as a whole.
   key:

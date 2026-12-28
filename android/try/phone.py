@@ -132,8 +132,17 @@ class Page:
     corner = None
 
     def js(self, code):
-        adb("forward", "tcp:9333", f"localabstract:webview_devtools_remote_{pid()}")
-        pages = httpx.get("http://127.0.0.1:9333/json", trust_env=False, timeout=20).json()
+        app = pid()
+        adb("forward", "tcp:9333", f"localabstract:webview_devtools_remote_{app}")
+        for again in range(3):  # this line to the page breaks now and then while the app is well: nothing was asked of it yet
+            try:
+                pages = httpx.get("http://127.0.0.1:9333/json", trust_env=False, timeout=20).json()
+                break
+            except httpx.RemoteProtocolError:
+                if again == 2 or pid() != app or not app:
+                    raise
+                print("the line to the page broke, the app is well:", app)
+                time.sleep(.5)
         page = next(p for p in pages if p["type"] == "page" and f":{PORT}" in p["url"])
         with connect(f"ws://127.0.0.1:9333/devtools/page/{page['id']}", max_size=None, proxy=None, origin=None) as line:
             line.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
