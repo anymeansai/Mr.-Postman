@@ -206,6 +206,7 @@ class Parts:
         self.fetches = []
         self.stock = {}  # what Pixabay has: number -> search word
         self.stock_asked = []
+        self.going = []
         self.find_gate = self.find_trouble = None
         self.fetch_error = self.fetch_note = self.fetch_gate = None
         self.secrets = {"pixabay": KEYS[0], "zernio": KEYS[1]}
@@ -496,6 +497,7 @@ def parts(tmp_path, monkeypatch):
             scan=p.scan,
             problems=p.problems,
             add_file=p.add_file,
+            going=lambda path: p.going.append((Path(path).name, Path(path).exists())),
             choose=p.choose,
             grab_downloads=lambda: [],
             pexels_search_url=lambda t: f"https://example.com/{t}",
@@ -1091,6 +1093,7 @@ def test_clips(app):
     assert "odd.bad" in alert["text"] and alert["action"]["view"] == "make"
     app.ok("DELETE", f"/api/clips/{clips[0]['id']}")
     assert app.state()["clips"]["count"] == 1
+    assert app.parts.going == [("a.mp4", True)]  # noted while it was still there, in case it comes back
     assert "not in your Clips folder" in app.no("DELETE", f"/api/clips/{clips[0]['id']}", status=404)
 
 
