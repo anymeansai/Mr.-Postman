@@ -26,6 +26,7 @@ from .ff import FFError
 FONTS = Path(__file__).parent / "fonts"
 SAFE = (90, 230, 890, 1380)      # the room for the words. They stand in the middle of the picture, so wide ones reach 50 further
 COMPACT = 530                    # how tall a hook should get, unless that makes a long one too small to read
+BESIDE, FLAT = (90, 0, 890, 302), 150    # the room above and below the artwork, and how tall a text there should get in the same way
 WIDE, TALL = 1080, 1920
 SS = 2                           # drawing scale
 MOST = 10e6                      # pixels of one drawing. Only huge things need more, and those get less than double size
@@ -43,12 +44,13 @@ class Style:
     stroke: float = 0.0          # the edge around the letters
     spill: tuple = (0.36, 0.24)  # how far the shadow or the glow comes out, sideways and up, all of these as a share of the
                                  # text size. No more than needed: the editor draws its frame there
+    hang: float = 0.07           # how far a line hangs into the one below: a g ends about there, and a tall letter begins
 
 
 STYLES = {
     "outline": Style("ArchivoBlack-Regular.ttf", 108, 1.10, 0.10, 0.10, stroke=0.085),
-    "white_box": Style("ArchivoBlack-Regular.ttf", 76, 1.42, 0.38, 0.0, spill=(0.45, 0.45)),
-    "black_box": Style("Poppins-ExtraBoldItalic.ttf", 82, 1.38, 0.38, 0.0, spill=(0.45, 0.45)),
+    "white_box": Style("ArchivoBlack-Regular.ttf", 76, 1.42, 0.38, 0.0, spill=(0.45, 0.45), hang=-0.03),
+    "black_box": Style("Poppins-ExtraBoldItalic.ttf", 82, 1.38, 0.38, 0.0, spill=(0.45, 0.45), hang=-0.03),
     "big_center": Style("Anton-Regular.ttf", 330, 1.10, 0.05, 0.05, upper=True, stroke=0.018, spill=(0.28, 0.24)),
     "plain": Style("ArchivoBlack-Regular.ttf", 104, 1.12, 0.06, 0.06, spill=(0.34, 0.24)),
     "neon": Style("Poppins-ExtraBoldItalic.ttf", 104, 1.18, 0.10, 0.06, spill=(0.44, 0.34)),
@@ -268,6 +270,7 @@ class _Block:
     widths: tuple
     wide: float                  # all of it, in units, without the shadow
     tall: float
+    side: str = "L"              # R: it is read from the right
 
 
 @lru_cache(maxsize=256)
@@ -278,14 +281,14 @@ def _block(text: str, style_name: str, pos: str, box: tuple, whole: bool = True)
         return None
     if not whole:
         text = re.sub("\n+", "\n", text)
-    lines, size = _fit(text, face, style, (*box[:3], min(box[3], box[1] + COMPACT)), whole)
+    lines, size = _fit(text, face, style, (*box[:3], min(box[3], box[1] + (FLAT if pos in layers.ENDING else COMPACT))), whole)
     if (style_name, pos) == ("big_center", "center") or size < READABLE:
         lines, size = _fit(text, face, style, box, whole)
     side = _side(text)
     lines = tuple(_drawn(line, side) for line in lines)
     widths = tuple(_font(face, size * SS).getlength(line) / SS for line in lines)
     return _Block(style_name, face, lines, size, widths, max(widths) + 2 * style.pad_x * size,
-                  (len(lines) * style.line + 2 * style.pad_y) * size)
+                  (len(lines) * style.line + 2 * style.pad_y) * size, side)
 
 
 def _draw_text(block: _Block, colour: str | None, px: float, at: tuple, canvas: tuple, ss: int = SS) -> Image.Image:
@@ -493,11 +496,11 @@ def _shape(thing: dict, kind: str, cover=None, box: tuple | None = None):
         w, h = _card_size(card, cover)
         return thing["layout"], card.middle, tuple(n + 2 * ART_SPILL * card.size for n in (w, h))
     style_name, pos = thing.get("style") if thing.get("style") in STYLES else "outline", thing.get("pos") or "top"
-    whole, box = not box, box or SAFE
+    whole, box = not box, box or (BESIDE if pos in layers.ENDING else SAFE)
     box = (box[0] + 1, box[1] + 1, box[2] - 1, box[3] - 1)  # smoothing the edges can add a pixel
     block = _block(thing.get("text") or "", style_name, pos, box, whole)
     wide, tall = (block.wide, block.tall) if block else (0, STYLES[style_name].biggest)
-    top = {"top": box[1], "bottom": box[3] - tall}.get(pos, (box[1] + box[3] - tall) / 2)
+    top = {"top": box[1], "bottom": box[3] - tall}.get(pos, (box[1] + box[3] - tall) / 2)     # above and below: see stood
     # In the middle, however wide. Up to 1.5 wide ones went to the left, to stay out of the way of buttons that begin further out.
     middle = WIDE / 2 if whole else min(WIDE / 2, box[2] - wide / 2), top + tall / 2
     if not block:
@@ -510,8 +513,25 @@ def _place(thing: dict, middle: tuple) -> tuple[float, float]:
     return tuple(m if thing.get(k) is None else thing[k] * n for k, m, n in zip("xy", middle, (WIDE, TALL)))
 
 
+def stood(thing: dict, plan: dict) -> dict:
+    """A text right above or right below the artwork, with its x and y filled in where nobody moved it. It goes where the
+    artwork goes, and touches it: there is air of its own around the letters. Anything else stays as it is."""
+    side = {"above": -1, "below": 1}.get(thing.get("pos"))
+    if not side:
+        return thing
+    cover, path = plan.get("cover") or {}, plan.get("cover_path")
+    layout, middle, _ = _shape(cover, "art", path)
+    x, y = _place(cover, middle) if layout else CARDS["endcard"].middle
+    high = _card_size(CARDS[layout], path)[1] * (cover.get("size") or 1) if layout else 0
+    block = _shape(thing, "text")[0]
+    tall = (block.tall if block else FLAT) * (thing.get("size") or 1)
+    by_itself = {"x": x / WIDE, "y": (y + side * (high + tall) / 2) / TALL}
+    return {**thing, **{k: v for k, v in by_itself.items() if thing.get(k) is None}}
+
+
 def placed(thing: dict, plan: dict, kind: str = "text") -> dict:
     """Where a text or the artwork is: its middle, and how wide and tall its picture is before it is turned."""
+    thing = stood(thing, plan)
     _, middle, (w, h) = _shape(thing, kind, plan.get("cover_path"))
     (x, y), size = _place(thing, middle), thing.get("size") or 1
     return {"x": x / WIDE, "y": y / TALL, "w": w * size / WIDE, "h": h * size / TALL}
@@ -519,7 +539,7 @@ def placed(thing: dict, plan: dict, kind: str = "text") -> dict:
 
 def meets(text: dict, plan: dict) -> bool:
     """Do these words lie on the artwork? Their shadows and the air above and below the letters may. Nothing counts as turned."""
-    cover, path = plan.get("cover") or {}, plan.get("cover_path")
+    text, cover, path = stood(text, plan), plan.get("cover") or {}, plan.get("cover_path")
     (block, at, _), (layout, middle, _) = _shape(text, "text"), _shape(cover, "art", path)
     if not block or not layout:
         return False
@@ -556,6 +576,46 @@ def without_room(text: dict, box: tuple) -> dict:
     return {**text, "size": round(min(old.tall / now.tall, old.wide / now.wide), 4), "x": round(x / WIDE, 4), "y": round(y / TALL, 4)}
 
 
+def steps(text: dict) -> dict:
+    """What comes into sight with each letter, and with each word, while the text is being written: a rectangle of its upright
+    picture (text_png) as [top, bottom, left, right], in shares of it and in the order they come. Together they are all of the
+    picture: what is first or last reaches out to its edge, over the shadow."""
+    (block, _, (wide, tall)), out = _shape(text, "text"), {"letters": [], "words": []}
+    if not block:
+        return out
+    style, font = STYLES[block.style], _font(block.face, block.size * SS)
+    rows = [(i, line) for i, line in enumerate(block.lines) if line]     # a gap belongs to the line above it
+    first = (tall - block.tall) / 2 + (style.pad_y + style.hang) * block.size
+    tops = [0, *((first + i * style.line * block.size) / tall for i, _ in rows[1:]), 1]
+    for (i, line), top, bottom in zip(rows, tops, tops[1:]):
+        # Where each letter begins and ends. Between two words the edge is in the middle of the space.
+        ends = [(font.getlength(line[:k]), font.getlength(line[:k + 1])) for k, letter in enumerate(line) if letter != " "]
+        begin = (wide - block.widths[i]) / 2
+        edges = [0, *((begin + (a[1] + b[0]) / 2 / SS) / wide for a, b in zip(ends, ends[1:])), 1]
+        letters = [[round(n, 4) for n in (top, bottom, *sides)] for sides in zip(edges, edges[1:])]
+        words, rest = [], iter(letters)
+        for word in line.split():
+            mine = [next(rest) for _ in word]
+            words.append([*mine[0][:3], mine[-1][3]])
+        way = -1 if block.side == "R" else 1
+        out["letters"] += letters[::way]
+        out["words"] += words[::way]
+    return out
+
+
+def cut(text: dict, parts: list, w: int, h: int, box: tuple) -> Image.Image:
+    """White where these parts of the picture of a text (see steps) lie on a frame of w x h pixels. box: the piece of the
+    frame that is wanted."""
+    at, turn = placed(text, {}), math.radians(text.get("turn") or 0)
+    cos, sin = math.cos(turn), math.sin(turn)
+    mask = Image.new("L", ((box[2] - box[0]) * SS, (box[3] - box[1]) * SS), 0)
+    pen = ImageDraw.Draw(mask)
+    for top, bottom, left, right in parts:
+        corners = [((x - 0.5) * at["w"] * w, (y - 0.5) * at["h"] * h) for x, y in ((left, top), (right, top), (right, bottom), (left, bottom))]
+        pen.polygon([((at["x"] * w + x * cos - y * sin - box[0]) * SS, (at["y"] * h + x * sin + y * cos - box[1]) * SS) for x, y in corners], fill=255)
+    return mask.reduce(SS)
+
+
 def _drawn_thing(what, thing: dict, cover, px: float, at: tuple, canvas: tuple, ss: int = SS) -> Image.Image:
     if isinstance(what, _Block):
         return _draw_text(what, thing.get("color"), px, at, canvas, ss)
@@ -584,15 +644,17 @@ def art_png(cover_path, art: dict, k: float = 1.0) -> Image.Image:
 
 def hook_png(hook: dict, w: int = 1080, h: int = 1920) -> Image.Image:
     """The words as a see-through picture the size of the frame."""
-    out, there = Image.new("RGBA", (w, h), (0, 0, 0, 0)), on_frame(hook, "text", w, h)
+    out, there = Image.new("RGBA", (w, h), (0, 0, 0, 0)), on_frame(stood(hook, {}), "text", w, h)
     if there:
         out.paste(*there)
     return out
 
 
-def on_frame(thing: dict, kind: str, w: int, h: int, cover=None, box: tuple | None = None, grow: float = 1.0) -> tuple[Image.Image, tuple] | None:
+def on_frame(thing: dict, kind: str, w: int, h: int, cover=None, box: tuple | None = None, grow: float = 1.0,
+             above: int = 0) -> tuple[Image.Image, tuple] | None:
     """The part of a frame of w x h pixels that has the thing on it, exactly as it lies there, and where that part starts.
-    None when nothing of it is in sight. grow: a bit bigger or smaller, for a move."""
+    None when nothing of it is in sight. grow: a bit bigger or smaller, for a move. above: so many pixels over the frame
+    count as in sight too, for one that comes from further down."""
     what, middle, (tw, th) = _shape(thing, kind, cover, box)
     if not what:
         return None
@@ -603,7 +665,7 @@ def on_frame(thing: dict, kind: str, w: int, h: int, cover=None, box: tuple | No
     reach = abs(half[0] * cos) + abs(half[1] * sin), abs(half[0] * sin) + abs(half[1] * cos)
     # Only what can be seen is drawn, with a rim for the shadow of what is just outside. Steps of 8: see _draw_text.
     rim = 64
-    x0, y0 = (math.floor(max(m - r, -rim) / 8) * 8 for m, r in zip((x, y), reach))
+    x0, y0 = (math.floor(max(m - r, -rim - over) / 8) * 8 for m, r, over in zip((x, y), reach, (0, above)))
     x1, y1 = (math.ceil(min(m + r, n + rim) / 8) * 8 for m, r, n in zip((x, y), reach, (w, h)))
     if x1 <= 0 or y1 <= 0 or x0 >= w or y0 >= h:
         return None
@@ -612,7 +674,7 @@ def on_frame(thing: dict, kind: str, w: int, h: int, cover=None, box: tuple | No
         img = _drawn_thing(what, thing, cover, px, (x - x0, y - y0), canvas)
     else:
         img = _moved(what, thing, cover, px, (tw, th), (x - x0, y - y0), canvas, (cos / grow, sin / grow))
-    seen = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)
+    seen = max(x0, 0), max(y0, -above), min(x1, w), min(y1, h)
     return img.crop((seen[0] - x0, seen[1] - y0, seen[2] - x0, seen[3] - y0)), seen[:2]
 
 

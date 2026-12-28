@@ -105,11 +105,21 @@ def _cut_song(path, start: float, seconds: float) -> np.ndarray:
     piece = song[first:first + count]
     if len(piece) < count:
         piece = np.concatenate([piece, np.zeros((count - len(piece), 2), np.float32)])
-    piece = piece.copy()
-    fade_in, fade_out = round(0.010 * RATE), round(0.150 * RATE)
-    piece[:fade_in] *= np.linspace(0, 1, fade_in, dtype=np.float32)[:, None]
-    piece[-fade_out:] *= np.linspace(1, 0, fade_out, dtype=np.float32)[:, None]
     return piece
+
+
+def _fades(plan: dict) -> tuple[float, float]:
+    """How many seconds the music takes to come up, and to go away."""
+    fade = {**layers.FADE, **(plan.get("fade") or {})}
+    return float(fade["in"]), float(fade["out"])
+
+
+def _faded(piece: np.ndarray, up: float, down: float) -> np.ndarray:
+    """In a straight line, and never all at once: that would be a click."""
+    out, a, b = piece.copy(), round(max(up, 0.010) * RATE), round(max(down, 0.150) * RATE)
+    out[:a] *= np.linspace(0, 1, a, dtype=np.float32)[:len(out), None]
+    out[-b:] *= np.linspace(1, 0, b, dtype=np.float32)[-len(out):, None]
+    return out
 
 
 def _encode_audio(audio: np.ndarray, out: Path) -> None:
@@ -144,7 +154,7 @@ def _stamp(path) -> tuple[str, int, int]:
 def _audio(plan: dict, seconds: float, folder: Path) -> Path:
     """The sound of the video. Most changes in the editor leave it alone, so the last few are kept."""
     out = folder / "song.aac"
-    about = (*_stamp(plan["song_path"]), float(plan["start"]), seconds)
+    about = (*_stamp(plan["song_path"]), float(plan["start"]), seconds, *_fades(plan))
     sound = _sounds.get(about)
     if sound is None:
         sound = _make_audio(plan, seconds, folder).read_bytes()
@@ -154,16 +164,18 @@ def _audio(plan: dict, seconds: float, folder: Path) -> Path:
 
 
 def _make_audio(plan: dict, seconds: float, folder: Path) -> Path:
-    piece = _cut_song(plan["song_path"], float(plan["start"]), seconds)
+    song, out = _cut_song(plan["song_path"], float(plan["start"]), seconds), folder / "song.aac"
+    piece = _faded(song, 0, 0)     # how loud it gets is worked out without the fades somebody wants: they never make the rest louder
     # One fixed turn-down, not a limiter: the kick and the sub stay exactly as they were mastered.
-    piece *= min(1.0, CEILING / max(_true_peak(piece), 1e-9))
-    out = folder / "song.aac"
+    level = min(1.0, CEILING / max(_true_peak(piece), 1e-9))
     for _ in range(4):  # AAC can overshoot a hard-mastered peak a little, so measure what really comes out
-        _encode_audio(piece, out)
+        _encode_audio(piece * level, out)
         over = _true_peak(ff.decode_audio(out, sr=RATE, channels=2)) / CEILING
         if over <= 1.005:
             break
-        piece /= over
+        level /= over
+    if any(_fades(plan)):
+        _encode_audio(_faded(song, *_fades(plan)) * level, out)
     return out
 
 
@@ -660,16 +672,16 @@ def _one(shot: _Shot, j: int, w: int, h: int, grade: str, keep: bool) -> np.ndar
 class _Sprite:
     """A see-through picture, turned into yuv once so laying it over a frame costs a millisecond. at: where it goes, even numbers."""
 
-    def __init__(self, img: Image.Image, at: tuple = (0, 0), opacity: float = 1.0):
+    def __init__(self, img: Image.Image, at: tuple = (0, 0)):
         w, h = img.size
-        self.parts = []
+        self.parts, self.box = [], (0, 0, 0, 0)
         box = img.getchannel("A").getbbox()
-        if not box or opacity <= 0:
+        if not box:
             return
         x0, y0, x1, y1 = box[0] // 2 * 2, box[1] // 2 * 2, min(w, (box[2] + 1) // 2 * 2), min(h, (box[3] + 1) // 2 * 2)
         rgba = np.asarray(img.crop((x0, y0, x1, y1)), np.float32)
-        alpha = rgba[..., 3] / 255 * opacity
-        x0, y0, x1, y1 = x0 + at[0], y0 + at[1], x1 + at[0], y1 + at[1]
+        alpha = rgba[..., 3] / 255
+        self.box = x0, y0, x1, y1 = x0 + at[0], y0 + at[1], x1 + at[0], y1 + at[1]
         for i, plane in enumerate(_yuv(rgba[..., :3] / 255)):
             a, ink, step = alpha, plane * alpha, 1
             if i:  # colour is stored at half size
@@ -677,12 +689,20 @@ class _Sprite:
                 step = 2
             keep = 256 - np.rint(a * 256).astype(np.uint16)
             add = np.minimum(np.rint(ink * 256), 65535 - keep * 255.0).astype(np.uint16)
-            self.parts.append((slice(y0 // step, y1 // step), slice(x0 // step, x1 // step), keep, add))
+            self.parts.append((y0 // step, slice(x0 // step, x1 // step), keep, add))
 
-    def draw(self, planes) -> None:
-        for plane, (rows, cols, keep, add) in zip(planes, self.parts):
-            under = plane[rows, cols]
-            under[...] = (under * keep + add) >> 8
+    def draw(self, planes, seen=None, down: int = 0) -> None:
+        """seen: how much of it, 0 to 256, for each plane one number or one for every pixel. None: all of it.
+        down: so many pixels below its place, an even number."""
+        for i, (plane, (top, cols, keep, add)) in enumerate(zip(planes, self.parts)):
+            top += down // 2 if i else down
+            here = slice(max(-top, 0), max(len(plane) - top, 0))         # the part that is in the frame
+            under = plane[max(top, 0):max(top + len(keep), 0), cols]
+            over = (under * keep[here] + add[here]) >> 8
+            if seen:
+                share = seen[i][here] if seen[i].ndim else seen[i]
+                over = (under * (256 - share) + over * share + 128) >> 8
+            under[...] = over
 
 
 @dataclass
@@ -692,13 +712,46 @@ class _Thing:
     about: dict
     first: int
     last: int                      # the frame after it
-    enters: tuple = ()             # size and opacity in its first frames
     box: tuple | None = None       # the room that 1.1 had for the words
 
 
-POP = ((0.80, 0.35), (0.93, 0.80), (1.02, 1.0), (1.045, 1.0), (1.03, 1.0), (1.012, 1.0))   # the artwork: a quick pop
-APPEAR = ((1.0, 0.35), (1.0, 0.7))                                                        # a text: only not all at once
+# The page moves things in the same way, with the same numbers: POP and PULSE for the artwork, moves and written for the texts.
+POP = ((0.80, 0.35), (0.93, 0.80), (1.02, 1.0), (1.045, 1.0), (1.03, 1.0), (1.012, 1.0))   # the artwork: a quick pop. Size and opacity
 PULSE = (1.035, 1.026, 1.018, 1.011, 1.005)                                               # big artwork, every second beat
+APPEAR = (0.35, 0.7)                                                                      # a text: only not all at once
+ENTERS = {"pop": ((0.50, 0.40), (0.85, 0.80), (1.12, 1.0), (1.06, 1.0), (0.98, 1.0)),
+          "slam": ((2.2, 0.25), (1.7, 0.50), (1.3, 0.80), (1.05, 1.0), (0.97, 1.0))}
+FADE_IN, FADE_OUT = 12, 9
+SLIDE, SLIDE_SEEN, SLIDE_FROM = 9, 5, 0.06      # frames until it is there, and until it is solid, and how far below it starts: a share of the height
+BOUNCE = (1.09, 1.065, 1.045, 1.028, 1.014, 1.005)                                        # a text, every beat
+
+
+def moves(anim: str | None, n: int, left: int, frame: int, beat: float) -> tuple[float, float, float]:
+    """A text in the nth frame that it is there (from 0), `left` frames before it goes (1 is its last one): how big, how solid,
+    and how far below its place, as a share of the height. frame: which one of the video this is. beat: how long one is, in
+    frames. What is there when the video begins simply stands there, unless somebody chose how it comes."""
+    size, opacity, down = 1.0, 1.0, 0.0
+    if anim in ENTERS and n < len(ENTERS[anim]):
+        size, opacity = ENTERS[anim][n]
+    elif anim == "fade":
+        opacity = min(1.0, (n + 1) / FADE_IN, left / FADE_OUT)
+    elif anim == "slide" and n < SLIDE:
+        opacity, down = min(1.0, (n + 1) / SLIDE_SEEN), SLIDE_FROM * (1 - (n + 1) / SLIDE) ** 3
+    elif anim in ("none", "beat") and n < len(APPEAR) and frame > n:
+        opacity = APPEAR[n]
+    if anim == "beat":
+        last = math.ceil((frame + 0.5) / beat) - 1                # which beat was the last one, and how long ago
+        ago = frame - math.floor(last * beat + 0.5)
+        size = BOUNCE[ago] if ago < len(BOUNCE) else 1.0
+    return size, opacity, down
+
+
+def written(anim: str, n: int, frames: int, parts: int, beat: float) -> int:
+    """How many of its letters ("type") or words ("words") a text has in the nth frame of the `frames` that it is there."""
+    if anim == "type":
+        takes = max(1, min(2 * parts, 36, math.floor(0.6 * frames + 0.5)))
+        return min(parts, math.ceil(parts * (n + 1) / takes))
+    return min(parts, math.ceil((n + 0.5) / min(beat, 0.6 * frames / parts)))     # word k comes in frame round(k * step)
 
 
 def _cover_from(plan: dict) -> int:
@@ -712,26 +765,25 @@ def _on_top(plan: dict) -> list[_Thing]:
     total, drop, cover, out = int(plan["frames"]), plan.get("drop_frame"), plan.get("cover") or {}, []
     if plan.get("cover_path") and cover.get("layout") in textart.CARDS:
         first, last = layers.span({"from": _cover_from(plan), **cover}, total, drop)
-        out.append(_Thing("art", cover, first, last, POP if first else ()))
+        out.append(_Thing("art", cover, first, last))
     for text in layers.texts(plan):
         if text.get("until") == "drop" and "to" not in (plan.get("hook") or {}):  # how 1.1 said it
             text["to"] = "drop"
-        first, last = layers.span(text, total, drop)
-        out.append(_Thing("text", text, first, last, APPEAR if first else ()))
+        out.append(_Thing("text", textart.stood(text, plan), *layers.when(text, plan)))
     return out
 
 
 def _on_top_before(plan: dict) -> list[_Thing]:
     """The same for a video of 1.0 or 1.1. Big artwork owned the middle there, so the words sat above it. Those that were at the
     top anyway kept the same shape from the first frame, so that they never jumped to other lines when the artwork came."""
-    total, cover, hook = int(plan["frames"]), plan.get("cover") or {}, {**layers.TEXT, "text": "", **(plan.get("hook") or {})}
+    total, cover, hook = int(plan["frames"]), plan.get("cover") or {}, {**layers.TEXT, "text": "", **(plan.get("hook") or {}), "anim": None}
     # Words that go at the drop. When the drop is the first frame they would never be there at all, so then they stay.
     last = plan.get("drop_frame") if hook.get("until") == "drop" and plan.get("drop_frame") else total
     layout = cover.get("layout") if plan.get("cover_path") else None
     if layout not in textart.CARDS:
         return [_Thing("text", hook, 0, last, box=textart.SAFE)]
     start, box = _cover_from(plan), textart.CARDS[layout].hook_box
-    art = _Thing("art", {**layers.ART, "layout": layout}, start, total, POP if start else ())
+    art = _Thing("art", {**layers.ART, "layout": layout}, start, total)
     if layout == "corner":
         return [art, _Thing("text", hook, 0, last, box=box)]
     above = {**hook, "pos": "top"}
@@ -741,36 +793,54 @@ def _on_top_before(plan: dict) -> list[_Thing]:
 
 
 def softens(layout) -> bool:
-    """Is the picture behind the artwork soft and dark in this layout?"""
+    """Was the picture behind the artwork soft and dark in this layout, before anybody could choose that? See layers.softens."""
     return layout in ("center", "endcard")
 
 
 class _Overlay:
     def __init__(self, plan: dict, w: int, h: int):
         self.w, self.h, self.cover, self.things = w, h, plan.get("cover_path"), _on_top(plan)
-        self.sprites = {}
-        beat = 60 / float(plan["bpm"]) * 30
+        self.sprites, self.cuts, by = {}, {}, {"type": "letters", "words": "words"}
+        self.parts = {i: textart.steps(thing.about)[by[anim]] for i, thing in enumerate(self.things) if (anim := thing.about.get("anim")) in by}
+        self.beat = beat = 60 / float(plan["bpm"]) * 30
         self.beats = {round(i * 2 * beat) for i in range(int(plan["frames"] / beat / 2) + 1)}
 
-    def _pose(self, thing: _Thing, n: int) -> tuple[float, float]:
-        """How big and how solid it is in this frame."""
-        if n - thing.first < len(thing.enters):  # what is there from frame 0 is simply there
-            return thing.enters[n - thing.first]
-        if thing.kind == "art" and thing.about["layout"] != "corner":
+    def _pose(self, thing: _Thing, n: int) -> tuple[float, float, float]:
+        """How big and how solid it is in this frame, and how far below its place."""
+        if thing.kind == "text":
+            return moves(thing.about["anim"], n - thing.first, thing.last - n, n, self.beat)
+        if thing.first and n - thing.first < len(POP):  # what is there from frame 0 is simply there
+            return *POP[n - thing.first], 0.0
+        if thing.about["layout"] != "corner":
             for i, size in enumerate(PULSE):
                 if n - i in self.beats and n - i > 0:
-                    return size, 1.0
-        return 1.0, 1.0
+                    return size, 1.0, 0.0
+        return 1.0, 1.0, 0.0
+
+    def _seen(self, i: int, n: int, opacity: float, box: tuple) -> list | None:
+        """What _Sprite.draw wants to know: how much there is of a thing that is still coming in, or being written."""
+        if parts := self.parts.get(i):
+            thing = self.things[i]
+            count = written(thing.about["anim"], n - thing.first, thing.last - thing.first, len(parts), self.beat)
+            if count == len(parts):
+                return None
+            if self.cuts.get(i, (0,))[0] != count:      # only the last one is kept: there may be many, and they are big
+                cut = textart.cut(thing.about, parts[:count], self.w, self.h, box)
+                luma, colour = (np.asarray(mask, np.uint16) for mask in (cut, cut.reduce(2)))
+                self.cuts[i] = count, [mask + (mask >> 7) for mask in (luma, colour, colour)]      # 255 is 256 here
+            return self.cuts[i][1]
+        return None if opacity == 1 else [np.uint16(round(opacity * 256))] * 3
 
     def draw(self, n: int, planes) -> None:
         for i, thing in enumerate(self.things):
             if thing.first <= n < thing.last:
-                size, opacity = pose = self._pose(thing, n)
-                if (i, pose) not in self.sprites:
-                    drawn = textart.on_frame(thing.about, thing.kind, self.w, self.h, self.cover, thing.box, size)
-                    self.sprites[i, pose] = _Sprite(*drawn, opacity) if drawn else None
-                if self.sprites[i, pose]:
-                    self.sprites[i, pose].draw(planes)
+                size, opacity, down = self._pose(thing, n)
+                if (i, size) not in self.sprites:
+                    above = round(SLIDE_FROM * self.h / 2) * 2 if thing.about.get("anim") == "slide" else 0
+                    drawn = textart.on_frame(thing.about, thing.kind, self.w, self.h, self.cover, thing.box, size, above)
+                    self.sprites[i, size] = _Sprite(*drawn) if drawn else None
+                if (sprite := self.sprites[i, size]) and sprite.parts:
+                    sprite.draw(planes, self._seen(i, n, opacity, sprite.box), round(down * self.h / 2) * 2)
 
 
 def _planes(frame: np.ndarray, w: int, h: int):
@@ -826,7 +896,7 @@ class _Finish:
         if old:                    # _Look has done it already
             self.name = "none"
         things = [] if not top or _as_before(plan) else _on_top(plan)
-        self.soft = next((range(t.first, t.last) for t in things if t.kind == "art" and softens(t.about["layout"])), ())
+        self.soft = next((range(t.first, t.last) for t in things if t.kind == "art" and layers.softens(t.about)), ())
 
     def __call__(self, frame: np.ndarray, n: int) -> np.ndarray:
         planes = _planes(frame, self.w, self.h)
@@ -943,7 +1013,7 @@ def _make(plan: dict, out_path, on_progress, film: bool, thumb: tuple | None = N
         try:
             tell(0.0)
             shots = _shots(plan, None if film else _soft_before(plan))
-            sound = helper.submit(_audio, plan, seconds, Path(tmp))
+            sound = helper.submit(_audio, {**plan, "fade": None} if film else plan, seconds, Path(tmp))   # the page fades a film itself
             frames = _Footage(shots, w, h, name if old else "none", _is_old(plan) and _as_before(plan) and not film, film)
             overlay = None if film else _Overlay(plan, w, h)
             audio = sound.result()

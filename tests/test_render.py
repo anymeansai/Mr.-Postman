@@ -711,6 +711,121 @@ def test_things_come_and_go_when_they_should(media, club, tmp_path):
     assert how_much.min() > .8 * how_much.max()                                              # there from the first frame: at once, and to the end
 
 
+def on_grey(plan, w=270, h=480):
+    """Only what lies on top, for every frame, on plain grey: the brightness."""
+    overlay, out = render._Overlay(plan, w, h), []
+    for n in range(plan["frames"]):
+        frame = np.full(w * h * 3 // 2, 128, np.uint8)
+        overlay.draw(n, render._planes(frame, w, h))
+        out.append(frame[:w * h].reshape(h, w).astype(int))
+    return np.array(out)
+
+
+def test_the_ending_stands_at_the_artwork(media):
+    under = {**layers.TEXT, "text": "January 22nd", "style": "big_center", "pos": "below", "from": "art"}
+    over = {**under, "text": "Nova", "pos": "above"}
+    plan = plan_12("/c.mp4", media["cover"], hook=over, texts=[{**under, "id": "t1"}], cover={**layers.ART, "layout": "endcard", "from": 30})
+    where = lambda **art: [solid(drawn(t.about, t.kind, cover=plan["cover_path"])) for t in render._on_top({**plan, "cover": {**plan["cover"], **art}})]
+    art, nova, date = where()
+    assert 655 < date[2] - date[0] < 695 and 90 < date[3] - date[1] < 125                     # one line, in big letters
+    assert 0 < art[1] - nova[3] < 30 and 0 < date[1] - art[3] < 30 and nova[3] - nova[1] == pytest.approx(date[3] - date[1], abs=3)
+    art, nova, date = where(x=.4, y=.45, size=.6)                                             # they go where it goes
+    assert 0 < art[1] - nova[3] < 30 and 0 < date[1] - art[3] < 30 and (date[0] + date[2]) / 2 == pytest.approx(432, abs=4)
+    assert [(t.first, t.last) for t in render._on_top(plan)] == [(30, 60)] * 3
+    nova, date = where(layout="none")                                                         # nothing there: both sides of its place
+    assert 0 < 980 - nova[3] < 30 and 0 < date[1] - 980 < 30
+    for text in (over, under):
+        at = textart.placed(text, plan)
+        assert np.abs(np.subtract(textart.text_png(text).size, (at["w"] * 1080, at["h"] * 1920))).max() <= .5 and not textart.meets(text, plan)
+    long = {**under, "text": "out everywhere on the twenty second of january, and the vinyl comes a week after that"}
+    block = textart._shape(long, "text")[0]
+    assert len(block.lines) > 2 and 150 < block.tall <= 300 and block.size > 54
+    assert textart.stood({**under, "x": .2}, plan)["x"] == .2 and textart.stood(layers.TEXT, plan) == layers.TEXT
+
+
+def test_how_a_text_comes_in(media):
+    beat = 10.0
+    how = lambda anim, frames=range(3), first=20, last=60: [tuple(round(x, 3) for x in render.moves(anim, n, last - first - n, first + n, beat)) for n in frames]
+    assert how("none") == [(1, .35, 0), (1, .7, 0), (1, 1, 0)] and how("none", first=0) == [(1, 1, 0)] * 3
+    assert how("pop", range(6), 0) == [(.5, .4, 0), (.85, .8, 0), (1.12, 1, 0), (1.06, 1, 0), (.98, 1, 0), (1, 1, 0)]
+    assert how("slam", (0, 4, 5)) == [(2.2, .25, 0), (.97, 1, 0), (1, 1, 0)]
+    assert how("fade", (0, 5, 11, 31, 32, 39)) == [(1, .083, 0), (1, .5, 0), (1, 1, 0), (1, 1, 0), (1, .889, 0), (1, .111, 0)]
+    assert how("slide", (0, 4, 8, 9)) == [(1, .2, .042), (1, 1, .005), (1, 1, 0), (1, 1, 0)]
+    assert how("beat", (0, 5, 6, 10, 20), 0) == [(1.09, 1, 0), (1.005, 1, 0), (1, 1, 0), (1.09, 1, 0), (1.09, 1, 0)]
+    assert [render.written("type", n, 200, 12, beat) for n in (0, 1, 2, 22, 23, 90)] == [1, 1, 2, 12, 12, 12]      # two frames for each letter
+    assert [render.written("type", n, 10, 12, beat) for n in (0, 5, 9)] == [2, 12, 12]                                # and faster when it goes soon
+    assert [render.written("words", n, 200, 3, beat) for n in (0, 9, 10, 19, 20, 90)] == [1, 1, 2, 2, 3, 3]
+    # And on the pictures: what is not written yet is not there, and in the end every way leads to the same text.
+    text = {**layers.TEXT, "text": "XX XX\nXX", "style": "white_box", "from": 10, "to": 50}
+    plan = lambda anim, **more: {**plan_12("/c.mp4", hook={**text, "anim": anim, **more}), "bpm": 180.0}
+    for more in ({}, {"turn": 25.0, "size": 1.7, "y": .5}):
+        whole = np.abs(on_grey(plan("none", **more)) - 128)
+        for anim in layers.ANIMS[1:]:
+            seen = np.abs(on_grey(plan(anim, **more)) - 128)
+            assert not seen[:10].any() and not seen[50:].any() and np.array_equal(seen[36], whole[36]), anim
+            if anim in ("type", "words"):
+                much = (seen[10:36] > 0).sum((1, 2)) / (whole[36] > 0).sum()
+                assert 0 < much[0] < .4 and (np.diff(much) >= 0).all() and len(set(much)) == {"type": 6, "words": 3}[anim]
+                assert (np.abs(seen[12] - whole[36]) > 2)[seen[12] > 2].mean() < .1           # cut off, not drawn anew
+
+
+@pytest.mark.parametrize("style", textart.STYLES)
+def test_the_steps_of_a_text_are_all_of_its_picture(style):
+    for text, letters, words in (("wait for\n\nthe drop", 14, 4), ("Nova", 4, 1), (LONG, None, None)):
+        steps = textart.steps({**layers.TEXT, "text": text, "style": style})
+        assert letters is None or (len(steps["letters"]), len(steps["words"])) == (letters, words)
+        for parts in steps.values():
+            assert sum((bottom - top) * (right - left) for top, bottom, left, right in parts) == pytest.approx(1, abs=1e-6)
+            assert parts == sorted(parts) and parts[0][0] == parts[0][2] == 0 and parts[-1][1] == parts[-1][3] == 1
+            for one, two in zip(parts, parts[1:]):                                            # each begins where the last one ended
+                assert two[:3] == [one[0], one[1], one[3]] or [one[3], two[0], two[2]] == [1, one[1], 0]
+    assert textart.steps({**layers.TEXT, "text": " "}) == {"letters": [], "words": []}
+
+
+@pytest.mark.skipif(not any(Path(f).exists() for f in textart.OTHER_FONTS), reason="no font with these letters here")
+def test_hebrew_is_written_from_the_right():
+    steps = textart.steps({**layers.TEXT, "text": "\u05d7\u05db\u05d5 \u05dc\u05d3\u05e8\u05d5\u05e4\n\u05e9\u05d9\u05e8"})
+    assert len(steps["letters"]) == 11 and len(steps["words"]) == 3
+    first, second, third = steps["words"]
+    assert first[3] == 1 and first[2] == second[3] and second[2] == 0 and third[2:] == [0, 1] and third[0] == first[1]
+
+
+def test_a_text_that_slides_in_over_the_edge_of_the_picture():
+    """What sticks out at the top is there as long as it is lower."""
+    plan = plan_12("/c.mp4", hook={**layers.TEXT, "text": "XXXX", "style": "white_box", "y": .01, "size": 2, "anim": "slide", "from": 10})
+    seen = on_grey(plan)
+    lower = round(render.moves("slide", 2, 48, 12, 10)[2] * 480)
+    assert lower > 5 and (np.abs(seen[12, lower:lower + 20] - 128) > 0).mean() > .5 and (np.abs(seen[12, :lower] - 128) > 0).mean() > .5
+
+
+def test_the_soft_pictures_are_optional(media, club, tmp_path):
+    def sharp(**art):
+        plan = plan_12(club, media["cover"], cover={**layers.ART, "from": 30, **art})
+        return [np.abs(np.diff(seen(plan, n, tmp_path)[:120], axis=1)).max() > 60 for n in (20, 40)]
+    assert sharp(layout="endcard") == sharp(layout="poster", soft=True) == [True, False]
+    assert sharp(layout="endcard", soft=False) == sharp(layout="poster") == sharp(layout="none", soft=True) == [True, True]
+
+
+def test_the_music_comes_up_and_goes_away(media, club, tmp_path):
+    plan = plan_12(club, song_path=str(media["song.wav"]), start=1.0)
+    def loud(up, down):
+        """How loud it is, a tenth of a second at a time. AAC never gives the same samples twice."""
+        out = ff.decode_audio(render._audio({**plan, "fade": {"in": up, "out": down}}, 6.0, tmp_path), 48000)
+        return np.sqrt((out[:59 * 4800].reshape(59, -1) ** 2).mean(1))
+    plain, t = loud(0, .1), np.arange(59) / 10 + .05                                          # .1: the short one at the end is longer than that
+    assert np.array_equal(plain, loud(0, 0))
+    for up, down in ((2.0, 3.0), (5.0, 5.0)):                                                 # and more than there is: one on top of the other
+        line = np.minimum(t / up, 1) * np.minimum((6 - t) / down, 1)                          # straight, and nothing gets louder for it
+        assert np.abs(loud(up, down) - plain * line).max() < .03 * plain.max()
+    # Only in the finished video: the page does it itself while somebody tries it.
+    faded = {**plan, "fade": {"in": 2.0, "out": 0.0}}
+    film, was, now = (ff.decode_audio(make(p, tmp_path / "v.mp4")["path"], 48000) for make, p in (
+        (render.film, faded), (lambda p, out: render.render(small(p), out), plan), (lambda p, out: render.render(small(p), out), faded)))
+    early = slice(4800, 24000)
+    assert np.abs(film - was)[early].max() < .01 and np.abs(now[early]).mean() < .4 * np.abs(was[early]).mean()
+    assert render.film_key(faded) == render.film_key(plan)
+
+
 def test_a_turned_thing_has_smooth_edges(media):
     box = drawn({**layers.ART, "layout": "center", "turn": 10.0, "size": .8}, "art", cover=media["cover"])
     alpha = np.asarray(box.getchannel("A")).astype(int)
