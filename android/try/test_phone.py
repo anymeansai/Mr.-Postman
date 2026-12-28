@@ -243,16 +243,23 @@ def test_by_hand(world, tmp_path):  # noqa: F811
     page.wait("!S.jobs.sending && S.posts.every(p => ['processing', 'posted'].includes(p.status))", 90)
     world.youtube.receive = take
 
-    # In a pocket: the screen off, no cable, and Android saving battery as hard as it can. Made and sent all the same.
+    # In a pocket: the screen off, no cable, and Android saving battery as hard as it can. Made and sent all the same: Next was
+    # pressed and the post approved long before the video was finished.
     song = ask("GET", "/api/state")["songs"][0]["id"]
-    shell("dumpsys battery unplug; input keyevent KEYCODE_SLEEP")
-    time.sleep(2)
     second = ask("POST", "/api/batches", {"song_id": song, "count": 1, "mode": "folder", "hooks": ["in a pocket"]})["video_ids"][0]
     began = time.monotonic()
+    page.js(f"refresh().then(() => go('review/edit/{second}'))")
+    page.tap("#ed-go", 60)
+    page.wait("route().extra === 'post' && !$('p-still').hidden", 10)
+    print(f"Next was pressed and answered after {time.monotonic() - began:.0f} s, with the video", page.js(f"videoOf('{second}').status"))
+    picture("18c scheduling while it is being made")
+    ask("POST", "/api/approve", {"video_ids": [second], "platforms": ["youtube"], "when": "now", "previewed": True, "consent": True})
+    assert next(v for v in ask("GET", "/api/state")["videos"] if v["id"] == second)["status"] in ("queued", "rendering"), "it was finished too soon to prove anything"
+    shell("dumpsys battery unplug; input keyevent KEYCODE_SLEEP")
+    time.sleep(2)
     print("asleep:", shell("dumpsys deviceidle force-idle; dumpsys deviceidle get deep; dumpsys power | grep -m1 mWakefulness="))
     phone.finished([second])
     print(f"with the screen off it took {time.monotonic() - began:.0f} s;", shell("dumpsys deviceidle get deep"))
-    ask("POST", "/api/approve", {"video_ids": [second], "platforms": ["youtube"], "when": "now", "previewed": True, "consent": True})
     posts = phone.settled()
     assert len(world.youtube.live()) == 2, posts
     assert shell("dumpsys deviceidle get deep") == "IDLE"

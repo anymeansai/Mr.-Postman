@@ -2012,7 +2012,7 @@ $('pick').addEventListener('close', () => { $('pk-grid').querySelector('video')?
 async function mayRepeat(count, ids) {
   const own = ids.length ? (await call('GET', '/api/clips')).filter(c => ids.includes(c.id)) : [S.clips], sum = key => own.reduce((all, c) => all + c[key], 0);
   const n = Math.floor(sum('fresh') / M.seconds), rest = count - n;
-  if (rest < 1 || count === 1 && sum('shown') < 1) return true; // the very first video has nothing to repeat
+  if (!(rest > 0) || count === 1 && sum('shown') < 1) return true; // enough, or nobody knows (then it is NaN), or the very first video, which has nothing to repeat
   return ask({
     title: n ? `New footage for only ${plural(n, 'video')}` : 'Not enough new footage', bad: false, yes: count === 1 ? 'Make it anyway' : 'Make them anyway',
     text: `${n ? `The other ${rest === 1 ? 'one' : rest} would show` : count === 1 ? 'This video would show' : 'These videos would show'} parts of your clips that are in another video already. Add more clips first to keep every video different.`,
