@@ -3197,6 +3197,10 @@ def test_the_drop_is_tried_first_and_then_everything_goes_with_it(pretend):
 
   await drag(1); await page.click('#dr-late'); await page.click('#dr-early'); await page.click('#dr-late'); assert.equal(await by(), 2); await page.click('#dr-use'); await page.waitForFunction(() => !editor.d.trial && editor.d.view.start_bar === 1); await gets({ slide: 2 }); near(await drop(), was + 2 * BAR, 0.04, 'not where it was accepted');
   assert.equal((await thing('art')).at, 405, 'the artwork stays behind'); /* it goes along, but not out of the video */ await comesUp('#ed-bar'); await page.click('#ed-undo'); await page.waitForFunction(() => editor.d.view.start_bar === 3); near(await drop(), was, 0.02, 'Undo');
+  // Back on a phone closes the question, and not the editor
+  await drag(1); assert.equal(await by(), 1); assert.equal(await page.evaluate(() => phoneBack()), true); assert.equal(await by(), null); near(await drop(), was, 0.02, 'Back'); assert.match(await page.evaluate(() => location.hash), /edit\/v0/);
+  // with a tool open that shows the rows from close by: as far as the finger goes, and the same way
+  for (const go of [1, -1]) { await tool('clips', 'clip'); await page.evaluate(() => editor.use('clips', editor.clipAt(editor.d))); await page.waitForFunction(() => editor.d.zoom > 2); const at = await flag(); await pull(at, { x: at.x + go * one, y: at.y }); assert.equal(await by(), go, 'another way than the finger'); await page.click('#dr-back'); }
   // too far: as far as there is song and build-up. With the keys too, and Escape puts it back
   await drag(-6); assert.equal(await by(), -3); assert(await page.isDisabled('#dr-early')); await page.keyboard.press('Escape'); assert.equal(await by(), null); await page.focus('#tl-drop'); await page.keyboard.press('ArrowRight'); await comesUp('#ed-ask'); assert.equal(await by(), 1); await page.click('#ed-undo'); assert.equal(await by(), null, 'Undo puts it back too');
   // going on is a yes
@@ -3211,6 +3215,9 @@ def test_the_music_comes_up_and_goes_away(pretend):
   const loud = t => page.evaluate(async t => { editor.playFrom(t); await new Promise(ok => setTimeout(ok, 250)); const T = editor.tune, at = editor.clock(), is = T.fades.reduce((all, g) => all * g.gain.value, 1); editor.stop(); return [at, is]; }, t);
   for (const [t, want] of [[0.6, at => at / 2], [6, () => 1], [13, at => (15 - at) / 3.5]]) { const [at, is] = await loud(t); near(is, want(at), 0.06, `at ${at}`); }
   await page.click('#ed-undo'); await page.waitForFunction(() => editor.d.view.fade.out === 0); assert.equal(await page.innerText('#fd-out-t'), 'Off');
+  // taken back while it plays: what is heard goes along
+  await page.fill('#fd-out', '5'); await gets({ fade: { out: 5 } }); await page.evaluate(() => editor.playFrom(9)); await sings(); await page.click('#ed-undo'); await page.waitForFunction(() => editor.d.view.fade.out === 0 && !editor.d.sending); await page.waitForFunction(() => editor.clock() > 11.5);
+  near(await page.evaluate(() => editor.tune.fades.reduce((all, g) => all * g.gain.value, 1)), 1, 0.01, 'it still gets quieter'); await page.evaluate(() => editor.stop());
 """)
 
 
@@ -3839,6 +3846,31 @@ def test_add_text_while_something_else_is_on_its_way(pretend):
   // also when the first one was only empty
   slow = 0; await page.evaluate(async () => { const { d } = editor; await editor.change(d, { text: d.view.texts[1].id, set: null }); await editor.change(d, { text: 'hook', set: null }); }); await page.waitForFunction(() => editor.d.view.texts.length === 1 && !editor.d.view.texts[0].text); slow = 500;
   await tool('cuts', 'part'); await page.check('[name=tl-level][value="1"]', { force: true }); await page.click('#tl-add'); await page.waitForTimeout(100); await page.evaluate(() => { editor.change(editor.d, { grade: 'cold' }); }); await page.keyboard.type('hello', { delay: 25 }); await page.waitForFunction(() => !editor.d.sending && editor.d.view.texts[0].text === 'hello', null, { timeout: 15000 });
+""")
+
+
+def test_words_are_never_lost_on_a_slow_phone(pretend):
+    """The answers of a phone that is making videos come late. What was typed meanwhile stays, and goes where it belongs."""
+    edit(pretend, r"""
+  await art({ over: { layout: 'endcard', from: 331 } }); await open('v0'); await ready(); let slow = 500; await page.route('**/edit', async r => { if (r.request().method() === 'POST') await new Promise(ok => setTimeout(ok, slow)); await r.continue(); });
+  const texts = () => page.evaluate(() => editor.d.view.texts.map(t => t.text)), [first] = await texts(), atRest = () => page.waitForFunction(() => !editor.d.sending && !editor.d.adding && !Object.keys(editor.d.soon).length && !editor.unsent(editor.d).length);
+  // under the artwork, with a pause in the middle
+  await tool('art'); await page.click('#end-under'); await page.keyboard.type('Out now', { delay: 20 }); await page.waitForTimeout(780); await page.keyboard.type(' on all platforms', { delay: 60 }); assert.equal(await page.inputValue('#end-under'), 'Out now on all platforms'); await page.waitForTimeout(750); await atRest(); assert.deepEqual(await texts(), [first, 'Out now on all platforms']);
+  // the tool is closed before the new text is there: with words it stays, without any it goes
+  await tool(null); slow = 900; await page.click('#ed-bar [data-tool=text]'); await page.keyboard.type('hello', { delay: 20 }); await page.evaluate(() => { phoneBack(); }); await atRest(); assert.deepEqual((await texts()).sort(), [first, 'Out now on all platforms', 'hello'].sort());
+  await page.click('#ed-bar [data-tool=text]'); await page.waitForTimeout(100); await page.evaluate(() => { phoneBack(); }); await atRest(); assert.equal((await texts()).length, 3, 'an empty one stays behind');
+  // the bin is about the new one, and not about the one before
+  await page.click('#ed-bar [data-tool=text]'); await page.waitForTimeout(100); await page.click('#th-off'); await atRest(); assert.equal((await texts()).length, 3); assert.equal((await texts())[0], first, 'the first text is gone');
+  // and off to another video
+  await page.click('#ed-bar [data-tool=text]'); await page.keyboard.type('bye', { delay: 20 }); await page.evaluate(() => { window.was = editor.d; editor.open('v1'); }); await page.waitForFunction(() => was.view.texts.some(t => t.text === 'bye'), null, { timeout: 8000 });
+""")
+
+
+def test_text_while_the_cover_is_open(pretend):
+    """The cover shows another moment. The text comes where the line was before that."""
+    edit(pretend, r"""
+  await open('v0'); await ready(); await seek(30); await tool('cover'); await page.waitForFunction(() => Math.abs(editor.d.at - 1) > 1); await page.click('#ed-bar [data-tool=text]'); await page.waitForFunction(() => editor.d.view.texts.length === 2 && !editor.d.adding);
+  near(await page.evaluate(() => editor.d.view.texts[1].at), 30, 1, 'the text is somewhere else'); near(await page.evaluate(() => editor.d.at * 30), 30, 1, 'the line'); await page.keyboard.type('hello'); await page.waitForFunction(() => { const el = editor.onTop(editor.d.view.texts[1].id); return el && !el.gone && /hello/.test(el.img.src); });
 """)
 
 

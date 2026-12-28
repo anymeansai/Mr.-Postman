@@ -1346,7 +1346,7 @@ addEventListener('hashchange', arrive);
 // The back button of a phone closes what is open first: a window, the menu, a tool. True when there was something.
 function closeTop() {
   const win = all('dialog[open]').at(-1), { d } = editor;
-  if (win) win.close(); else if (d && !$('ed-menu').hidden) editor.menu(false); else if (d?.tool) editor.done(); else return false;
+  if (win) win.close(); else if (d && !$('ed-menu').hidden) editor.menu(false); else if (d?.trial && !d.trial.sent) editor.dropBack(d); else if (d?.tool) editor.done(); else return false;
   return true;
 }
 // The Android app asks this when the button is pressed. False: nothing is left to close and no page before this one, so the app goes out of sight.
@@ -1357,7 +1357,7 @@ function phoneBack() {
 }
 // A browser on a phone only knows pages. So everything that opens there gets an entry of its own in the list of pages, and going back over that closes it. When it was closed in another way its entry is left over, and going back does not stop there.
 let layer = history.state?.layer || 0; // how many of those the page of now has behind it
-const layers = () => all('dialog[open]').length + (editor.d ? !!editor.d.tool + !$('ed-menu').hidden : 0);
+const layers = () => all('dialog[open]').length + (editor.d ? !!(editor.d.tool || editor.d.trial) + !$('ed-menu').hidden : 0);
 function layered() { layer = history.state?.layer || 0; if (narrow.matches) for (const n = layers(); layer < n;) history.pushState({ layer: ++layer }, ''); }
 addEventListener('popstate', e => {
   const was = layer; layer = e.state?.layer || 0; if (layer >= was || (location.hash || '#make') !== here) return; // another page: arrive() does that
@@ -2653,7 +2653,7 @@ const editor = {
     this.tune = { node, gain, fades, from: it.from, loud: it.loud, t, at, stop: null, since: performance.now(), look: 0, sum: 0, steady: 0, lead: this.late + 0.1 }; this.on.film = false; this.shade(d); this.shut(); return true;
   },
   shade(d) { // the fades, for whatever comes from now on
-    const { tune } = this; if (!tune) return; const now = Math.max(beat.ctx.currentTime, tune.at), t = tune.t + now - tune.at, when = x => tune.at + x - tune.t, long = this.long(d), { in: up, out: down } = this.fades(d), [a, z] = tune.fades.map(f => f.gain);
+    const { tune } = this; if (!tune) return; const now = Math.max(beat.ctx.currentTime, tune.at), t = tune.t + now - tune.at, when = x => tune.at + x - tune.t, long = this.long(d), { in: up, out: down } = this.fades(d), [a, z] = tune.fades.map(f => f.gain); tune.shaded = up + ' ' + down;
     for (const [g, level] of [[a, louder({ in: up, out: 0 }, t, long)], [z, louder({ in: 0, out: down }, t, long)]]) { g.cancelScheduledValues(0); g.setValueAtTime(level, now); }
     if (t < up) a.linearRampToValueAtTime(1, when(up)); if (down) { if (t < long - down) z.setValueAtTime(1, when(long - down)); z.linearRampToValueAtTime(0, when(long)); }
   },
@@ -2671,7 +2671,7 @@ const editor = {
   },
   agree(d) { // Undo, a refusal, or an answer that moved the start as well: what is heard goes along with what is on the screen
     const { on, tune } = this; if (!on || on.rest || on.d !== d || d.sending || d.start != null || d.long != null || d.trial) return; const from = this.songAt(d), was = tune ? tune.from : d.sung; if (from == null || was == null) return;
-    if (Math.abs(was - from) < 0.01) { if (tune) this.shut(); else if (!on.film && this.fits(d) && $('ed-video').readyState > 1) this.roll(d, d.at); return; } // without the song: the film that is there was the right one after all
+    if (Math.abs(was - from) < 0.01) { if (tune) { const { in: up, out: down } = this.fades(d); if (tune.shaded !== up + ' ' + down) this.shade(d); this.shut(); } else if (!on.film && this.fits(d) && $('ed-video').readyState > 1) this.roll(d, d.at); return; } // without the song: the film that is there was the right one after all
     if (on.noSong || !this.piece(d)) return;
     const { back } = on, t = this.clock(); this.hush(); this.hear(Math.min(t, this.long(d) - 0.1), on); this.on.back = back;
   },
@@ -3303,7 +3303,7 @@ for (const r of all('#r-edit input[type=range]')) r.addEventListener('input', ()
 /* text and artwork */
 let inBox = 'hook'; // the text that is in the box: a press on another one changes that before the box hears that it was left
 $('ed-hook').oninput = e => {
-  const { d } = editor, id = inBox = d.words; if (d.adding) return; /* its text is on its way, and gets these words then */ d.retry = 0; if (d.fresh.has(id)) { editor.stand(d, id); d.lodging = id; } editor.touch(d, 'words'); editor.put(d, id, { text: e.target.value }); editor.later(d, 'text ' + id, 'ed-hook', 700, () => editor.sendText(d, id)); editor.say();
+  const { d } = editor, id = inBox = d.words; if (d.adding) { d.early = e.target.value; return; } /* its text is on its way, and gets these words then */ d.retry = 0; if (d.fresh.has(id)) { editor.stand(d, id); d.lodging = id; } editor.touch(d, 'words'); editor.put(d, id, { text: e.target.value }); editor.later(d, 'text ' + id, 'ed-hook', 700, () => editor.sendText(d, id)); editor.say();
 };
 $('ed-hook').onfocus = () => { const { d } = editor; if (d.adding) return; inBox = d.words; d.stood = null; editor.bring(d, d.words); };
 // Leaving a box is as good as a pause in typing.
@@ -3330,6 +3330,7 @@ function newText(from, d, e) {
   if (d.adding || e.detail > 1) return; // a double press is one text
   if (d.tool === 'text' && !editor.wordsOf(d).trim()) { if (from.dataset.tool) return editor.done(!e.detail); return $('ed-hook').focus({ preventScroll: true }); } // nothing was typed in the last one yet
   if (editor.full(d)) { editor.use('text'); return toast(`A video can have ${MORE_TEXTS + 1} texts. Delete one first.`); }
+  if (d.tool === 'cover') editor.use(null); // the line goes back to its place first, and there the text comes
   clearError(from); addText(d).catch(x => editor.tell(d, 'ed-hook', x));
 }
 for (const id of ['ed-add', 'tl-add']) $(id).onclick = e => newText($(id), editor.d, e);
@@ -3341,7 +3342,7 @@ async function addText(d) {
   const now = [editor.thing(d, d.words), editor.thing(d, 'hook')].find(t => t && !(t.pos in ENDING)), look = { style: now.style, color: now.color }, had = (d.next || view).texts.map(t => t.id);
   const arrived = async there => { while (d === editor.d && d.sending && !there()) await new Promise(ok => setTimeout(ok, 30)); }; // while another change is still on its way, its own answer does not count yet
   editor.stop(); if (document.activeElement === box) box.blur(); // it still has the words of another text in it
-  d.adding = true; let id = 'hook';
+  d.adding = true; d.early = ''; let id = 'hook';
   try {
     editor.use('text', d.words, true); box.value = ''; box.focus({ preventScroll: true }); // inside the press, or a phone does not bring its keyboard. Whoever types at once is faster than the program
     if (empty) await editor.change(d, { text: id, set: { ...time, x: null, y: null, size: 1, turn: 0 } });
@@ -3353,8 +3354,8 @@ async function addText(d) {
     }
     editor.touch(d, 'words'); if (d === editor.d && d.tool === 'text') d.words = id; // before anything is painted: the box is about this one now
   } finally { d.adding = false; }
-  if (d !== editor.d || !editor.exists(d, id)) return; const typed = box.value.trim() ? box.value : '', here = document.activeElement === box;
-  if (d.tool !== 'text') { if (!typed && id !== 'hook') await editor.takeOff(id); return; } // closed again in the meantime
+  if (!editor.exists(d, id)) return; const typed = d.early.trim() ? d.early : '', here = document.activeElement === box;
+  if (d !== editor.d || d.tool !== 'text') { if (typed) { editor.put(d, id, { text: typed }); return editor.send(d, id); } if (id !== 'hook') await editor.change(d, { text: id, set: null }); return; } // closed again in the meantime
   if (typed) editor.put(d, id, { text: typed }); editor.use('text', id, true); inBox = id; if (here) box.focus({ preventScroll: true }); if (typed) box.dispatchEvent(new Event('input', { bubbles: true }));
 }
 const nearEnd = view => { const bar = view.beat * FPS * 4, from = Math.max(view.frames * 0.75, ((view.drop_frame || 0) + view.frames) / 2); return Math.round(Math.max(0, Math.min(Math.round(from / bar), Math.floor(view.frames / bar) - 1)) * bar); }; // the last quarter, and never before half of the drop was seen
@@ -3367,7 +3368,7 @@ radios($('ed-layout'), 'ed-layout', Object.entries(LAYOUTS).map(([k, name]) => [
 radios($('ed-start'), 'ed-start', [['start', 'At the start'], ['drop', 'At the drop'], ['end', 'Near the end']], at => editor.artwork({ from: at === 'start' ? null : at === 'drop' ? 'drop' : nearEnd(editor.d.view), to: null }));
 $('ed-mixed').onchange = e => editor.artwork({ mixed: e.target.checked }); $('ed-soft').onchange = e => editor.artwork({ soft: e.target.checked });
 for (const place in ENDING) { // the words of the ending are texts like the others. Until there is one, the program makes it out of what is typed here
-  const el = $(ENDING[place]), its = d => { const t = d.view.texts.find(t => t.pos === place); return t ? 'text ' + t.id : 'ending'; };
+  const el = $(ENDING[place]), its = d => { const t = d.view.texts.find(t => t.pos === place); return t && !d.mine.ending?.[place] ? 'text ' + t.id : 'ending'; }; // while the first words are on their way, more of them go the same way
   el.oninput = () => { const { d } = editor, key = its(d), id = key.replace('text ', ''); d.retry = 0; editor.touch(d, 'words'); editor.put(d, id, id === 'ending' ? { [place]: el.value } : { text: el.value }); editor.later(d, key, el.id, 700, () => editor.send(d, id)); editor.say(); };
   el.onfocus = () => editor.d.view?.art && editor.bring(editor.d, 'art'); el.onblur = () => { const { d } = editor; for (const key of d ? [its(d), 'ending'] : []) d.soon[key]?.send().catch(x => editor.tell(d, el.id, x)); };
   el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } };
@@ -3484,7 +3485,7 @@ $('th-back').onclick = () => { // the first text and the artwork have a place of
   const { d } = editor, id = editor.held(d); if (!id) return; if (['hook', 'art'].includes(id) || editor.thing(d, id).pos in ENDING) return editor.nudge(id, () => ({ x: null, y: null, size: 1, turn: 0 }));
   const { style, base } = editor.thing(d, id), own = { w: base.w / base.size, h: base.h / base.size, style }; editor.nudge(id, () => ({ ...editor.berth(d, id, own, true).set, turn: 0 })); d.fresh.add(id);
 };
-quick('th-off', d => editor.takeOff(d.words));
+quick('th-off', d => { if (!d.adding) return editor.takeOff(d.words); d.early = ''; editor.use(null); }); // the new one that is not there yet
 const KEYS = { ArrowLeft: ['x', -1], ArrowRight: ['x', 1], ArrowUp: ['y', -1], ArrowDown: ['y', 1] };
 function keysOn(id, e) { // the same as with the hand, for whoever has a keyboard
   const step = e.shiftKey ? 0.05 : 0.01, move = KEYS[e.key];
@@ -3592,7 +3593,7 @@ $('tl-in').addEventListener('pointerdown', e => {
 addEventListener('pointermove', e => {
   if (e.pointerType === 'mouse' && !e.buttons && (sliding === e.pointerId || pull?.pointer === e.pointerId)) return release(e, true); // let go where nobody told the page
   if (sliding === e.pointerId && editor.d?.view) { slid ||= Math.abs(e.clientX - pressedAt) > (e.pointerType === 'mouse' ? 8 : 10); e.preventDefault(); return editor.seek(placeAt(e)); }
-  if (pull?.pointer !== e.pointerId || pull.d !== editor.d) return; if (!pull.on && Math.abs(e.clientX - pull.x) < (pull.key === 'drop' ? 6 : 3)) return; pull.on = true;
+  if (pull?.pointer !== e.pointerId || pull.d !== editor.d) return; if (!pull.on && Math.abs(e.clientX - pull.x) < (pull.key === 'drop' ? 6 : 3)) return; if (pull.key === 'drop' && !pull.on && pull.d.tool) { editor.use(null); pull.at = placeAt({ clientX: pull.x }) * FPS; } /* the rows are not zoomed any more */ pull.on = true;
   const { d, key, t } = pull, box = $('tl-box'), b = box.getBoundingClientRect(); if (d.zoom > 1) box.scrollLeft += e.clientX > b.right - 16 ? 10 : e.clientX < b.left + 16 ? -10 : 0;
   const at = placeAt(e) * FPS, { view } = d, one = view.beat * FPS; if (key === 'drop') { slid = true; return editor.tryDrop(d, Math.round(pull.by + (at - pull.at) / one / 4)); } // whole bars, so it stays in the music
   if (key === 'sections') { // always on a beat. Without zoom on a bar, the drop or the line
