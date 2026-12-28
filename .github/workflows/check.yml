@@ -2,7 +2,9 @@ name: check
 on:
   workflow_dispatch:
   push:
-    paths-ignore: ["android/**", .github/workflows/android.yml]  # the phone has a workflow of its own
+    # The phone has a workflow of its own. So a push with nothing but changes in there does not come here, and starts no release either, also
+    # with [release] in its message.
+    paths-ignore: ["android/**", .github/workflows/android.yml]
 permissions:
   contents: read
 jobs:
