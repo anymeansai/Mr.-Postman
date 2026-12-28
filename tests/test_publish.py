@@ -2481,7 +2481,7 @@ def test_offline_for_long_after_it_stopped(app, platform, planned):
         app.clock.ahead += timedelta(minutes=31)
     if planned and platform != "facebook":
         # Nobody can see it there before its time, so until then the person is not asked.
-        assert app.post(post)["status"] == "approved" and "1 post not uploaded yet. Couldn't reach" in app.alerts()
+        assert app.post(post)["status"] == "approved" and "1 video not uploaded yet. Couldn't reach" in app.alerts()
         app.clock.ahead += timedelta(days=2)
         app.send()
     # Facebook had already said yes, so that one only needs another look.
@@ -2515,7 +2515,7 @@ def test_trouble_at_the_last_step_of_planned_posts(app, platform, minutes):
         said = app.alerts()
         app.send(3)
     if minutes > 60:
-        assert re.search(r"3 posts not uploaded yet\. The connection to \w+ dropped at the moment of posting\. I will", said)
+        assert re.search(r"3 videos not uploaded yet\. The connection to \w+ dropped at the moment of posting\. I will", said)
     app.clock.ahead += timedelta(hours=1)
     app.send(3)
     assert {app.post(p)["status"] for p in posts} == {"scheduled"} and len(app.live(platform)) == 3
@@ -4418,7 +4418,7 @@ def test_a_month_waits_until_it_is_put_right(app, trouble):
     said = app.alerts()
     assert "did not go out" not in said and "Keep Mr. Postman open" not in said
     if trouble != "signed out":
-        assert ("3 posts not uploaded yet. " + ("Zernio wants to check your card" if trouble == "card" else
+        assert ("3 videos not uploaded yet. " + ("Zernio wants to check your card" if trouble == "card" else
                 "Your Instagram account is parked in Zernio. Turn it back on at zernio.com. I will try again")) in said
         app.clock.ahead += timedelta(hours=1)
         app.send(3)
@@ -4444,7 +4444,7 @@ def test_connected_again_it_does_not_ask_for_that_any_more(app, trouble):
     app.engine.check_connections()
     account.update(status="connected", needsReconnection=False)
     app.engine.check_connections()
-    assert app.alerts() == "Keep Mr. Postman open until uploading finishes: 3 posts to go."
+    assert app.alerts() == "Keep Mr. Postman open until uploading finishes: 3 videos to go."
     app.send(3)
     assert {app.post(p)["status"] for p in posts} == {"scheduled"} and len(app.live("instagram")) == 3
 
@@ -4488,14 +4488,14 @@ def test_it_says_why_nothing_goes_up(app):
     app.approve("instagram")
     app.offline()
     for _ in range(5):
-        assert "Keep Mr. Postman open until uploading finishes: 1 post to go." in app.alerts()
+        assert "Keep Mr. Postman open until uploading finishes: 1 video to go." in app.alerts()
         app.send()
         app.clock.ahead += timedelta(minutes=31)
-    assert "1 post not uploaded yet. Couldn't reach Zernio." in app.alerts() and "Keep Mr." not in app.alerts()
+    assert "1 video not uploaded yet. Couldn't reach Zernio." in app.alerts() and "Keep Mr." not in app.alerts()
 
 
 def test_one_that_is_stuck_does_not_speak_for_the_others(app):
-    """"6 posts not uploaded yet. Facebook wants a break", while five of them were going up to Instagram."""
+    """"6 videos not uploaded yet. Facebook wants a break", while five of them were going up to Instagram."""
     fake = app.fakes["facebook"]
     app.approve("facebook", days=1)
     fake.plan = {"POST /v27.0/ID/video_reels": [fake.error(4)] * 40}
@@ -4504,8 +4504,8 @@ def test_one_that_is_stuck_does_not_speak_for_the_others(app):
         app.clock.ahead += timedelta(minutes=90)
     for n in range(5):
         app.approve("instagram", app.video(f"m{n}", n), days=n + 5)
-    assert "1 post not uploaded yet. Facebook" in app.alerts()
-    assert "Keep Mr. Postman open until uploading finishes: 5 posts to go." in app.alerts()
+    assert "1 video not uploaded yet. Facebook" in app.alerts()
+    assert "Keep Mr. Postman open until uploading finishes: 5 videos to go." in app.alerts()
 
 
 # waiting videos that can't be uploaded again

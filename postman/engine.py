@@ -937,9 +937,9 @@ class Engine:
         return out
 
     def _planned(self, plan: dict, video: dict, song: dict) -> dict:
-        """What a video's row says about its plan."""
+        """What a video's row says about its plan. centred: it is made by the rules of today, see textart.stood_aside."""
         hook = plan["hook"]["text"]
-        return {"plan": plan, "hook": hook, "bars": plan["bars"], "kind": plan["kind"],
+        return {"plan": {**plan, "centred": True}, "hook": hook, "bars": plan["bars"], "kind": plan["kind"],
                 "duration": plan["frames"] / plan["fps"], "captions": self._captions(song, {**video, "hook": hook})}
 
     def _before(self, song_id: str, new: list[dict]) -> list[dict]:
@@ -1571,12 +1571,23 @@ class Engine:
             return video["plan"]
         return _with_art(top.plan if top else self._plan_of(video), self.store.get("songs", video["song_id"]))
 
-    def _has_old_art(self, video: dict) -> bool:
-        """The song got other artwork after this video was made. The editor shows that one, so Next has to make it."""
+    def _looks_old(self, video: dict) -> bool:
+        """The song got other artwork after this video was made, or its words were not in the middle. The editor shows it the
+        way it is today, so Next has to make it."""
         plan, song = video["plan"], self.store.get("songs", video["song_id"])
+        if self._stands_aside(video):
+            return True
         if not plan or not song["cover"] or plan["cover_path"] == song["cover"] or _is_gone(song) or self._live_posts(video["id"]):
             return False
         return _shows_art(plan) or any(shot["clip_id"] == "artwork" for shot in plan["segments"])
+
+    def _stands_aside(self, video: dict) -> bool:
+        """Made by 1.2 to 1.5, with wide words a bit to the left. It is made again by itself, unless it is on the calendar, or
+        something it needs is gone: then the finished video is better than none."""
+        plan = video["plan"]
+        return bool(plan) and video["status"] == "ready" and not plan.get("centred") and part("textart").stood_aside(plan) and (
+            not _is_gone(self.store.get("songs", video["song_id"])) and not self._live_posts(video["id"])
+            and all(Path(shot["path"]).is_file() for shot in plan["segments"]))
 
     def see_edit(self, video_id: str) -> dict:
         with self._draft_lock:  # not the old plan and the new film, or the other way round
@@ -1591,7 +1602,7 @@ class Engine:
         art = song["cover"] and {"soft": view["art"]["layout"] in SOFT_LAYOUTS, **_placed(view["art"], plan, "art")}
         return {**view, "texts": [_placed(text, plan, "text") for text in view["texts"]], "art": art or None,
                 "has_art": bool(art), "grades": [[name, label] for name, label in render.GRADE_NAMES.items()],
-                "soft": render.SOFT, "n": top.n if top else 0, "changed": bool(top) or self._has_old_art(video), "can_undo": bool(top),
+                "soft": render.SOFT, "n": top.n if top else 0, "changed": bool(top) or self._looks_old(video), "can_undo": bool(top),
                 "film": {"key": film.key, "state": film.state, "progress": round(film.progress, 3),
                          "error": film.error and _what_to_press(film.error, top, video, song)}}
 
@@ -1774,12 +1785,12 @@ class Engine:
 
     def save_edit(self, video_id: str) -> dict:
         with self._draft_lock:
-            top, old_art = self._top(video_id), self._has_old_art(self._video(video_id))
-            if top or old_art:
+            top, old = self._top(video_id), self._looks_old(self._video(video_id))
+            if top or old:
                 with self.store.tx():
                     video = self._video(video_id)
                     there = video["status"] in ("queued", "rendering") or video["status"] == "ready" and _has_file(video)
-                    if not old_art and there and top.plan == video["plan"]:  # three filters tried, and back to the first one
+                    if not old and there and top.plan == video["plan"]:  # three filters tried, and back to the first one
                         self.store.update("videos", video_id, draft=None)
                     else:
                         plan, song = self._on_screen(video, top), self._song_of(video)
@@ -2974,14 +2985,14 @@ class Engine:
         return {**{k: video.get(k) for k in kept}, "progress": round(self._progress.get(video["id"], done), 3),
                 "cover": {"kind": kind, **({"frame": frame} if kind == "frame" else {})},
                 # Another text here = another picture at /thumb and /cover.
-                "picture": video.get("pictured"), "unsaved": bool(video.get("draft")),
+                "picture": video.get("pictured"), "unsaved": bool(video.get("draft")) or self._stands_aside(video),
                 "planned": video.get("plan") is not None}  # before that there are words, and no pictures to change
 
     def post_view(self, post: dict, video: dict | None = None) -> dict:
         """hook is there so the history still reads well after a video was deleted."""
         video = video or self.store.get("videos", post["video_id"]) or {}
         kept = ("id", "video_id", "platform", "route", "status", "url", "detail", "created")
-        return {**{k: post.get(k) for k in kept}, "when": post["at"], "hook": video.get("hook"),
+        return {**{k: post.get(k) for k in kept}, "when": post["at"], "hook": video.get("hook"), "song_id": video.get("song_id"),
                 "cancelling": post["cancel"] and post["status"] in ("approved", "sending"),
                 # YouTube puts it out by itself, also while nobody is signed in here to see it. Zernio would hold it.
                 "unseen": (post["platform"], post["route"], post["status"]) == ("youtube", "direct", "scheduled")
@@ -3067,14 +3078,14 @@ class Engine:
         stuck = [p for p in busy if p["status"] == "approved" and p["detail"] and (
             p["tries"] > len(RETRY_WAITS) or (p["extra"] or {}).get("attention"))
             and part("secrets").REFUSED not in p["detail"]]
-        going = len(busy) - len(stuck)
+        going = len({p["video_id"] for p in busy if p not in stuck})  # videos: "9 posts" for three of them looked like nine
         if stuck:
-            alert("stuck", "warn", f"{many(len(stuck), 'post')} not uploaded yet. {stuck[0]['detail']}", "Show", "calendar")
+            alert("stuck", "warn", f"{many(len({p['video_id'] for p in stuck}), 'video')} not uploaded yet. {stuck[0]['detail']}", "Show", "calendar")
         if going:
             making = {p["video_id"] for p in busy if _in_work(videos.get(p["video_id"]))}
             what = "uploading finishes" if not making else "your video is finished and uploaded" if len(making) == 1 else (
                 "your videos are finished and uploaded")
-            alert("uploading", "info", f"Keep Mr. Postman open until {what}: {many(going, 'post')} to go.")
+            alert("uploading", "info", f"Keep Mr. Postman open until {what}: {many(going, 'video')} to go.")
         held: dict[tuple, int] = {}
         for post in posts:
             extra = post["extra"] or {}

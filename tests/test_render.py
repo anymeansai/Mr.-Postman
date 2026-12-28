@@ -579,11 +579,11 @@ def seen(plan, n, folder, w=540, h=960, **how):
     return np.asarray(Image.open(render.picture(plan, n, folder / "seen.jpg", w, h, **how)).convert("RGB")).astype(int)
 
 
-STOOD = {   # where 1.1 had "night bus, out now" and its artwork, in a full frame
+STOOD = {   # where 1.1 had "night bus, out now" and its artwork, in a full frame. Only wide words are in the middle now
     ("outline", "top"): (247, 251, 833, 467), ("outline", "center"): (247, 696, 833, 912), ("outline", "bottom"): (247, 1140, 833, 1356),
     ("white_box", "top"): (308, 232, 772, 446), ("white_box", "center"): (308, 698, 772, 912), ("white_box", "bottom"): (308, 1164, 772, 1379),
     ("black_box", "top"): (295, 232, 785, 456), ("black_box", "center"): (295, 693, 785, 917), ("black_box", "bottom"): (295, 1154, 785, 1378),
-    ("big_center", "top"): (106, 260, 877, 651), ("big_center", "center"): (277, 269, 810, 1342), ("big_center", "bottom"): (106, 959, 877, 1351),
+    ("big_center", "top"): (155, 260, 926, 651), ("big_center", "center"): (277, 269, 810, 1342), ("big_center", "bottom"): (155, 959, 926, 1351),
     "corner": (415, 1110, 665, 1360), "center": (190, 630, 890, 1330), "endcard": (150, 590, 930, 1370), "poster": (218, 688, 862, 1332)}
 
 
@@ -1006,6 +1006,23 @@ def test_hooks_are_never_clipped(style):
             x0, y0, x1, y1 = box
             seen = solid(drawn({"text": text, "style": style, "pos": "center" if box == textart.SAFE else "top"}, w=540, h=960, box=box))
             assert x0 / 2 <= seen[0] and y0 / 2 <= seen[1] and seen[2] <= x1 / 2 and seen[3] <= y1 / 2
+
+
+@pytest.mark.parametrize("style", textart.STYLES)
+def test_words_stand_in_the_middle(style):
+    """Wide ones went up to 50 pixels to the left, to clear the buttons of the apps. That looked like a mistake."""
+    for text in ("out now", "wait for the drop", "this one goes out to everyone", "WWWWWWWWWWWWWW", "one\nand a much longer line", LONG):
+        for pos in ("top", "center", "bottom"):
+            x0, _, x1, _ = solid(drawn({"text": text, "style": style, "pos": pos}))
+            assert (x0 + x1) / 2 == pytest.approx(540, abs=8), (text, pos)  # a letter can have a bit more air on one side
+            assert textart.placed({"text": text, "style": style, "pos": pos}, {})["x"] == 0.5 and x1 <= 940  # there the buttons begin
+
+
+def test_a_video_from_before_with_words_beside_the_middle_is_known():
+    was = lambda **hook: textart.stood_aside({"hook": {**layers.TEXT, **hook}, "texts": []})
+    assert was(text="see you friday", style="neon") and was(text="wait for the drop...", style="big_center")
+    assert not textart.stood_aside({"hook": {"text": "see you friday", "style": "neon", "pos": "top"}}), "1.1 has its own way"
+    assert not was(text="see you friday") and not was(text="") and not was(text="see you friday", style="neon", x=0.4)
 
 
 def test_a_hook_can_sit_at_the_bottom():

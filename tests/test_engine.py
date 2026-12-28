@@ -2106,6 +2106,19 @@ def test_new_artwork_after_the_video_was_made(app):
     assert played(app, f"/api/videos/{shows}/file")["cover_path"] == new and seen(app, shows)["changed"] is False
 
 
+def test_wide_words_of_an_older_version_come_to_the_middle(app):
+    """Up to 1.5 they stood a bit to the left. The editor shows them in the middle, so Next makes that video again, once."""
+    old, narrow, waiting = videos = app.videos(3)
+    for video, words in ((old, "see you friday"), (narrow, "out now"), (waiting, "see you friday")):
+        plan = {k: v for k, v in app.plan(video).items() if k != "centred"}
+        app.engine.store.update("videos", video, plan={**plan, "hook": {**layers.TEXT, **plan["hook"], "text": words, "style": "neon"}})
+    app.approve([waiting], ["youtube"], **app.on([waiting], datetime.now(UTC).date() + timedelta(days=9)))
+    assert [seen(app, v)["changed"] for v in videos] == [True, False, False]
+    assert [app.ok("POST", f"/api/videos/{v}/edit/save")["rev"] for v in videos] == [2, 1, 1]
+    ready(app, old)
+    assert seen(app, old)["changed"] is False and app.ok("POST", f"/api/videos/{old}/edit/save")["rev"] == 2
+
+
 def test_back_to_the_first_filter_is_not_a_new_version(app):
     """Three filters tried, and the first one was the best: Next does not make a video again that is there already."""
     (video,) = app.videos(1)
@@ -3598,7 +3611,7 @@ def test_no_dozing_off_between_the_video_and_its_post(app):
 def test_the_bar_says_that_the_video_comes_first(app):
     (video,) = being_made(app)
     app.approve([video], ["instagram", "youtube"])
-    assert [a["text"] for a in app.state()["alerts"]] == ["Keep Mr. Postman open until your video is finished and uploaded: 2 posts to go."]
+    assert [a["text"] for a in app.state()["alerts"]] == ["Keep Mr. Postman open until your video is finished and uploaded: 1 video to go."]
     app.parts.render_gate.set()
     until(lambda: not app.state()["alerts"])
 

@@ -268,15 +268,18 @@ details > summary:hover { color: var(--bone); }
 .plat svg { width: 28px; height: 28px; }
 .plat.off { color: var(--dim); }
 /* a month to pick days from, and a row for each video */
-.pickable .day { flex-direction: row; justify-content: space-between; min-height: 70px; padding: 4px; background: var(--raise); } .pickable .day.out { background: #20232a; box-shadow: none; } .pickable .day.out .n { color: var(--bone); } .pickable .day.past { background: none; cursor: default; } .pickable .day.past .n { color: var(--dim); }
+.pickable .day { flex-direction: row; justify-content: space-between; min-height: 70px; padding: 4px; background: var(--raise); } .pickable .day.out { background: #20232a; box-shadow: none; } .pickable .day.out:not(.today) .n { color: var(--bone); } .pickable .day.past { background: none; cursor: default; } .pickable .day.past .n { color: var(--dim); }
 .pickable .n { white-space: nowrap; }
 .pickable .day:not(.past):hover { box-shadow: inset 0 0 0 2px var(--edge); } .pickable .day.sel, .pickable .day.sel:hover { background: #4a4016; box-shadow: inset 0 0 0 3px var(--hot); }
 .pickable .in { display: flex; flex-wrap: wrap; justify-content: flex-end; align-content: flex-end; gap: 3px; min-width: 0; } .pickable .in img, .slots img { display: block; aspect-ratio: 9/16; object-fit: cover; border-radius: 5px; background: var(--ink); }
-.was img { width: 21px; opacity: .75; } .got { position: relative; flex: none; } .got img { width: 34px; }
+.pickable .in:not([data-n="1"]) { display: grid; grid-template-columns: repeat(2, minmax(0, 32px)); align-items: end; } .pickable .in:not([data-n="1"]) > *, .pickable .in:not([data-n="1"]) .got img { width: 100%; height: auto; }
+.was { width: 38px; height: 38px; flex: none; } .pickable .was img, .was b { width: 100%; height: 100%; aspect-ratio: 1; } .was b { display: grid; place-items: center; border-radius: 5px; background: var(--edge); font-size: .9rem; } .past .was { opacity: .5; }
+.got { position: relative; flex: none; } .got img { width: 34px; }
 .got b { position: absolute; right: -4px; bottom: -4px; min-width: 21px; padding: 0 5px; border-radius: 99px; background: var(--hot); color: var(--ink); font-size: .78rem; line-height: 21px; text-align: center; }
 .slots { display: grid; } .slots li { display: flex; align-items: center; gap: 14px; padding: 9px 0; border-top: 1px solid var(--raise); } .slots li:first-child { border-top: 0; }
 .slots input[type=date] { width: 164px; } .slots input[type=time], #p-time { width: 142px; }
 .slots.many { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 0 26px; } .slots.many li { flex-wrap: wrap; gap: 4px 10px; } .slots.many li:nth-child(2) { border-top: 0; } .slots.many input { flex: 1; width: auto; min-width: 0; padding-inline: 10px; } .slots.many .grow { order: 1; flex: 1 0 100%; padding-left: 46px; } .slots.many .cut { display: none; } /* a month of them: the picture and its number say enough */ .slots [data-off] .got { opacity: .45; }
+#p-said { flex-wrap: nowrap; min-height: 34px; } #p-said .link, #p-hint .link { flex: none; }
 #p-turn { gap: 4px; flex-wrap: nowrap; } #p-turn h3 { min-width: 9.2em; text-align: center; } #p-turn .btn { background: none; } #p-turn .btn:hover:enabled { background: var(--raise); }
 #p-times { gap: 4px 22px; } #p-times .row { gap: 4px 12px; } .by { white-space: nowrap; } .by input[type=number] { width: 74px; min-height: 42px; padding: 6px 8px; text-align: center; font-weight: 650; }
 .when { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 14px; }
@@ -583,7 +586,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   #m-beat .btn.big { flex: 1 1 auto; padding-inline: 16px; } .lights { width: 100%; } .lights i { flex: 1; }
   .trio { grid-template-columns: minmax(0, 1fr); } #c-mixrow { flex: 1 1 100%; } .headrow .row { flex-wrap: nowrap; } #cal-check .word { display: none; }
   .slots li { flex-wrap: wrap; } .slots .grow { flex-basis: 60%; } .slots input[type=date] { flex: 1.3; } .slots input[type=time] { flex: 1; }
-  .pickable .day { flex-direction: column; min-height: 56px; } .was { display: none; } .pickable .got img { width: 20px; } .by { white-space: normal; }
+  .pickable .day { flex-direction: column; min-height: 68px; } .pickable .in { justify-content: center; } .pickable .day { align-items: stretch; } .was { width: 34px; height: 34px; } .pickable .in:not([data-n="1"]) { grid-template-columns: repeat(2, minmax(0, 20px)); gap: 2px; } .in:not([data-n="1"]) .was b { font-size: .7rem; } .in:not([data-n="1"]) .got b { min-width: 17px; padding: 0 4px; font-size: .7rem; line-height: 17px; } #p-said { min-height: 50px; } .pickable .got img { width: 20px; } .by { white-space: normal; }
   footer .grow { flex-basis: 100%; }
   .dock .btn { flex: 1 1 auto; } .dock .grow { flex: 0 0 auto; } #pick .dock .grow { flex: 1 0 100%; } #r-dock { gap: 6px; } #r-dock .grow { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 14px; }
   .day { min-height: 56px; padding: 3px; align-items: center; gap: 2px; } .day .n { align-self: center; text-align: center; padding: 0 2px; }
@@ -970,8 +973,9 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
             <div class="seg" id="p-nowseg"><label><input type="radio" name="when" value="now"><span>Right now</span></label><label><input type="radio" name="when" value="schedule"><span>Pick a day and time</span></label></div>
             <div class="stack" id="p-sched">
               <div class="tight">
-                <div class="row between" style="min-height:34px"><p id="p-count" role="status"></p><button type="button" class="link small" id="p-free">Next free days</button></div>
+                <div class="row between" id="p-said"><p id="p-count" role="status"></p><button type="button" class="link small" id="p-free">Next free days</button></div>
                 <div><div class="dow" id="p-dow" aria-hidden="true"></div><div class="days pickable" id="p-days" role="group" aria-label="Days to post on"></div></div>
+                <div class="row between" id="p-hint" style="min-height:34px;flex-wrap:nowrap"><p class="small dim">Press a day twice for two videos on it.</p><button type="button" class="link small" id="p-undo">Undo</button></div>
               </div>
               <div class="row between" id="p-times"><label class="row" id="p-time-l"><span class="label">Time for all</span><input type="time" id="p-time"></label>
                 <div class="row"><p><label for="p-vary">Vary the time a little,</label> <label class="by">by up to <input type="number" id="p-by" min="1" max="180" step="1" inputmode="numeric"> minutes</label></p><span class="sw"><input type="checkbox" id="p-vary"></span></div></div>
@@ -1017,8 +1021,8 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
     <div class="note" id="cal-empty"><span>Nothing is on the calendar yet. Press a day to put a video there.</span></div>
     <div class="cal">
       <div data-err id="cal-wrap"><div class="dow" id="cal-dow" aria-hidden="true"></div><div class="days" id="cal-days"></div></div>
-      <aside class="card" id="panel" aria-live="polite"><h2 id="pn-h"></h2><p class="dim" id="pn-none">No posts on this day.</p><div id="pn-list" class="stack"></div>
-        <div id="pn-add" class="tight"><h2></h2><p class="small dim"></p><div class="shelf" id="pn-pics"></div><button class="link small" id="pn-more" style="justify-self:start"></button><button class="btn" id="pn-make">Make a new one for this day</button></div></aside>
+      <aside class="card" id="panel" aria-live="polite"><h2 id="pn-h"></h2><p class="dim" id="pn-none">Nothing scheduled.</p><div id="pn-list" class="stack"></div>
+        <div id="pn-add" class="tight"><button class="btn hot" id="pn-put">Add a video to this day</button><p class="small dim"></p><div class="shelf" id="pn-pics"></div><button class="link small" id="pn-more" style="justify-self:start"></button><button class="btn" id="pn-make">Make a new one for this day</button></div></aside>
     </div>
   </section>
 
@@ -1282,7 +1286,7 @@ function arrive() {
   for (const d of all('dialog.win[open]')) d.close();
   const { view } = route();
   if (view !== 'make') beat.stop();
-  if (P.wish && !onTheWay()) P.wish = null;
+  if (P.wish && !onTheWay()) P.wish = null; if (!P.wish && view !== 'calendar') C.adding = false;
   stopVideos();
   for (const id in VIEWS) show($(id), id === view);
   paint();
@@ -1322,7 +1326,7 @@ function paint() {
   if (!S) return;
   const { view } = route();
   const ready = S.videos.filter(v => v.status === 'ready').length, busyNow = S.videos.filter(making).length;
-  const need = S.posts.filter(p => p.status === 'unsure' || p.status === 'failed');
+  const need = [...new Set(S.posts.filter(p => p.status === 'unsure' || p.status === 'failed').map(p => p.video_id))]; // videos, not posts
   const toCheck = S.videos.filter(v => v.status === 'ready' && !S.posts.some(p => p.video_id === v.id && post.active(p))).length;
   const broken = PLATFORMS.filter(p => !connected(p) && S.connections[p]?.detail && S.connections[p]?.name && !(S.alerts || []).some(a => a.id === `lost-${p}-week`)).length; // that one is normal
   for (const a of all('[data-v]')) {
@@ -1331,10 +1335,10 @@ function paint() {
     show(b, n); txt(b, n); b.classList.toggle('alert', a.dataset.v !== 'review');
   }
   const next = S.posts.filter(p => p.when && post.movable(p) && new Date(p.when) > Date.now()).sort((a, b) => a.when < b.when ? -1 : 1)[0];
-  const sending = S.posts.filter(p => ['approved', 'sending'].includes(p.status)).length;
+  const sending = new Set(S.posts.filter(p => ['approved', 'sending'].includes(p.status)).map(p => p.video_id)).size;
   const [tone, words, to] = S.jobs.message ? ['busy', S.jobs.message, busyNow ? 'review' : 'make'] : busyNow ? ['busy', `Making videos, ${busyNow} to go`, 'review']
-    : sending ? ['busy', `Sending ${plural(sending, 'post')}`, 'calendar']
-      : need.length ? ['warn', `${plural(need.length, 'post')} ${need.length === 1 ? 'needs' : 'need'} you`, 'calendar']
+    : sending ? ['busy', `Sending ${plural(sending, 'video')}`, 'calendar']
+      : need.length ? ['warn', `${plural(need.length, 'video')} ${need.length === 1 ? 'needs' : 'need'} you`, 'calendar']
         : next ? ['good', `Next post ${asShort(new Date(next.when))}, ${asTime(new Date(next.when))}`, 'calendar']
           : toCheck ? ['busy', `${plural(toCheck, 'video')} to watch`, 'review'] : ['idle', 'Nothing scheduled', 'calendar'];
   attr($('now'), 'data-tone', tone); attr($('now'), 'href', '#' + to); txt($('now').firstElementChild, words);
@@ -2187,7 +2191,7 @@ const FPS = 30, SHORTEST = 6, LENGTHS = [15, 30, 60], CLOSEST = 60; // SHORTEST:
 const KEPT = 3; // of so many videos the films stay in memory
 const BOXES = 'textarea, input[type=text], input[type=number]'; // where somebody can write
 const PANELS = { text: 'ed-words', art: 'ed-artwork', song: 'ed-where', cuts: 'ed-speed', clips: 'ed-clip', filter: 'ed-look', caption: 'ed-caption', cover: 'ed-cover' }; // every tool, and what it opens
-const SAFE = { left: 90 / 1080, top: 230 / 1920, right: 890 / 1080, bottom: 1380 / 1920 }; // the apps put their own buttons and words outside this
+const SAFE = { left: 90 / 1080, top: 230 / 1920, right: 940 / 1080, bottom: 1380 / 1920 }; // the apps put their own buttons and words outside this
 const POP = [[0.8, 0.35], [0.93, 0.8], [1.02, 1], [1.045, 1], [1.03, 1], [1.012, 1]], PULSE = [1.035, 1.026, 1.018, 1.011, 1.005]; // the same as in the finished video: how the artwork comes in, and moves on every second beat
 const editing = () => { const [view, extra, id] = location.hash.slice(1).split('/'); return view === 'review' && extra === 'edit' ? decodeURIComponent(id || '') : null; };
 const wordy = v => Object.keys(v?.captions || {}).length > 0; // a video has its words from the start
@@ -2692,8 +2696,8 @@ const editor = {
   highOf(d, t) { // how high it is now. What the program says is about the words it knows, and that size does not go with the words that were typed since
     const same = it => it?.shape === this.shape(t), it = d.talls.get(t.id); return same(it) ? it.tall * t.size : this.shape(t.base) === this.shape(t) ? t.base.h / t.base.size * t.size : t.base.h;
   },
-  berth(d, id, { w: wide, h: tall, style }, anew = !id) { // how wide and high it is by itself, as a share of the picture. Says where it goes and how big it gets. anew: not where it is now
-    const LEAST = 0.06, now = id && this.thing(d, id), first = this.thing(d, 'hook'), round = y => Math.round(y * 1e4) / 1e4, start = now?.at ?? this.frame(d);
+  berth(d, id, { h: tall }, anew = !id) { // how high it is by itself, as a share of the picture. Says where it goes and how big it gets. anew: not where it is now
+    const LEAST = 0.06, now = id && this.thing(d, id), round = y => Math.round(y * 1e4) / 1e4, start = now?.at ?? this.frame(d);
     const taken = (art, close) => this.layers(d).filter(t => t.id !== id && (t.id !== 'art' || art && start < t.at + t.frames)).map(t => { // close: a shadow lies on a shadow
       const box = d === this.d && this.onTop(t.id)?.box || t, hh = reach(box).hh - (close ? (GLOW[t.style]?.[1] || 0) * t.size / 1920 : 0); return { id: t.id, from: box.y - hh, to: box.y + hh }; }).sort((a, b) => a.from - b.from);
     const rooms = (all, bottom) => { const free = []; let at = SAFE.top; for (const b of all) { if (b.from - at > LEAST) free.push([at, Math.min(b.from, bottom)]); at = Math.max(at, b.to); } if (bottom - at > LEAST) free.push([at, bottom]); return free.filter(([from, to]) => to - from > LEAST); };
@@ -2711,9 +2715,8 @@ const editor = {
     }
     const here = !anew && now && free.find(([from, to]) => now.y > from && now.y < to), low = free.at(-1)?.[1] === SAFE.bottom && free.at(-1), [from, to] = here || low || free.sort((a, b) => b[1] - b[0] - a[1] + a[0])[0] || [SAFE.bottom - 0.1, SAFE.bottom];
     const more = moves.length ? 1 : Math.max(1, MORE_TEXTS + 1 - texts.length), room = to - from, high = Math.min(tall, id === 'hook' ? 1 : 0.14, Math.max(LEAST, room / more, Math.min(0.1, room - (more - 1) * LEAST), here && d.stood?.id === id ? d.stood.high : 0 /* as high as it was */)), size = between(0.2, Math.floor(high / tall * 1000) / 1000, 1); // there may come some more
-    // Its middle is under the one of the first text, unless that is far out. When it is wide it goes just far enough to the left to clear the buttons, as the program does it with the first one (_shape in postman/textart.py).
-    const x = Math.min(between((SAFE.left + SAFE.right) / 2, first?.x ?? 0.5, 0.5), SAFE.right - (wide / 2 - (GLOW[style]?.[0] || 0) / 1080) * size);
-    return { set: { x: round(x), y: round(from + tall * size / 2), size }, moves }; // moves: what makes room for it, [id, set] each
+    // In the middle of the picture, like the first one. By itself no text gets so wide that it lies under the buttons of the apps (SAFE in postman/textart.py).
+    return { set: { x: 0.5, y: round(from + tall * size / 2), size }, moves }; // moves: what makes room for it, [id, set] each
   },
   home(d, t) { const { x, y } = d.mine[t.id] || {}; return x || y ? x?.value == null && y?.value == null : t.base.moved === false; }, // nobody moved it: its style or the layout says where it is
   lodge(d, id, { w, h }) { // with the words, as one change
@@ -3598,7 +3601,7 @@ function walk(id, turnTo, earliest = () => '') {
 // only: the videos this is about, and about: those that "when" was said for. videos and plan: what the answers and the tick were given for. places: what was connected then. shown: what the button sends.
 // slots: the day of each video, n = in which order they were pressed, late = its time when it is today and the usual time has gone by. times: a time that only one video has. mine: the person picked the days.
 // slow: the videos that were still being made when this page came up. month: the one that is turned to, null = where the first video is. wish: a day that was pressed in the Calendar, and the videos it is for, once there are any.
-const P = { when: null, only: null, slow: '', ...saved('postman.post', { on: null, known: null, time: '18:00', vary: 15, by: 15, from: '' }), slots: {}, times: {}, n: 0, mine: false, month: null, stop: '', said: '', wish: null, videos: '', plan: '', about: '', places: '', changed: false, shown: null, byHand: false, ticked: '' };
+const P = { when: null, only: null, slow: '', ...saved('postman.post', { on: null, known: null, time: '18:00', vary: 15, by: 15, from: '' }), slots: {}, times: {}, n: 0, mine: false, month: null, stop: '', said: '', past: [], wish: null, videos: '', plan: '', about: '', places: '', changed: false, shown: null, byHand: false, ticked: '' };
 const minutes = vary => vary === true ? 15 : Number(vary); // before 1.2 it was only on or off
 P.vary = minutes(P.vary);
 const keepP = () => save('postman.post', { on: P.on, known: P.known, time: P.time || '18:00', vary: P.vary, by: P.by, from: P.from });
@@ -3629,7 +3632,21 @@ const waitingDays = places => S.posts.filter(p => p.when && places.includes(p.pl
 
 // The day and the time of every video.
 const LONGEST = 180; // minutes that the time may vary
-const dayOf = v => P.slots[v.id]?.day || '', timeOf = v => P.times[v.id] ?? (P.slots[v.id]?.late || P.time);
+const dayOf = v => P.slots[v.id]?.day || '', timeOf = v => P.times[v.id] ?? usualTime(v);
+// Two videos on one day do not go out at the same minute, also when one was planned before: they are some hours apart, and closer when there are many of them. What was typed counts, and only a time next to it moves away.
+function usualTime(v) {
+  const day = dayOf(v), here = day ? todo().filter(o => dayOf(o) === day) : [], usual = here.map(o => P.slots[o.id].late).filter(Boolean).sort().at(-1) || P.time; if (!day || !usual) return usual;
+  const inDay = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; }, at = inDay(usual), today = day === dayKey(new Date()), first = today ? at : Math.min(at, 9 * 60), last = Math.max(at, today ? 23 * 60 + 55 : 23 * 60 + 30);
+  const there = S.posts.filter(p => p.when && post.active(p) && dayKey(whenOf(p)) === day && !here.some(o => o.id === p.video_id)).map(p => whenOf(p).getHours() * 60 + whenOf(p).getMinutes()), typed = here.map(o => P.times[o.id]).filter(Boolean).map(inDay);
+  for (let gap = 180; gap >= 5; gap /= 2) {
+    const all = [], near = (t, those) => those.some(b => Math.abs(b - t) < Math.min(45, gap)); for (let t = at; t <= last; t += gap) all.push(t); for (let t = at - gap; t >= first; t -= gap) all.push(t);
+    const free = all.filter(t => !near(t, there)); if (free.length < here.length) continue;
+    const spots = free.slice(0, here.length).sort((a, b) => a - b), own = here.flatMap((o, i) => P.times[o.id] == null && !near(spots[i], typed) ? [spots[i]] : []), more = free.filter(t => !own.includes(t) && !near(t, typed));
+    const mine = here.reduce((mine, o, i) => { const t = P.times[o.id] != null || own.includes(spots[i]) ? spots[i] : more.shift(); return o.id === v.id ? t : mine; }, null);
+    if (mine != null) return `${pad(Math.floor(mine / 60))}:${pad(Math.floor(mine) % 60)}`;
+  }
+  return usual;
+}
 const startOf = v => dayOf(v) && timeOf(v) ? new Date(`${dayOf(v)}T${timeOf(v)}`) : null;
 const inReach = at => at - Date.now() <= 29 * 864e5; // Facebook takes nothing more than 29 days ahead, so the end of a long month skips it
 const gets = (p, v) => p !== 'facebook' || isNow() || !startOf(v) || inReach(startOf(v));
@@ -3654,20 +3671,18 @@ function nextFree(count, places, given) { // given: the days that other videos h
   const posts = day => taken.filter(d => d === day).length, near = Array.from({ length: 28 }, (_, i) => daysOn(today, i + 1));
   return [near.reduce((a, b) => posts(b) < posts(a) ? b : a), ...days.slice(1)];
 }
-// The first press starts a fresh choice. After that a press picks a day or takes it off, and when every video has one, the
-// newest day takes the place of the oldest: so pressing the days you want always ends with exactly those.
+// The first press starts a fresh choice. After that every press puts one video on that day, also when it has one already. When no
+// video is left, the one whose day was picked the longest ago moves there: so pressing the days you want always ends with exactly those.
 function pressDay(day) {
   const list = todo(), one = list.length === 1; P.said = ''; P.stop = day;
   if (dayOver(day)) { P.said = day === dayKey(new Date()) ? 'Today is almost over. Pick a later day.' : 'That day has gone by. Pick a later one.'; return paint(); }
   P.month ||= shownMonth(list); // the page stays where it is
-  const inOrder = list.every((v, i) => !i || !dayOf(v) || dayOf(list[i - 1]) && dayOf(list[i - 1]) <= dayOf(v)), there = list.filter(v => dayOf(v) === day);
-  if (!P.mine) { for (const v of list) P.slots[v.id] = { day: '' }; P.mine = true; there.length = 0; }
-  if (there.length && !one) for (const v of there) P.slots[v.id] = { day: '' };
-  else {
-    const v = list.find(v => !dayOf(v)) || list.reduce((a, b) => P.slots[b.id].n < P.slots[a.id].n ? b : a), old = dayOf(v);
-    if (old && !one) P.said = `${asShort(fromKey(day))} instead of ${asShort(fromKey(old))}.`;
-    P.slots[v.id] = slotOn(day);
-  }
+  const inOrder = list.every((v, i) => !i || !dayOf(v) || dayOf(list[i - 1]) && dayOf(list[i - 1]) <= dayOf(v)), before = { mine: P.mine, slots: { ...P.slots } }, on = d => list.filter(v => dayOf(v) === d).length;
+  if (!P.mine) { for (const v of list) P.slots[v.id] = { day: '' }; P.mine = true; }
+  const v = one ? list[0] : list.find(v => !dayOf(v)) || list.filter(v => dayOf(v) !== day).sort((a, b) => P.slots[a.id].n - P.slots[b.id].n)[0], old = v && dayOf(v);
+  if (!v) { P.said = `All ${list.length} videos are on ${asShort(fromKey(day))}.`; return paint(); }
+  P.slots[v.id] = slotOn(day); P.past.push(before);
+  if (old && !one) P.said = on(day) === 1 && !on(old) ? `${asShort(fromKey(day))} instead of ${asShort(fromKey(old))}.` : `${asShort(fromKey(day))} has ${plural(on(day), 'video')} now, ${asShort(fromKey(old))} has ${on(old) || 'none'}.`;
   if (inOrder) { // the first video goes out first, unless the person wanted it another way
     const slots = list.map(v => P.slots[v.id]).filter(s => s.day).sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.n - b.n);
     list.forEach((v, i) => { P.slots[v.id] = slots[i] || { day: '' }; });
@@ -3688,7 +3703,7 @@ function paintPost() {
   asLastTime();
   const list = todo(), one = list.length === 1, picked = chosen(), wish = wished();
   if (P.about !== String(P.only)) { // "right now", and the days, were said about other videos
-    P.about = String(P.only); P.when = null; P.said = '';
+    P.about = String(P.only); P.when = null; P.said = ''; P.past = [];
     if (!P.only.some(id => P.slots[id])) { P.mine = false; P.slots = {}; P.times = {}; P.month = null; }
   }
   // What is left of a month was never meant to go out this minute, so "now" comes first only for a video made on its own.
@@ -3730,13 +3745,13 @@ function paintPost() {
   if (!$('tt-privacy').value) P.asLast = null; // the account can't use that answer any more, so it is asked again
   show($('tt-sum'), P.asLast); show($('tt-form'), !P.asLast); if (P.asLast) txt($('tt-said'), `${inWords(P.asLast)}. Same as last time.`);
   sync($('p-fan'), going.slice(0, 6), v => v.id, () => h('img', { alt: '' }), putThumb);
-  txt($('p-title'), n ? plural(n, 'video') : 'No day picked yet');
+  const days = new Set(going.map(dayOf)).size; txt($('p-title'), !n ? 'No day picked yet' : now || n === 1 ? plural(n, 'video') : `${plural(n, 'video')}, ${n === days ? 'one a day' : days === 1 ? 'all on one day' : `on ${days} days`}`);
   const starts = going.map(startOf).filter(Boolean).sort((a, b) => a - b), [first, last] = [starts[0], starts.at(-1)], oneTime = new Set(going.map(timeOf)).size === 1;
   const many = p => going.filter(v => gets(p, v)).length, skip = picked.includes('facebook') ? n - many('facebook') : 0, taken = waitingDays(picked), shared = new Set(going.map(dayOf).filter(d => taken.includes(d))).size;
   const facts = [['send', picked.length ? picked.map(p => SHORT[p] + (many(p) === n ? '' : ` (${many(p)})`)).join(', ') : 'No place picked yet'],
     ['clock', now ? still ? 'As soon as it is finished' : 'As soon as you press the button' : first ? `${asShort(first)}${dayKey(last) > dayKey(first) ? ` to ${asShort(last)}` : ''}, ${!oneTime ? 'at different times' : (P.vary ? 'around ' : '') + asTime(first)}` : n ? 'No time yet' : 'Press a day in the calendar'],
     ...skip ? [['help', skip === n ? 'Facebook only takes posts up to 29 days ahead. Pick an earlier day, or switch it off.' : `Facebook only takes posts up to 29 days ahead, so ${skip === 1 ? '1 video skips' : `${skip} videos skip`} it`]] : [], // not one of them fits: then the program says no
-    ...!now && shared ? [['calendar', n === 1 ? 'This day already has a post' : shared === 1 ? 'One of these days already has a post' : `${shared} of these days already have a post`]] : [],
+    ...!now && shared ? [['calendar', n === 1 ? 'This day already has a video' : shared === 1 ? 'One of these days already has a video' : `${shared} of these days already have a video`]] : [],
     ...rest ? [['film', !n ? 'Without a day it all stays in Review' : `The other ${rest === 1 ? 'one stays' : `${rest} stay`} in Review`]] : []];
   sync($('p-facts'), facts, f => f[0], f => h('li', {}, icon(f[0]), h('span')), (li, f) => txt(li.lastChild, f[1]));
   txt($('p-seen-t'), n === 1 ? 'I watched this video' : `I watched these ${n || list.length} videos`);
@@ -3744,24 +3759,33 @@ function paintPost() {
 }
 function paintDays(list, places) {
   const one = list.length === 1, left = list.filter(v => !dayOf(v)).length, month = shownMonth(list);
-  txt($('p-month'), asMonth(month)); $('p-prev').disabled = month <= new Date(); show($('p-free'), P.mine);
+  txt($('p-month'), asMonth(month)); $('p-prev').disabled = month <= new Date(); show($('p-free'), P.mine); if (!P.mine) P.past = []; show($('p-hint'), !one); show($('p-undo'), P.past.length);
   txt($('p-count'), P.said || (!P.mine ? wished() ? `${asShort(fromKey(wished()))}, as you picked${one ? '. Press another day to change it.' : ', and free days for the rest. Press other days if you like.'}` : one ? 'The next free day. Press another one to change it.' : `The next ${list.length} free days. Press other days if you like.`
-    : left === list.length ? `Pick ${plural(left, 'day')}.` : left ? `Pick ${left === 1 ? '1 more day' : `${left} more days`}, or leave ${left === 1 ? 'one' : left} in Review.` : one ? 'Press another day to change it.' : 'Every video has a day. Press one to take it off, or another to swap.'));
+    : left === list.length ? `Pick ${plural(left, 'day')}.` : left ? `Pick ${left === 1 ? '1 more day' : `${left} more days`}, or leave ${left === 1 ? 'one' : left} in Review.` : one ? 'Press another day to change it.' : 'Every video has a day. Press another to swap.'));
   paintMonth('p', month, P.stop || list.map(dayOf).filter(Boolean).sort()[0], key => h('div', { class: 'day', 'data-day': key, onclick: () => pressDay(key) }, h('button', { type: 'button', class: 'n' }, key.endsWith('-01') ? fmt({ day: 'numeric', month: 'short' })(fromKey(key)) : fromKey(key).getDate()), h('div', { class: 'in', 'aria-hidden': 'true' })), (el, key, today) => {
     const mine = list.filter(v => dayOf(v) === key), there = groups(key).filter(g => kept(g.posts).length), no = v => list.indexOf(v) + 1;
-    sync(el.lastChild, [...there.slice(0, 3).map(g => ({ id: g.id, v: videoOf(g.id) || { id: g.id } })), ...mine.map(v => ({ id: v.id, v, no: no(v) }))], x => `${x.id} ${!!x.no}`,
-      x => h('span', { class: x.no ? 'got' : 'was' }, h('img', { alt: '' }), h('b')), (pic, x) => { putThumb(pic.firstChild, x.v); txt(pic.lastChild, x.no); show(pic.lastChild, x.no && !one); });
+    // What is there already is its song's album art, once for each song: so the songs can be spread over the days.
+    const songs = [...new Map(there.map(g => { const v = videoOf(g.id), s = songOf(v?.song_id || g.posts[0].song_id); return [s?.id || g.id, { id: s?.id || g.id, s, v }]; })).values()];
+    const few = (all, id) => all.length > 4 ? [...all.slice(0, 3), { id, more: `+${all.length - 3}` }] : all, pics = [...few(songs, 'songs'), ...few(mine.map(v => ({ id: v.id, v, no: no(v) })), 'mine')];
+    attr(el.lastChild, 'data-n', pics.length);
+    sync(el.lastChild, pics, x => `${x.id} ${!!x.no}`,
+      x => h('span', { class: x.no ? 'got' : 'was' }, h('img', { alt: '' }), h('b')), (pic, x) => {
+        const [img, b] = pic.children; if (x.no) { putThumb(img, x.v); txt(b, x.no); return show(b, !one); }
+        const url = x.s?.has_cover && `/api/songs/${x.s.id}/cover?v=${artTurn}`, some = url || !x.s && x.v; attr(pic, 'title', x.s?.title);
+        if (url) { if (img.getAttribute('src') !== url) img.src = url; } else if (some) putThumb(img, x.v); // the song was deleted, its video is still there
+        show(img, some); show(b, !some); txt(b, x.more || [...x.s?.title?.trim() || '\u266a'][0].toUpperCase());
+      });
     attr(el.firstChild, 'aria-pressed', key >= today && String(!!mine.length)); attr(el.firstChild, 'aria-disabled', key < today && 'true');
-    attr(el.firstChild, 'aria-label', [asDay(fromKey(key)), mine.length && !one && `video ${mine.map(no).join(' and ')}`, there.length && `${plural(there.length, 'video')} planned already`].filter(Boolean).join(', '));
+    attr(el.firstChild, 'aria-label', [asDay(fromKey(key)), mine.length && !one && `video ${mine.map(no).join(' and ')}`, songs.length && `${songs.map(x => x.s?.title || 'a video').join(' and ')} planned already`].filter(Boolean).join(', '));
     return mine.length ? ' sel' : '';
   }, true);
   show($('p-time-l'), !one); $('p-times').style.order = one ? 1 : ''; if (document.activeElement !== $('p-time')) $('p-time').value = P.time;
-  const change = (v, work) => { work(); P.said = ''; clearError($('p-go')); byHand(); };
+  const change = (v, work) => { work(); P.said = ''; P.past = []; clearError($('p-go')); byHand(); };
   $('p-rows').classList.toggle('many', list.length > 4);
   sync($('p-rows'), list, v => v.id, v => {
     // Safari's engine says "change" only when the box is left, so without "input" a typed day would not count yet.
     const day = e => change(v, () => { P.month ||= shownMonth(todo()); P.mine = true; const key = /^\d{4}-/.test(e.target.value) ? e.target.value : ''; /* a year with six digits is a slip */ P.slots[v.id] = key ? slotOn(key) : { day: '' }; const d = fromKey(key || '0-1-1'); if (Math.abs(d - Date.now()) < 730 * 864e5) P.month = monthsOn(d, 0); });
-    const time = e => change(v, () => { if (todo().length > 1) return e.target.value === P.time && !P.slots[v.id].late ? delete P.times[v.id] : P.times[v.id] = e.target.value; P.time = e.target.value; P.slots[v.id].late = ''; delete P.times[v.id]; keepP(); });
+    const time = e => change(v, () => { if (todo().length > 1) { delete P.times[v.id]; if (timeOf(v) !== e.target.value) P.times[v.id] = e.target.value; return; } P.time = e.target.value; P.slots[v.id].late = ''; delete P.times[v.id]; if (timeOf(v) !== e.target.value) P.times[v.id] = e.target.value; keepP(); });
     return h('li', {}, h('span', { class: 'got' }, h('img', { alt: '' }), h('b')), h('div', { class: 'grow' }, h('p', { class: 'cut' }), h('p', { class: 'small', role: 'status' })),
       h('input', { type: 'date', max: '9999-12-31', oninput: day, onchange: day }), h('input', { type: 'time', oninput: time, onchange: time }));
   }, (li, v) => {
@@ -3795,7 +3819,8 @@ for (const r of all('[name=when]')) r.onchange = () => { P.when = r.value; clear
 walk('p', (month, day) => { P.month = month; P.stop = day; paint(); }, () => dayKey(new Date()));
 const turnDays = by => { P.month = monthsOn(shownMonth(todo()), by); P.stop = ''; paint(); };
 $('p-prev').onclick = () => turnDays(-1); $('p-next').onclick = () => turnDays(1);
-$('p-free').onclick = () => { P.mine = false; P.month = null; P.said = P.stop = ''; clearError($('p-go')); byHand(); $('p-days').querySelector('[tabindex="0"]').focus(); };
+$('p-undo').onclick = () => { const was = P.past.pop(); Object.assign(P, was, { said: '' }); clearError($('p-go')); byHand(); if (!P.past.length) $('p-days').querySelector('[tabindex="0"]').focus({ preventScroll: true }); };
+$('p-free').onclick = () => { P.mine = false; P.past = []; P.month = null; P.said = P.stop = ''; clearError($('p-go')); byHand(); $('p-days').querySelector('[tabindex="0"]').focus(); };
 $('p-time').oninput = $('p-time').onchange = e => { P.time = e.target.value; for (const s of Object.values(P.slots)) s.late = ''; keepP(); clearError($('p-go')); byHand(); };
 $('p-vary').onchange = e => { P.vary = e.target.checked ? P.by : 0; keepP(); byHand(); };
 $('p-by').oninput = e => { const n = Math.round(Number(e.target.value)); if (n >= 1) { P.vary = P.by = Math.min(LONGEST, n); keepP(); byHand(); } };
@@ -3820,9 +3845,9 @@ $('p-form').addEventListener('submit', e => {
     cleanAnswers(); P.only = P.when = P.wish = null; P.about = ''; P.slots = {}; P.known = PLATFORMS.filter(connected); keepP();
     const first = posts.map(p => p.when).filter(Boolean).sort()[0], day = now || !first ? new Date() : new Date(first);
     await refresh(); asLastTime(); P.time = usual || P.time; keepP(); // the time for all goes on, not one that a single video had
-    C.go(dayKey(day)); go('calendar');
+    C.adding = false; C.go(dayKey(day)); go('calendar');
     if (thisBatch()?.videos.every(onCalendar)) R.batch = null; // this set is done, so Review shows one that is not
-    toast(now ? still ? 'Done. It goes out as soon as it is finished.' : 'Sending it now. Watch it here.' : `Done. ${plural(posts.length, 'post')} on the calendar.`);
+    toast(now ? still ? 'Done. It goes out as soon as it is finished.' : 'Sending it now. Watch it here.' : `Done. ${plural(new Set(posts.map(p => p.video_id)).size, 'video')} on the calendar.`);
   });
 });
 
@@ -3830,7 +3855,7 @@ $('p-form').addEventListener('submit', e => {
 const WORDS = { draft: 'Not approved', approved: 'Waiting', sending: 'Sending', scheduled: 'Scheduled', processing: 'Almost out', posted: 'Posted', failed: "Didn't post", unsure: 'Not sure', cancelled: 'Cancelled' };
 const URGENT = ['unsure', 'failed', 'sending', 'processing', 'approved', 'draft', 'scheduled', 'posted', 'cancelled'];
 const STATE_ICON = { posted: 'check', failed: 'alert', unsure: 'help', scheduled: 'clock', approved: 'clock', sending: 'send', processing: 'send', cancelled: 'x', draft: 'edit' };
-const C = { day: dayKey(new Date()), month: null, touched: false, stop: '', all: false, go(day) { if (day !== this.day) this.all = false; this.day = day; this.stop = ''; this.month = monthsOn(fromKey(day), 0); this.touched = true; } }; // stop: where the arrow keys are. all: every video to choose from is shown
+const C = { day: dayKey(new Date()), month: null, touched: false, stop: '', all: false, adding: false, go(day) { if (day !== this.day) this.all = this.adding = false; this.day = day; this.stop = ''; this.month = monthsOn(fromKey(day), 0); this.touched = true; } }; // stop: where the arrow keys are. all: every video to choose from is shown. adding: they are shown at all
 const whenOf = p => new Date(p.when || p.created);
 const kept = posts => posts.filter(p => p.status !== 'cancelled');
 function groups(day) { // one group is one video with everything it does that day
@@ -3859,7 +3884,7 @@ paintView.calendar = () => {
   const need = S.posts.filter(p => p.status === 'unsure' || p.status === 'failed').sort((a, b) => URGENT.indexOf(a.status) - URGENT.indexOf(b.status));
   show($('cal-help'), need.length);
   if (need.length) {
-    txt($('cal-help').querySelector('span'), need[0].status === 'unsure' ? `Did your ${SHORT[need[0].platform]} post go out? Have a look and tell me.` : `${plural(need.length, 'post')} didn't go out.`);
+    txt($('cal-help').querySelector('span'), need[0].status === 'unsure' ? `Did your ${SHORT[need[0].platform]} post go out? Have a look and tell me.` : `${plural(new Set(need.map(p => p.video_id)).size, 'video')} didn't go out on ${names(PLATFORMS.filter(platform => need.some(p => p.platform === platform)).map(platform => ({ platform })))}.`);
     $('cal-help').querySelector('button').onclick = () => { C.go(dayKey(whenOf(need[0]))); paint(); $('panel').scrollIntoView({ block: 'nearest' }); };
   }
   show($('cal-empty'), !S.posts.length);
@@ -3882,8 +3907,8 @@ function patchDay(el, key) {
   const sig = JSON.stringify([live, live.map(g => videoOf(g.id)).map(v => v && [v.status, thumbUrl(v)])]), look = key === C.day ? ' sel' : ''; // no typing happens inside a day, so it can simply be rebuilt when its posts change
   if (el.sig === sig) return look; el.sig = sig;
   const [n, dots, box, more] = el.children;
-  attr(n, 'aria-label', `${asDay(fromKey(key))}, ${live.length ? live.map(g => `${plural(g.posts.length, 'post')} at ${asTime(g.at)}, ${summary(g.posts)}`).join('; ') : 'no posts'}`);
-  dots.replaceChildren(...live.flatMap(g => g.posts).slice(0, 8).map(p => h('i', { 'data-st': p.status })));
+  attr(n, 'aria-label', `${asDay(fromKey(key))}, ${live.length ? `${plural(live.length, 'video')}: ${live.map(g => `${asTime(g.at)}, ${summary(g.posts)}`).join('; ')}` : 'no posts'}`);
+  dots.replaceChildren(...live.slice(0, 8).map(g => h('i', { 'data-st': worst(g.posts) }))); // one for each video, not for each place it goes to
   box.replaceChildren(...live.slice(0, 2).map(g => {
     const can = g.posts.some(post.movable), v = videoOf(g.id), pic = h('img', { alt: '', loading: 'lazy' }); if (!v || whole(v)) putThumb(pic, v || { id: g.id });
     return h('div', { class: 'chip', draggable: String(can), title: can ? 'Drag to another day' : null, 'aria-hidden': 'true',
@@ -3896,7 +3921,7 @@ function patchDay(el, key) {
 }
 function pickDay(key) { C.go(key); paint(); if (innerWidth <= 1240 && (groups(key).length || key >= dayKey(new Date()))) $('panel').scrollIntoView({ block: 'nearest' }); }
 walk('cal', (month, day) => { C.month = month; C.stop = day; paint(); });
-const turn = by => { C.month = monthsOn(C.month, by); C.stop = ''; const today = new Date(); C.day = dayKey(+C.month === +monthsOn(today, 0) ? today : C.month); paint(); };
+const turn = by => { C.month = monthsOn(C.month, by); C.stop = ''; const today = new Date(); C.adding = false; C.day = dayKey(+C.month === +monthsOn(today, 0) ? today : C.month); paint(); };
 $('cal-prev').onclick = () => turn(-1); $('cal-next').onclick = () => turn(1); $('cal-today').onclick = () => { C.go(dayKey(new Date())); paint(); };
 const STILL = 'Still checking. Give it a minute.';
 async function checkAgain() { const { done } = await call('POST', '/api/refresh') || {}; await refresh(); return done !== false; }
@@ -3927,21 +3952,22 @@ async function takeBack(posts) {
   toast(looking ? 'Stopping. First I check that it is not out already.' : 'Cancelled');
 }
 function paintPanel() {
-  const list = groups(C.day);
+  const list = groups(C.day).filter(g => kept(g.posts).length); // what was cancelled is not there any more: the video may be on another day by now
   const open = C.day >= dayKey(new Date()); // a day that is still to come can get a post
-  txt($('pn-h'), asDay(fromKey(C.day))); show($('pn-h'), list.length || !open); show($('pn-none'), !list.length && !open);
+  txt($('pn-h'), asDay(fromKey(C.day))); show($('pn-none'), !list.length);
   sync($('pn-list'), list, g => C.day + g.id, makeGroup, patchGroup);
-  // One of the videos that go nowhere yet, or a new one.
+  // One of the videos that go nowhere yet, or a new one. They stay out of sight until they are asked for: with the same cover as yesterday's they looked like that one.
   const free = batches().flatMap(b => b.videos).filter(canPost), day = asDay(fromKey(C.day)), some = free.length > FEW + 1 && !C.all ? free.slice(0, FEW) : free;
-  show($('pn-add'), open); txt($('pn-add').querySelector('h2'), `Add a post on ${day}`);
-  txt($('pn-add').querySelector('p'), free.length ? 'Press the video that goes out then.' : 'No video is waiting for a day.');
+  show($('pn-add'), open); show($('pn-put'), free.length && !C.adding); show($('pn-pics'), C.adding);
+  txt($('pn-add').querySelector('p'), free.length ? `${plural(free.length, 'video')} without a day. Press the one that goes out on ${day}.` : 'No video is waiting for a day.'); show($('pn-add').querySelector('p'), C.adding || !free.length);
   sync($('pn-pics'), some, v => v.id, v => h('button', { class: 'pic media', onclick: () => putOn(v.id) }, h('img', { alt: '' })), (el, v) => {
     putThumb(el.firstChild, v); attr(el, 'title', nameOf(v)); attr(el, 'aria-label', `Post "${nameOf(v)}" on ${day}`);
   });
-  show($('pn-more'), some.length < free.length); txt($('pn-more'), `Show all ${free.length}`); $('pn-make').classList.toggle('hot', !free.length);
+  show($('pn-more'), C.adding && some.length < free.length); txt($('pn-more'), `Show all ${free.length}`); $('pn-make').classList.toggle('hot', !free.length);
 }
 const FEW = 8;
 $('pn-more').onclick = () => { C.all = true; paint(); };
+$('pn-put').onclick = () => { C.adding = true; paint(); $('pn-pics').querySelector('button').focus({ preventScroll: true }); };
 // The day goes along until the video is planned. Then, or as soon as the person goes somewhere else, it is forgotten.
 function putOn(id) {
   R.batch = videoOf(id).batch_id; Object.assign(P, { only: [id], about: '', slots: {}, mine: false, wish: { day: C.day, ids: [id], chosen: true } });

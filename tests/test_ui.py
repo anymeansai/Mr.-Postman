@@ -565,7 +565,7 @@ def test_the_tick_belongs_to_what_is_on_the_page(pretend):
   await page.fill('#p-rows li:nth-child(2) [type=date]', key(9)); await off('another day');
   await page.fill('#p-rows li:nth-child(2) [type=time]', '07:10'); await off('another time for one of them');
   await page.fill('#p-by', '40'); await off('more minutes'); await page.uncheck('#p-vary'); await off('no minutes');
-  await press(key(9)); await off('a video without a day'); await press(key(9)); await off('and with one');
+  await page.fill('#p-rows li:nth-child(2) [type=date]', ''); await off('a video without a day'); await press(key(9)); await off('and with one'); await press(key(9)); await off('and with two on one day');
   await page.click('#p-back'); await page.selectOption('#r-batch', 'b2'); await next(); await off('another set', true);
   await page.click('#p-back'); await page.selectOption('#r-batch', 'b1'); await next(); await agree();
 
@@ -596,7 +596,7 @@ def test_planning_while_the_videos_are_being_made(pretend):
     """From the overview: everything on "Where and when" works, and nothing falls off or jumps when they get finished."""
     tell(pretend, DAYS + r"""
   const making = n => it(s => { s.videos.forEach((v, i) => Object.assign(v, i < n ? { status: i ? 'queued' : 'rendering', planned: true, cover: { kind: 'frame', frame: 12 } } : { status: 'ready' })); });
-  await making(2); await at('review'); assert.equal(await page.innerText('#r-count'), 'Still finishing them'); await next(); assert.equal(await page.innerText('#p-title'), '2 videos');
+  await making(2); await at('review'); assert.equal(await page.innerText('#r-count'), 'Still finishing them'); await next(); assert.equal(await page.innerText('#p-title'), '2 videos, one a day');
   const line = () => page.innerText('#p-still'), pics = async () => { await page.waitForFunction(() => [...document.querySelectorAll('#p-fan img')].every(i => i.src)); return page.$$eval('#p-fan img', all => all.map(i => new URL(i.src).pathname)); }; // they come one by one
   assert.equal(await line(), 'Still finishing your videos. You can schedule them now, they go out by themselves.'); assert.deepEqual(await pics(), ['/api/videos/v0/frame/12', '/api/videos/v1/frame/12'], 'a picture that is not there yet');
   await press(key(4)); await press(key(6)); await page.fill('#p-time', '19:30'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); await page.check('#tt-comment'); await page.check('#p-seen');
@@ -690,7 +690,7 @@ def test_more_videos_go_on_the_days_that_are_free(pretend):
   assert.deepEqual(await days(), [4, 5, 6].map(key)); await count(/^The next 3 free days\. Press other days if you like\.$/); assert(!await page.isVisible('#p-free'));
   await page.uncheck('#on-instagram'); assert.deepEqual(await days(), [3, 4, 5].map(key));
   await page.fill('#p-rows [type=date] >> nth=0', key(8)); await it(s => { s.posts.push(post(4), post(5)); });
-  assert.deepEqual(await days(), [8, 4, 5].map(key), 'the days the person sees'); assert.match(await facts(), /2 of these days already have a post/);
+  assert.deepEqual(await days(), [8, 4, 5].map(key), 'the days the person sees'); assert.match(await facts(), /2 of these days already have a video/);
   await page.click('#p-free'); assert.deepEqual(await days(), [3, 6, 7].map(key)); assert.doesNotMatch(await facts(), /already/);
 
   // once this lot is on the calendar, the next lot starts clean and between it
@@ -708,7 +708,7 @@ def test_a_few_waiting_posts_do_not_push_the_month_away(pretend):
   const facebook = ok => it(s => { s.connections.facebook = { ...s.connections.facebook, ok, name: 'My page' }; });
   await some(28); await wait([1, 3, 39]); await at('review'); await next(); assert.deepEqual(await days(), upTo(30).filter(n => ![1, 3].includes(n)).map(key));
   await some(3); await wait(upTo(30)); assert.deepEqual(await days(), [31, 32, 33].map(key), 'after a whole month');
-  await facebook(true); assert.deepEqual(await days(), [1, 32, 33].map(key), 'Facebook would get none of them'); assert.match(await facts(), /Facebook \(1\)/); assert.match(await facts(), /One of these days already has a post/);
+  await facebook(true); assert.deepEqual(await days(), [1, 32, 33].map(key), 'Facebook would get none of them'); assert.match(await facts(), /Facebook \(1\)/); assert.match(await facts(), /One of these days already has a video/);
   await wait([...upTo(30), ...upTo(12)]); assert.equal((await days())[0], key(13), 'the day with the least on it');
   await page.uncheck('#on-facebook'); assert.deepEqual(await days(), [31, 32, 33].map(key));
 """)
@@ -720,7 +720,7 @@ def test_one_video_gets_a_day_of_its_own(pretend):
   await it(s => { s.videos = [{ ...s.videos[0], id: 'one', batch_id: 'b9' }]; s.settings.last_post = { platforms: ['tiktok', 'youtube'], when: 'schedule', time: '23:59', vary: 0 }; });
   await wait([]); await at('review/post'); assert.deepEqual(await days(), [key(0)]); assert.match(await facts(), /, 11:59/); assert.doesNotMatch(await facts(), / to |already/); assert(!await page.isVisible('#p-time'), 'two boxes for one time');
   await wait([0, 1, 3]); assert.deepEqual(await days(), [key(2)]); await count(/^The next free day\. Press another one to change it\.$/); // not on top of another post, at the very same minute
-  await press(key(3)); assert.deepEqual(await days(), [key(3)]); assert.match(await facts(), /This day already has a post/); // the person may still want that
+  await press(key(3)); assert.deepEqual(await days(), [key(3)]); assert.match(await facts(), /This day already has a video/); // the person may still want that
   await press(key(5)); assert.deepEqual(await days(), [key(5)]); await press(key(5)); assert.deepEqual(await days(), [key(5)], 'one video is moved, never left without a day');
   await page.fill('#p-rows [type=time]', '07:45'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); const sent = await send(); assert.deepEqual([sent.times, sent.vary], [{ one: key(5) + 'T07:45' }, 0]);
 """)
@@ -755,13 +755,69 @@ def test_the_days_are_pressed_in_the_month(pretend):
   assert.deepEqual(await page.$$eval('#p-rows [role=status]', all => all.map(e => e.innerText)), ['', 'Stays in Review', 'Stays in Review']);
   await press('2027-01-15'); await press('2027-01-02'); assert.deepEqual(await days(), ['2027-01-02', '2027-01-08', '2027-01-15'], 'the first video goes first'); await count(/^Every video has a day/);
   await press('2027-02-05'); assert.deepEqual(await days(), ['2027-01-02', '2027-01-15', '2027-02-05']); await count(/^Fri, Feb 5 instead of Fri, Jan 8\.$/); assert.equal(await page.innerText('#p-month'), 'January 2027', 'the month stays');
-  await press('2027-01-02'); assert.deepEqual(await days(), ['2027-01-15', '2027-02-05', '']); await count(/^Pick 1 more day, or leave one in Review\.$/); await press('2027-02-06');
-  assert.match(await facts(), /Fri, Jan 15 to Sat, Feb 6, around 6:00 PM/); assert.equal(await page.getAttribute('#p-days [data-day="2027-02-06"] button', 'aria-label'), 'Saturday, February 6, video 3');
+  await press('2027-02-06'); assert.deepEqual(await days(), ['2027-01-02', '2027-02-05', '2027-02-06']);
+  assert.match(await facts(), /Sat, Jan 2 to Sat, Feb 6, around 6:00 PM/); assert.equal(await page.getAttribute('#p-days [data-day="2027-02-06"] button', 'aria-label'), 'Saturday, February 6, video 3');
 
   // an order that somebody chose stays
-  await page.fill('#p-rows [type=date] >> nth=0', '2027-02-20'); await press('2027-02-05'); await press('2027-02-10'); assert.deepEqual(await days(), ['2027-02-20', '2027-02-10', '2027-02-06']);
+  await page.fill('#p-rows [type=date] >> nth=0', '2027-02-20'); await press('2027-02-10'); assert.deepEqual(await days(), ['2027-02-20', '2027-02-10', '2027-02-06']);
   await page.click('#p-free'); assert.deepEqual(await days(), ['2026-12-30', '2026-12-31', '2027-01-01']); assert.equal(await page.innerText('#p-month'), 'December 2026');
   await page.click('#p-days [data-day="2026-12-28"]'); await count(/^That day has gone by\. Pick a later one\.$/); assert.deepEqual(await days(), ['2026-12-30', '2026-12-31', '2027-01-01']);
+""")
+
+
+def test_a_day_pressed_twice_gets_two_videos(pretend):
+    """Three videos and three days are three posts a place, one a day. "9 posts on the calendar" looked like all three on each of them."""
+    tell(pretend, DAYS + r"""
+  const three = () => some(3, s => { s.connections.instagram.ok = s.connections.youtube.ok = true; }), title = () => page.innerText('#p-title');
+  await three(); await at('review'); await next(); assert.equal(await title(), '3 videos, one a day'); assert.equal(await page.innerText('#p-go'), 'Schedule 3 videos'); assert(await page.isHidden('#p-undo'));
+  await press(key(4)); await press(key(4)); assert.deepEqual(await days(), [key(4), key(4), '']); await count(/^Pick 1 more day/); await press(key(9)); assert.equal(await title(), '3 videos, on 2 days');
+  assert.deepEqual(await times(), ['18:00', '21:00', '18:00'], 'two at the same minute'); assert.match(await page.getAttribute(`#p-days [data-day="${key(4)}"] button`, 'aria-label'), /, video 1 and 2$/);
+  await press(key(9)); assert.deepEqual(await days(), [key(4), key(9), key(9)]); await count(/ has 2 videos now, .* has 1\.$/); await press(key(9)); assert.equal(await title(), '3 videos, all on one day'); assert.deepEqual(await times(), ['15:00', '18:00', '21:00']);
+  await press(key(9)); await count(/^All 3 videos are on /); assert.deepEqual(await days(), [9, 9, 9].map(key));
+  await page.click('#p-undo'); await page.click('#p-undo'); assert.deepEqual(await days(), [4, 4, 9].map(key)); await page.fill('#p-rows [type=time] >> nth=1', '18:00'); assert.deepEqual(await times(), ['21:00', '18:00', '18:00'], 'what is typed counts, and the other one makes room'); assert(await page.isHidden('#p-undo'));
+  await page.fill('#p-rows [type=time] >> nth=1', '20:30'); assert.deepEqual(await times(), ['18:00', '20:30', '18:00']); await page.selectOption('#tt-privacy', 'SELF_ONLY'); const sent = await send(); assert.deepEqual([sent.video_ids, sent.times], [['m0', 'm1', 'm2'], { m0: key(4) + 'T18:00', m1: key(4) + 'T20:30', m2: key(9) + 'T18:00' }]);
+  await seen('#toast >> text=Done. 3 videos on the calendar.'); await page.setViewportSize({ width: 412, height: 800 });
+  assert.equal(await page.locator(`#cal-days [data-day="${key(4)}"] .dots i`).count(), 2, 'a dot for each video'); assert.equal(await page.locator(`#cal-days [data-day="${key(9)}"] .dots i`).count(), 1);
+""")
+
+
+def test_two_on_a_day_never_go_out_together(pretend):
+    """Not when one was planned before, or has a typed time, and not late in the evening. And what is offered does not change by itself."""
+    tell(pretend, DAYS + r"""
+  const on = async (n, k) => { for (let i = 0; i < n; i++) await press(k); return times(); }, start = async (n, more) => { await some(n, more); await page.evaluate(() => { P.only = null; P.slots = {}; P.times = {}; P.mine = false; P.about = ''; }); await at('review'); await next(); };
+  await itIs(2027, 0, 4, 14, 39); const wed = s => { s.posts = [{ ...post(0), when: new Date(2027, 0, 6, 18, 7).toISOString() }]; };
+  await start(1, wed); await page.check('[name=when][value=schedule]', { force: true }); assert.deepEqual(await on(1, '2027-01-06'), ['21:00'], 'the same time as the one that is there'); await page.fill('#p-rows [type=time]', '18:00'); assert.deepEqual(await times(), ['18:00'], 'what is typed counts');
+  await page.evaluate(() => { P.time = '18:00'; }); await start(2); await press('2027-01-06'); await page.fill('#p-rows [type=time] >> nth=0', '21:00'); await press('2027-01-06'); assert.deepEqual(await times(), ['21:00', '18:00']);
+  await start(3); const today = await on(3, '2027-01-04'); assert.deepEqual(today, ['18:00', '19:30', '21:00']); await page.clock.setFixedTime(new Date(2027, 0, 4, 15, 20)); await it(s => { s.videos[0].progress = 0.5; }); assert.deepEqual(await times(), today, 'changed by itself');
+  await page.evaluate(() => { P.time = '23:50'; }); await start(2); assert.deepEqual(await on(2, '2027-01-06'), ['20:50', '23:50']);
+  await page.evaluate(() => { P.time = '18:00'; }); await page.clock.setFixedTime(new Date(2027, 0, 4, 23, 5)); await start(2); const [one, two] = await on(2, '2027-01-04'); assert(one >= '23:25' && two > one && two < '24:00', `${one} ${two}`);
+""")
+
+
+def test_a_day_whose_posts_were_cancelled_has_nothing_on_it(pretend):
+    """Taken off Tuesday and planned for Wednesday: Tuesday still showed that video."""
+    tell(pretend, DAYS + r"""
+  await some(1, s => { s.posts = ['tiktok', 'youtube'].flatMap(p => [{ ...post(2, p, 'cancelled'), video_id: 'm0' }, { ...post(3, p), id: 'n' + p, video_id: 'm0' }]); }); await at('calendar');
+  await page.click(`#cal-days [data-day="${key(3)}"]`); assert.equal(await page.locator('#pn-list > *').count(), 1); await page.click(`#cal-days [data-day="${key(2)}"]`); assert.equal(await page.locator('#pn-list > *').count(), 0, 'the video of the next day'); assert(await page.isVisible('#pn-none'));
+
+  // and when something goes wrong it is about videos as well
+  await some(3, s => { s.posts = s.videos.flatMap((v, i) => ['tiktok', 'instagram'].map(p => ({ ...post(-1, p, 'failed'), id: v.id + p, video_id: v.id }))); }); assert.equal(await page.innerText('#cal-help span'), "3 videos didn't go out on TikTok and Instagram."); assert.match(await page.innerText('#now'), /3 videos need you/);
+""")
+
+
+def test_the_days_show_the_songs_that_are_there(pretend):
+    """The album art of what is planned already, also on a phone, so different songs can be spread over the days."""
+    tell(pretend, DAYS + r"""
+  const more = s => { const [song] = s.songs, [v] = s.videos; s.songs = [['s1', 'Nova', true], ['s2', 'Night Bus', true], ['s3', 'Ember', false], ...[4, 5, 6].map(n => ['s' + n, 'Song ' + n, true])].map(([id, title, has_cover]) => ({ ...song, id, title, has_cover }));
+    const put = (n, id, songs, status) => { s.videos.push({ ...v, id, batch_id: 'b0', song_id: songs, created: '2025-01-01T00:00:00Z' }); for (const p of ['tiktok', 'youtube']) s.posts.push({ ...post(n, p, status), id: id + p, video_id: id }); };
+    put(2, 'a', 's2'); put(2, 'b', 's2'); put(3, 'c', 's3'); put(4, 'd', 's1'); put(4, 'e', 's2'); put(5, 'f', 's1', 'cancelled'); [1, 2, 3, 4, 5, 6].forEach(n => put(6, 'g' + n, 's' + n)); s.posts.push({ ...post(7), song_id: 's2' }); };
+  const on = n => page.$$eval(`#p-days [data-day="${key(n)}"] .was`, all => all.map(e => e.children[0].hidden ? e.innerText : e.children[0].getAttribute('src').split('?')[0])), art = n => `/api/songs/s${n}/cover`, name = n => page.getAttribute(`#p-days [data-day="${key(n)}"] button`, 'aria-label');
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 800 }); await some(2, more); await page.evaluate(() => { R.batch = 'b1'; }); await at('review'); await next(); if (!await page.locator(`#p-days [data-day="${key(7)}"]`).count()) await page.click('#p-next');
+    if (width === 360) assert(await page.isVisible(`#p-days [data-day="${key(7)}"] .was img`), 'not on a phone');
+    assert.deepEqual([await on(2), await on(3), await on(4), await on(5), await on(6), await on(7)], [[art(2)], ['E'], [art(1), art(2)], [], [art(1), art(2), 'E', '+3'], [art(2)]], 'one picture for each song');
+    assert.match(await name(4), /, Nova and Night Bus planned already$/); assert.match(await name(3), /, Ember planned already$/); const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert(wide <= 0, `${wide}px too wide`);
+  }
 """)
 
 
@@ -770,6 +826,7 @@ def test_the_month_stays_put_under_the_hand(pretend):
     tell(pretend, DAYS + r"""
   await some(3); await at('review'); await next(); const top = () => page.evaluate(() => $('p-days').getBoundingClientRect().top + scrollY), before = await top();
   await press(key(8)); await seen('#p-free'); assert.equal(await top(), before);
+  await page.setViewportSize({ width: 412, height: 860 }); await page.click('#p-free'); const small = await top(); await press(key(8)); assert.equal(await top(), small, 'on a phone'); await press(key(8)); assert.equal(await top(), small, 'on a phone');
 """)
 
 
@@ -778,7 +835,7 @@ def test_days_for_one_and_then_for_all_of_them(pretend):
     tell(pretend, DAYS + r"""
   await some(3); await at('review'); await page.evaluate(() => { P.only = ['m1']; go('review/post'); }); await press(key(2)); assert.deepEqual(await days(), [key(2)]);
   await page.click('#p-back'); await next(); assert.deepEqual(await days(), [1, 2, 3].map(key)); await count(/^Every video has a day/);
-  await press(key(1)); await count(/^Pick 1 more day/); await page.click('#p-back'); await next(); assert.deepEqual(await days(), [2, 3].map(key).concat(''), 'what was taken off by hand came back');
+  await page.fill('#p-rows [type=date] >> nth=0', ''); await count(/^Pick 1 more day/); await page.click('#p-back'); await next(); assert.deepEqual(await days(), ['', ...[2, 3].map(key)], 'what was taken off by hand came back');
 """)
 
 
@@ -793,7 +850,7 @@ def test_the_month_without_a_mouse(pretend):
     assert.equal(await hit('ArrowRight'), '2026-12-31'); assert.equal(await hit('ArrowRight'), '2027-01-01'); assert.equal(await page.innerText(id === 'p' ? '#p-month' : '#cal-h'), 'January 2027');
     assert.equal(await hit('ArrowDown'), '2027-01-08'); assert.equal(await hit('Home'), '2027-01-03'); assert.equal(await hit('End'), '2027-01-09'); assert.equal(await hit('PageDown'), '2027-02-09'); assert.equal(await hit('PageUp', 'ArrowUp'), '2027-01-02');
     if (id === 'p') { await hit('Enter'); assert.deepEqual(await days(), ['2027-01-02', '', '']); assert.equal(await stop(), '2027-01-02', 'the focus got lost'); await hit('ArrowRight', 'Space'); assert.deepEqual(await days(), ['2027-01-02', '2027-01-03', '']); }
-    else { await hit('Enter'); assert.equal(await page.innerText('#pn-add h2'), 'Add a post on Saturday, January 2'); await hit('ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft'); assert.equal(await stop(), '2026-12-28', 'what was posted can be looked up'); }
+    else { await hit('Enter'); assert.equal(await page.innerText('#pn-h'), 'Saturday, January 2'); await hit('ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft'); assert.equal(await stop(), '2026-12-28', 'what was posted can be looked up'); }
   }
   await at('review/post'); await page.focus('#p-days [data-day="2027-01-02"] button'); assert.equal(await hit('PageUp'), '2026-12-29', 'there is nothing to pick before today');
 """)
@@ -1745,13 +1802,13 @@ def test_fewer_days_than_videos_leaves_the_rest_in_review(pretend):
     tell(pretend, DAYS + r"""
   await some(7); await at('review'); await next();
   const says = async (n, rest) => {
-    assert.equal(await page.innerText('#p-title'), n === 1 ? '1 video' : `${n} videos`); assert.equal(await page.innerText('#p-go'), `Schedule ${n === 1 ? '1 video' : `${n} videos`}`);
+    assert.equal(await page.innerText('#p-title'), n === 1 ? '1 video' : `${n} videos, one a day`); assert.equal(await page.innerText('#p-go'), `Schedule ${n === 1 ? '1 video' : `${n} videos`}`);
     assert.equal(await page.innerText('#p-seen-t'), n === 1 ? 'I watched this video' : `I watched these ${n} videos`);
     rest ? assert((await facts()).includes(rest), await facts()) : assert.doesNotMatch(await facts(), /in Review/);
   };
   await says(7); await press(key(20)); await says(1, 'The other 6 stay in Review'); await press(key(10)); await press(key(15)); await says(3, 'The other 4 stay in Review');
   assert.deepEqual(await page.$$eval('#p-fan img', all => all.map(i => i.src.match(/m\d/)[0])), ['m0', 'm1', 'm2']);
-  await press(key(10)); await press(key(15)); await press(key(20)); await count(/^Pick 7 days\.$/); assert.equal(await page.innerText('#p-title'), 'No day picked yet'); await page.click('#p-go'); await page.waitForSelector('text=Pick a day in the calendar.');
+  for (const n of [0, 1, 2]) await page.fill(`#p-rows [type=date] >> nth=${n}`, ''); await count(/^Pick 7 days\.$/); assert.equal(await page.innerText('#p-title'), 'No day picked yet'); await page.click('#p-go'); await page.waitForSelector('text=Pick a day in the calendar.');
   for (const n of [20, 10, 15]) await press(key(n)); await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.deepEqual((await send()).times, { m0: key(10) + 'T18:00', m1: key(15) + 'T18:00', m2: key(20) + 'T18:00' });
   await at('review/post'); await says(4); assert.deepEqual(await days(), [1, 2, 3, 4].map(key));
 """)
@@ -1762,16 +1819,17 @@ def test_a_press_on_a_day_puts_a_video_there(pretend):
     tell(pretend, DAYS + r"""
   await itIs(2026, 11, 30, 9); await some(3, s => { s.settings.last_post = { platforms: ['tiktok'], when: 'now', time: '18:00', vary: 15 }; Object.assign(s.videos[2], { status: 'queued', planned: false }); s.posts = [{ ...post(0), when: new Date(2027, 0, 5, 18).toISOString() }]; }); await at('calendar');
   const open = async k => { await page.click('#cal-today'); while (!await page.locator(`#cal-days [data-day="${k}"]`).count()) await page.click('#cal-next'); await page.click(`#cal-days [data-day="${k}"]`); };
-  await open('2026-12-29'); assert.equal(await page.innerText('#panel'), 'Tuesday, December 29\n\nNo posts on this day.');
-  await open('2027-01-05'); assert.equal(await page.locator('#pn-list > *').count(), 1); assert.equal(await page.innerText('#pn-add h2'), 'Add a post on Tuesday, January 5');
-  await open('2027-01-08'); assert.equal(await page.innerText('#pn-add h2'), 'Add a post on Friday, January 8'); assert.deepEqual(await page.$$eval('#pn-pics button', all => all.map(b => b.getAttribute('aria-label'))), ['Post "words 0" on Friday, January 8', 'Post "words 0" on Friday, January 8']);
+  await open('2026-12-29'); assert.equal(await page.innerText('#panel'), 'Tuesday, December 29\n\nNothing scheduled.');
+  await open('2027-01-05'); assert.equal(await page.locator('#pn-list > *').count(), 1); assert.equal(await page.innerText('#pn-h'), 'Tuesday, January 5'); assert(await page.isHidden('#pn-none'));
+  await open('2027-01-08'); assert.match(await page.innerText('#panel'), /^Friday, January 8\s+Nothing scheduled\.\s+Add a video to this day\s+Make a new one for this day$/); assert.equal(await page.locator('#panel img >> visible=true').count(), 0, 'the ones without a day looked as if they were on this one');
+  await page.click('#pn-put'); assert.match(await page.innerText('#pn-add p'), /^2 videos without a day\. Press the one that goes out on Friday, January 8\.$/); assert.deepEqual(await page.$$eval('#pn-pics button', all => all.map(b => b.getAttribute('aria-label'))), ['Post "words 0" on Friday, January 8', 'Post "words 0" on Friday, January 8']);
   await page.click('#pn-pics button >> nth=1'); await page.waitForSelector('#p-go >> visible=true'); assert.equal(await page.innerText('#p-title'), '1 video'); assert.equal(await page.innerText('#p-go'), 'Schedule it', 'the day was picked, so it is not for right now');
   assert.deepEqual(await days(), ['2027-01-08']); await count(/^Fri, Jan 8, as you picked\. Press another day to change it\.$/); assert.equal(await page.innerText('#p-back'), 'Calendar');
   await page.click('#p-back'); await seen('#pn-add'); assert.equal(await page.evaluate(() => C.day), '2027-01-08');
   await page.click('#pn-pics button >> nth=1'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.deepEqual((await send()).times, { m1: '2027-01-08T18:00' }); assert.equal(await page.evaluate(() => C.day), '2027-01-08'); assert.equal(await page.locator('#pn-pics button').count(), 1, 'that one has its day');
 
   // somewhere else in between: the day is forgotten
-  await open('2027-01-20'); await page.click('#pn-pics button'); await page.waitForSelector('#p-go >> visible=true'); assert.deepEqual(await days(), ['2027-01-20']); await at('make'); await at('review'); await page.evaluate(() => { P.only = ['m0']; go('review/post'); });
+  await open('2027-01-20'); assert(await page.isHidden('#pn-pics')); await page.click('#pn-put'); await page.click('#pn-pics button'); await page.waitForSelector('#p-go >> visible=true'); assert.deepEqual(await days(), ['2027-01-20']); await at('make'); await at('review'); await page.evaluate(() => { P.only = ['m0']; go('review/post'); });
   assert.notDeepEqual(await days(), ['2027-01-20']);
 """)
 
@@ -1782,7 +1840,7 @@ def test_a_day_with_no_video_to_choose_from(pretend):
   const says = async () => { await at('calendar'); assert.equal(await page.innerText('#pn-add p'), 'No video is waiting for a day.'); assert.equal(await page.locator('#pn-pics button').count(), 0); assert(await page.isVisible('#pn-make')); };
   await some(2, s => { for (const v of s.videos) Object.assign(v, { status: 'queued', planned: false }); }); await says(); // nothing to watch yet
   await some(2, s => { for (const v of s.videos) Object.assign(v, { status: 'rendering', planned: true }); }); assert.equal(await page.locator('#pn-pics button').count(), 2, 'they have their cuts, so they can get a day');
-  await page.click('#pn-pics button >> nth=1'); await page.waitForSelector('#p-go >> visible=true'); assert.equal(await page.innerText('#p-title'), '1 video'); await some(0); await says();
+  await page.click('#pn-put'); await page.click('#pn-pics button >> nth=1'); await page.waitForSelector('#p-go >> visible=true'); assert.equal(await page.innerText('#p-title'), '1 video'); await some(0); await says();
 """)
 
 
@@ -1791,7 +1849,7 @@ def test_after_the_last_one_of_a_set_review_shows_another_set(pretend):
     tell(pretend, DAYS + r"""
   const now = new Date(); await itIs(now.getFullYear(), now.getMonth(), now.getDate(), 9); // late in the evening there is no time left today
   await some(2, s => { s.videos.push({ ...s.videos[0], id: 'old', batch_id: 'b0', created: '2025-01-01T00:00:00Z' }); }); await at('calendar');
-  await page.click('#pn-pics button >> nth=2'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.deepEqual((await send()).video_ids, ['old']);
+  await page.click('#pn-put'); await page.click('#pn-pics button >> nth=2'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); assert.deepEqual((await send()).video_ids, ['old']);
   await page.click('nav.main [data-v=review]'); await seen('#r-grid .vid'); assert.equal(await page.inputValue('#r-batch'), 'b1'); assert.match(await page.innerText('#r-count'), /^2 ready/);
 """)
 
@@ -2404,7 +2462,7 @@ def test_the_words_are_there_while_the_clips_come_in(pretend):
 def test_nothing_to_change_is_one_press(pretend):
     edit(pretend, r"""
   await it(s => { s.posts = []; }); await open('v0'); await says(''); await stands(''); assert.equal((await page.innerText('#ed-go')).replace(/\s+/g, ' '), 'Next: where and when all 3 videos'); await page.click('#ed-go'); await comes('#review/post'); await seen('#p-go');
-  assert.equal(await page.innerText('#p-title'), '3 videos');
+  assert.equal(await page.innerText('#p-title'), '3 videos, one a day');
   const log = (await (await fetch(base + 'log')).json()).map(x => x.path); assert.deepEqual(log, [], 'something was made again for nothing');
 """)
 
@@ -2543,7 +2601,7 @@ def test_no_empty_box_while_a_text_is_being_drawn(pretend):
 def test_more_than_one_text(pretend):
     edit(pretend, r"""
   await art(); await open('v0'); await ready(); await seek(200); await tool('text'); await page.click('#ed-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); // ready to type over
-  const made = (await sent())[0]; assert.equal(made.text, 'new'); near(made.set.x, 490 / 1080, 0.001, 'not under the first one'); near(made.set.from, 197, 1); await page.keyboard.type('out friday'); await page.waitForFunction(() => /out\+friday/.test($('ed-things').lastChild.img.src)); const id = await page.evaluate(() => editor.d.words); await gets({ text: id, set: { text: 'out friday' } });
+  const made = (await sent())[0]; assert.equal(made.text, 'new'); assert.equal(made.set.x, 0.5, 'not in the middle'); near(made.set.from, 197, 1); await page.keyboard.type('out friday'); await page.waitForFunction(() => /out\+friday/.test($('ed-things').lastChild.img.src)); const id = await page.evaluate(() => editor.d.words); await gets({ text: id, set: { text: 'out friday' } });
   assert.equal(await page.locator('.tl-lane:not(.of-art)').count(), 2); await page.click('.thing[aria-label="Text: words 0"]'); assert.equal(await page.inputValue('#ed-hook'), 'words 0', 'the card does not follow'); await page.locator('.tl-bar').nth(1).click(); assert.equal(await page.inputValue('#ed-hook'), 'out friday');
   // one that is left empty is not kept, and the key takes one off too. Undo brings it back
   await page.fill('#ed-hook', ''); await page.check('[name=ed-style][value=neon]', { force: true }); await page.waitForFunction(() => !editor.d.sending); assert.equal(await page.evaluate(() => editor.d.view.texts.length), 2, 'gone while its look was picked'); await page.click('.thing[aria-label="Text: words 0"]'); await page.waitForFunction(() => editor.d.view.texts.length === 1); assert.deepEqual(await last(), { text: id, set: null }); for (let i = 0; i < 3; i++) await page.click('#ed-undo'); await page.waitForFunction(() => editor.d.view.texts[1]?.text === 'out friday');
@@ -3054,7 +3112,7 @@ def test_going_on_saves_and_does_not_wait(pretend):
     edit(pretend, r"""
   await it(s => { s.posts = []; s.slow = 2; }); await open('v0'); await tool('filter'); await page.check('[name=ed-grade][value=cold]', { force: true }); await stands('Saved'); await ready();
   await freeze(true); await page.click('#ed-go'); await comes('#review/post'); assert(await page.evaluate(() => making(videoOf('v0')))); assert.equal((await asked('/api/videos/v0/edit/save')).length, 1);
-  assert.equal(await page.innerText('#p-title'), '3 videos'); await comesUp('#p-still >> text=Still finishing your videos.'); await freeze(false); await comesUp('#p-still >> text=Your videos are finished.'); assert.equal(await where(), '#review/post');
+  assert.equal(await page.innerText('#p-title'), '3 videos, one a day'); await comesUp('#p-still >> text=Still finishing your videos.'); await freeze(false); await comesUp('#p-still >> text=Your videos are finished.'); assert.equal(await where(), '#review/post');
 
   // saved before its film was there: the video is made all the same, and who comes back meanwhile stays
   await open('v0'); await tool('filter'); await freeze(true); await page.check('[name=ed-grade][value=warm]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-go'); await comes('#review/post'); await comesUp('#p-still >> text=Still finishing');
@@ -3062,7 +3120,7 @@ def test_going_on_saves_and_does_not_wait(pretend):
 
   // not before every one of them has its cuts, for until then there is nothing to watch
   await it(s => { Object.assign(s.videos[1], { status: 'queued', planned: false }); }); assert(await page.isDisabled('#ed-go')); await it(s => { Object.assign(s.videos[1], { status: 'rendering', planned: true }); }); assert(!await page.isDisabled('#ed-go'));
-  await it(s => { Object.assign(s.videos[2], { status: 'failed', error: 'A clip was gone.' }); }); await page.click('#ed-go'); await comes('#review/post'); await comesUp("text=1 video didn't work. You find it in Review."); assert.equal(await page.innerText('#p-title'), '2 videos'); await it(s => { for (const v of s.videos) v.status = 'ready'; });
+  await it(s => { Object.assign(s.videos[2], { status: 'failed', error: 'A clip was gone.' }); }); await page.click('#ed-go'); await comes('#review/post'); await comesUp("text=1 video didn't work. You find it in Review."); assert.equal(await page.innerText('#p-title'), '2 videos, one a day'); await it(s => { for (const v of s.videos) v.status = 'ready'; });
 
   // just this one
   await open('v1'); await page.click('#ed-more'); await page.click('text=Post just this one'); await comes('#review/post'); await comesUp('#p-title >> text=/^1 video$/'); assert.equal((await asked('/api/videos/v1/edit/save')).length, 0);
@@ -3267,7 +3325,7 @@ def test_what_was_watched_stays_watched_when_the_file_is_there(pretend):
   await open('v0'); await tool('filter'); await page.check('[name=ed-grade][value=cold]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await watch(); await freeze(true);
   await page.click('#ed-more'); await page.click('text=Post just this one'); await comes('#review/post'); assert(await page.evaluate(() => making(videoOf('v0')))); assert(await page.isChecked('#p-seen'), 'watched, but not ticked');
   await freeze(false); await comesUp('#p-still >> text=Your video is finished.'); assert(await page.isChecked('#p-seen')); assert.equal(await page.evaluate(() => P.changed), false);
-  await page.click('#p-back'); await page.click('#r-next'); await comes('#review/post'); assert.equal(await page.innerText('#p-title'), '2 videos'); assert(!await page.isChecked('#p-seen'), 'nobody has watched the other one');
+  await page.click('#p-back'); await page.click('#r-next'); await comes('#review/post'); assert.equal(await page.innerText('#p-title'), '2 videos, one a day'); assert(!await page.isChecked('#p-seen'), 'nobody has watched the other one');
 
   // changed after that: then it is another video
   await open('v0'); await freeze(true); await tool('filter'); await page.check('[name=ed-grade][value=mono]', { force: true }); await page.waitForFunction(() => !editor.d.sending); await page.click('#ed-more'); await page.click('text=Post just this one'); await comes('#review/post'); assert(!await page.isChecked('#p-seen'), 'ticked for the video before the change');
@@ -3287,7 +3345,7 @@ def test_what_was_not_saved_when_it_closed(pretend):
     """The program stopped in the middle of a change. Nobody has to find that video again: it is made, like after going on."""
     edit(pretend, r"""
   await it(s => { s.posts = []; }); await put('api/videos/v1/edit', { grade: 'mono' }); await calm(); await page.goto('about:blank'); await page.goto(base + '#review'); await page.waitForFunction(() => S && videoOf('v1')?.rev === 2);
-  await put('api/videos/v2/edit', { grade: 'mono' }); await page.evaluate(() => refresh()); await open('v0'); await page.click('#ed-go'); await comes('#review/post'); assert.equal((await asked('/api/videos/v2/edit/save')).length, 1); assert.equal(await page.innerText('#p-title'), '3 videos');
+  await put('api/videos/v2/edit', { grade: 'mono' }); await page.evaluate(() => refresh()); await open('v0'); await page.click('#ed-go'); await comes('#review/post'); assert.equal((await asked('/api/videos/v2/edit/save')).length, 1); assert.equal(await page.innerText('#p-title'), '3 videos, one a day');
 """)
 
 
@@ -3307,7 +3365,7 @@ def test_a_video_that_did_not_work_or_can_not_be_cut(pretend):
     edit(pretend, r"""
   await it(s => { s.posts = []; Object.assign(s.videos[0], { status: 'failed', error: 'A clip was gone. Press New version.' }); }); await open('v0'); await comesUp('#ed-wait >> text=A clip was gone. Press New version.'); await says(''); assert(await page.isDisabled('#tl-play'));
   await Promise.all([page.waitForResponse(r => r.url().endsWith('/remix')), page.click('#ed-again')]); assert.equal((await asked('/api/videos/v0/remix')).length, 1);
-  await page.click('#ed-go'); await comes('#review/post'); await comesUp('#p-title >> text=/^2 videos$/'); // the others go on
+  await page.click('#ed-go'); await comes('#review/post'); await comesUp('#p-title >> text=/^2 videos, one a day$/'); // the others go on
 
   await answer('GET /api/videos/v1/edit', 409, { error: 'The clips of this video are gone. Press New version.' }); await page.evaluate(() => editor.open('v1')); await comesUp('#ed-nocuts >> text=The clips of this video are gone.'); // from an older time: the video, words and caption still work
   await page.waitForFunction(() => editor.d?.id === 'v1' && /v1\/file/.test($('ed-video').src)); await tool('caption'); await page.fill('#ed-cap', 'still mine'); await stands('Saved'); assert.equal((await patch('v1')).captions.all.caption, 'still mine');
@@ -3512,13 +3570,12 @@ def test_texts_that_are_added_never_lie_on_each_other(pretend, style, pause):
 """.replace("STYLE", style).replace("PAUSE", str(pause)))
 
 
-def test_a_text_that_is_added_has_the_middle_of_the_first_one(pretend):
-    """It stood a little to the left of it. Wide words go to the left, but only as far as it takes to clear the buttons of the apps."""
+def test_a_text_that_is_added_is_in_the_middle(pretend):
+    """It stood a little to the left of the first one. And wide words went to the left, to clear the buttons of the apps: that only looked like a mistake."""
     edit(pretend, r"""
-  await page.route('**/edit', async r => { const a = await r.fetch(), v = await a.json(); for (const t of v.texts || []) if (t.id === 'hook' && !t.moved) t.x = 0.5; await r.fulfill({ response: a, json: v }); }); // as in the program: narrow words are in the middle of the picture
-  await art(); await open('v0'); await ready(); await tool('text'); await page.click('#ed-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); near((await sent()).at(-1).set.x, 0.5, 0.001, 'not under the first one');
-  const id = await page.evaluate(() => editor.d.words), right = () => page.evaluate(id => { const { x, w } = editor.onTop(id).box, t = editor.thing(editor.d, id); return x + w / 2 - GLOW[t.style][0] * t.size / 1080; }, id), type = async words => { await page.fill('#ed-hook', words); await page.waitForFunction(w => editor.thing(editor.d, editor.d.words).text === w && !editor.d.lodging, words); await settled(); };
-  await type('out now'); near((await thing(id)).x, 0.5, 0.001); await type('see you friday'); assert((await thing(id)).x < 0.498, 'it does not go to the left'); near(await right(), 890 / 1080, 0.002, 'it is under the buttons, or too far to the left'); await type('now'); near((await thing(id)).x, 0.5, 0.001, 'it does not come back');
+  await art(); await open('v0'); await ready(); await tool('text'); await page.click('#ed-add'); await page.waitForFunction(() => document.activeElement === $('ed-hook') && $('ed-hook').value === 'Your text'); assert.equal((await sent()).at(-1).set.x, 0.5);
+  const id = await page.evaluate(() => editor.d.words), type = async words => { await page.fill('#ed-hook', words); await page.waitForFunction(w => editor.thing(editor.d, editor.d.words).text === w && !editor.d.lodging, words); await settled(); };
+  for (const words of ['out now', 'see you friday', 'the second one is quite a bit longer than that and goes on', 'now']) { await type(words); assert.equal((await thing(id)).x, 0.5, words); }
 """)
 
 

@@ -20,10 +20,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageCms, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
 
+from . import layers
 from .ff import FFError
 
 FONTS = Path(__file__).parent / "fonts"
-SAFE = (90, 230, 890, 1380)      # the apps put their own buttons and captions outside this
+SAFE = (90, 230, 890, 1380)      # the room for the words. They stand in the middle of the picture, so wide ones reach 50 further
 COMPACT = 530                    # how tall a hook should get, unless that makes a long one too small to read
 WIDE, TALL = 1080, 1920
 SS = 2                           # drawing scale
@@ -497,8 +498,8 @@ def _shape(thing: dict, kind: str, cover=None, box: tuple | None = None):
     block = _block(thing.get("text") or "", style_name, pos, box, whole)
     wide, tall = (block.wide, block.tall) if block else (0, STYLES[style_name].biggest)
     top = {"top": box[1], "bottom": box[3] - tall}.get(pos, (box[1] + box[3] - tall) / 2)
-    # In the middle of the frame when it fits there, otherwise just far enough left to clear the buttons.
-    middle = min(WIDE / 2, box[2] - wide / 2), top + tall / 2
+    # In the middle, however wide. Up to 1.5 wide ones went to the left, to stay out of the way of buttons that begin further out.
+    middle = WIDE / 2 if whole else min(WIDE / 2, box[2] - wide / 2), top + tall / 2
     if not block:
         return None, middle, (0, 0)
     across, up = STYLES[style_name].spill
@@ -525,6 +526,14 @@ def meets(text: dict, plan: dict) -> bool:
     sizes = zip((block.wide, block.tall - .3 * block.size), _card_size(CARDS[layout], path))
     return all(abs(a - b) < (m * (text.get("size") or 1) + n * (cover.get("size") or 1)) / 2
                for a, b, (m, n) in zip(_place(text, at), _place(cover, middle), sizes))
+
+
+def stood_aside(plan: dict) -> bool:
+    """Did 1.2 to 1.5 put words of this video a bit to the left of the middle, because they were wide?"""
+    if "x" not in (plan.get("hook") or {}):
+        return False  # from before 1.2: those are drawn their own way
+    wide = lambda thing: text[0].wide if (text := _shape(thing, "text"))[0] else 0
+    return any(thing.get("x") is None and wide(thing) > 2 * (SAFE[2] - 1 - WIDE / 2) for thing in layers.texts(plan))
 
 
 def without_room(text: dict, box: tuple) -> dict:
