@@ -77,3 +77,25 @@ def test_what_makes_no_sense_for_the_artwork(wrong):
 def test_only_the_styles_and_layouts_there_are():
     assert layers.changed(HOOK, {"style": "neon"}, styles=("outline", "neon"))["style"] == "neon"
     assert layers.changed(ART, {"layout": "poster"}, layouts=("none", "poster"))["layout"] == "poster"
+
+
+def test_the_ending_comes_in_with_the_artwork():
+    under = {**TEXT, "text": "out now", "pos": "below", "from": "art"}
+    plan = {"frames": 450, "drop_frame": 166, "cover": {**ART, "layout": "endcard", "from": 330}}
+    assert layers.when(under, plan) == (330, 450) == layers.when(plan["cover"], plan)
+    assert layers.when(under, {**plan, "cover": {**plan["cover"], "from": 300}}) == (300, 450)       # it goes along
+    assert layers.when(under, {**plan, "cover": {**plan["cover"], "layout": "none"}}) == (330, 450)  # and stays when that is taken off
+    assert layers.when(under, {**plan, "cover": ART}) == layers.when(under, {"frames": 450, "cover": {"layout": "center"}}) == (0, 450)
+    assert layers.when({**TEXT, "to": "art"}, plan) == (0, 330)
+    with pytest.raises(ValueError):
+        layers.changed(plan["cover"], {"from": "art"})                 # it can not wait for itself
+
+
+def test_what_1_6_added():
+    assert layers.changed(HOOK, {"anim": "type", "pos": "above", "from": "art"})["anim"] == "type"
+    assert [layers.softens({**ART, "layout": x}) for x in ("none", "corner", "center", "endcard", "poster")] == [False, False, True, True, False]
+    assert layers.softens(layers.changed({**ART, "layout": "poster"}, {"soft": True}))
+    assert not layers.softens({**ART, "layout": "center", "soft": False}) and layers.softens({"layout": "center"})
+    for thing, wrong in ((HOOK, {"anim": "explode"}), (HOOK, {"anim": None}), (HOOK, {"soft": True}), (ART, {"soft": "yes"}), (ART, {"anim": "pop"})):
+        with pytest.raises(ValueError):
+            layers.changed(thing, wrong)
