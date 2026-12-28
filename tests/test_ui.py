@@ -725,7 +725,8 @@ def test_one_video_gets_a_day_of_its_own(pretend):
   await wait([]); await at('review/post'); assert.deepEqual(await days(), [key(0)]); assert.match(await facts(), /, 11:59/); assert.doesNotMatch(await facts(), / to |already/); assert(!await page.isVisible('#p-time'), 'two boxes for one time');
   await wait([0, 1, 3]); assert.deepEqual(await days(), [key(2)]); await count(/^The next free day\. Press another one to change it\.$/); // not on top of another post, at the very same minute
   await press(key(3)); assert.deepEqual(await days(), [key(3)]); assert.match(await facts(), /This day already has a video/); // the person may still want that
-  await press(key(5)); assert.deepEqual(await days(), [key(5)]); await press(key(5)); assert.deepEqual(await days(), [key(5)], 'one video is moved, never left without a day');
+  await press(key(5)); assert.deepEqual(await days(), [key(5)]);
+  await press(key(5)); assert.deepEqual(await days(), [''], 'its own day once more takes it off'); await count(/^Taken off /); assert.equal(await page.innerText('#p-title'), 'No day picked yet'); await press(key(5)); assert.deepEqual(await days(), [key(5)]);
   await page.fill('#p-rows [type=time]', '07:45'); await page.selectOption('#tt-privacy', 'SELF_ONLY'); const sent = await send(); assert.deepEqual([sent.times, sent.vary], [{ one: key(5) + 'T07:45' }, 0]);
 """)
 
@@ -749,7 +750,7 @@ def test_a_day_typed_on_the_keyboard_stays_that_day(pretend):
 
 
 def test_the_days_are_pressed_in_the_month(pretend):
-    """Over the end of a year. The first press starts a fresh choice, and with every day given the newest takes the place of the oldest."""
+    """Over the end of a year. The first press starts a fresh choice, and when every video has a day the first one goes where the press is."""
     tell(pretend, DAYS + r"""
   await itIs(2026, 11, 29, 9); await some(3); await at('review'); await next();
   assert.deepEqual(await days(), ['2026-12-30', '2026-12-31', '2027-01-01']); assert.equal(await page.innerText('#p-month'), 'December 2026');
@@ -758,12 +759,12 @@ def test_the_days_are_pressed_in_the_month(pretend):
   await press('2027-01-08'); assert.deepEqual(await days(), ['2027-01-08', '', '']); await count(/^Pick 2 more days, or leave 2 in Review\.$/); assert.equal(await page.innerText('#p-go'), 'Schedule 1 video');
   assert.deepEqual(await page.$$eval('#p-rows [role=status]', all => all.map(e => e.innerText)), ['', 'Stays in Review', 'Stays in Review']);
   await press('2027-01-15'); await press('2027-01-02'); assert.deepEqual(await days(), ['2027-01-02', '2027-01-08', '2027-01-15'], 'the first video goes first'); await count(/^Every video has a day/);
-  await press('2027-02-05'); assert.deepEqual(await days(), ['2027-01-02', '2027-01-15', '2027-02-05']); await count(/^Fri, Feb 5 instead of Fri, Jan 8\.$/); assert.equal(await page.innerText('#p-month'), 'January 2027', 'the month stays');
-  await press('2027-02-06'); assert.deepEqual(await days(), ['2027-01-02', '2027-02-05', '2027-02-06']);
-  assert.match(await facts(), /Sat, Jan 2 to Sat, Feb 6, around 6:00 PM/); assert.equal(await page.getAttribute('#p-days [data-day="2027-02-06"] button', 'aria-label'), 'Saturday, February 6, video 3');
+  await press('2027-02-05'); assert.deepEqual(await days(), ['2027-01-08', '2027-01-15', '2027-02-05']); await count(/^Fri, Feb 5 instead of Sat, Jan 2\.$/); assert.equal(await page.innerText('#p-month'), 'January 2027', 'the month stays');
+  await press('2027-02-06'); assert.deepEqual(await days(), ['2027-01-15', '2027-02-05', '2027-02-06']);
+  assert.match(await facts(), /Fri, Jan 15 to Sat, Feb 6, around 6:00 PM/); assert.equal(await page.getAttribute('#p-days [data-day="2027-02-06"] button', 'aria-label'), 'Saturday, February 6, video 3');
 
   // an order that somebody chose stays
-  await page.fill('#p-rows [type=date] >> nth=0', '2027-02-20'); await press('2027-02-10'); assert.deepEqual(await days(), ['2027-02-20', '2027-02-10', '2027-02-06']);
+  await page.fill('#p-rows [type=date] >> nth=0', '2027-02-20'); assert.deepEqual(await days(), ['2027-02-20', '2027-02-05', '2027-02-06']); await press('2027-02-10'); assert.deepEqual(await days(), ['2027-02-10', '2027-02-05', '2027-02-06'], 'the others changed their days as well');
   await page.click('#p-free'); assert.deepEqual(await days(), ['2026-12-30', '2026-12-31', '2027-01-01']); assert.equal(await page.innerText('#p-month'), 'December 2026');
   await page.click('#p-days [data-day="2026-12-28"]'); await count(/^That day has gone by\. Pick a later one\.$/); assert.deepEqual(await days(), ['2026-12-30', '2026-12-31', '2027-01-01']);
 """)
@@ -777,11 +778,88 @@ def test_a_day_pressed_twice_gets_two_videos(pretend):
   await press(key(4)); await press(key(4)); assert.deepEqual(await days(), [key(4), key(4), '']); await count(/^Pick 1 more day/); await press(key(9)); assert.equal(await title(), '3 videos, on 2 days');
   assert.deepEqual(await times(), ['18:00', '21:00', '18:00'], 'two at the same minute'); assert.match(await page.getAttribute(`#p-days [data-day="${key(4)}"] button`, 'aria-label'), /, video 1 and 2$/);
   await press(key(9)); assert.deepEqual(await days(), [key(4), key(9), key(9)]); await count(/ has 2 videos now, .* has 1\.$/); await press(key(9)); assert.equal(await title(), '3 videos, all on one day'); assert.deepEqual(await times(), ['15:00', '18:00', '21:00']);
-  await press(key(9)); await count(/^All 3 videos are on /); assert.deepEqual(await days(), [9, 9, 9].map(key));
-  await page.click('#p-undo'); await page.click('#p-undo'); assert.deepEqual(await days(), [4, 4, 9].map(key)); await page.fill('#p-rows [type=time] >> nth=1', '18:00'); assert.deepEqual(await times(), ['21:00', '18:00', '18:00'], 'what is typed counts, and the other one makes room'); assert(await page.isHidden('#p-undo'));
+  await count(/^All 3 are on .* Press again to take them off\.$/); assert.deepEqual(await days(), [9, 9, 9].map(key)); await press(key(9)); await count(/^Taken off /); assert.deepEqual(await days(), ['', '', '']);
+  for (let i = 0; i < 3; i++) await page.click('#p-undo'); assert.deepEqual(await days(), [4, 4, 9].map(key)); await page.fill('#p-rows [type=time] >> nth=1', '18:00'); assert.deepEqual(await times(), ['21:00', '18:00', '18:00'], 'what is typed counts, and the other one makes room'); assert(await page.isHidden('#p-undo'));
   await page.fill('#p-rows [type=time] >> nth=1', '20:30'); assert.deepEqual(await times(), ['18:00', '20:30', '18:00']); await page.selectOption('#tt-privacy', 'SELF_ONLY'); const sent = await send(); assert.deepEqual([sent.video_ids, sent.times], [['m0', 'm1', 'm2'], { m0: key(4) + 'T18:00', m1: key(4) + 'T20:30', m2: key(9) + 'T18:00' }]);
   await seen('#toast >> text=Done. 3 videos on the calendar.'); await page.setViewportSize({ width: 412, height: 800 });
   assert.equal(await page.locator(`#cal-days [data-day="${key(4)}"] .dots i`).count(), 2, 'a dot for each video'); assert.equal(await page.locator(`#cal-days [data-day="${key(9)}"] .dots i`).count(), 1);
+""")
+
+
+def test_a_day_goes_one_two_three_none(pretend):
+    """From the first press on, and wherever the videos were before."""
+    tell(pretend, DAYS + r"""
+  await some(3); await at('review'); await next(); const on = async n => ((await page.getAttribute(`#p-days [data-day="${key(n)}"] button`, 'aria-label')).match(/, video (.+)$/)?.[1] || 'none');
+  const round = async n => { const seen = []; for (let i = 0; i < 5; i++) { await press(key(n)); seen.push(await on(n)); } return seen; }, all = ['1', '1 and 2', '1 and 2 and 3', 'none', '1'];
+  assert.equal(await on(2), '2', 'what the program picked'); assert.deepEqual(await round(2), all); await page.click('#p-free'); assert.deepEqual(await round(5), all);
+  await press(key(6)); await press(key(7)); assert.deepEqual(await days(), [5, 6, 7].map(key)); const more = []; for (let i = 0; i < 3; i++) { await press(key(6)); more.push((await days()).filter(d => d === key(6)).length); } assert.deepEqual(more, [2, 3, 0], 'one of them was there already');
+  assert.equal(await page.innerText('#p-hint p'), 'Press a day to add a video.', 'there is nothing to drag'); await press(key(6)); assert.match(await page.innerText('#p-hint p'), /Hold a video and drag it to another day\.$/);
+""")
+
+
+# A phone with a finger on "Where and when". "held" puts the finger on the middle of something and waits until it is picked up, "pull" moves it, "mid" is the middle of something.
+FINGER = DAYS + r"""
+  if (chosen.name() !== 'chromium') return await browser.close(); // only there a test has fingers
+  const start = async (n, more) => {
+    await some(n, more); const p = await browser.newPage({ viewport: { width: 412, height: 915 }, hasTouch: true, isMobile: true, locale: 'en-US' }); p.setDefaultTimeout(20000); p.on('pageerror', e => wrong.push(e.message)); await p.goto(base); await p.waitForFunction(() => S);
+    await p.evaluate(() => go('review/post')); await p.waitForSelector('#p-go >> visible=true'); await p.evaluate(() => $('p-days').scrollIntoView({ block: 'center' })); const cdp = await p.context().newCDPSession(p);
+    p.finger = (type, ...at) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at.map(([x, y]) => ({ x, y })) }); p.mid = sel => p.evaluate(s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, sel);
+    p.pull = async (from, to, end = true) => { for (let i = 1; i <= 8; i++) { await p.finger('touchMove', [from[0] + (to[0] - from[0]) * i / 8, from[1] + (to[1] - from[1]) * i / 8]); await p.waitForTimeout(16); } if (end) { await p.finger('touchEnd'); await p.waitForTimeout(100); } };
+    p.held = async sel => { const at = await p.mid(sel); await p.finger('touchStart', at); await p.waitForSelector('.lifted'); return at; }; p.days = () => p.$$eval('#p-rows [type=date]', all => all.map(b => b.value)); p.says = () => p.innerText('#p-count'); return p;
+  };
+  const cell = n => `#p-days [data-day="${key(n)}"]`;
+"""
+
+
+def test_a_video_is_held_and_dragged_to_another_day(pretend):
+    """With a finger, from a day and from the list. The others stay where they are."""
+    tell(pretend, FINGER + r"""
+  const p = await start(3), short = n => p.evaluate(k => asShort(fromKey(k)), key(n)); let from = await p.held(cell(2) + ' .got'), top = await p.evaluate(() => scrollY);
+  await p.pull(from, await p.mid(cell(9)), false); assert.equal(await p.getAttribute('#p-days .over', 'data-day'), key(9), 'the day below does not light up'); assert.equal(await p.innerText('.lifted'), '2'); await p.finger('touchEnd'); await p.waitForTimeout(100);
+  assert.deepEqual(await p.days(), [1, 9, 3].map(key), 'the others moved too'); assert.equal(await p.says(), `Video 2 is on ${await short(9)} now.`); assert.equal(await p.evaluate(() => scrollY), top, 'the page went along'); assert.equal(await p.locator('.lifted, .over, [data-up], [data-carry]').count(), 0);
+
+  // three on one day, then the third one is taken off it. What was dragged is not put in order later
+  for (let i = 0; i < 2; i++) await p.tap(cell(9)); assert.deepEqual(await p.days(), [9, 9, 9].map(key)); await p.pull(await p.held(cell(9) + ' .got:nth-child(3)'), await p.mid(cell(4))); assert.deepEqual(await p.days(), [9, 9, 4].map(key)); await p.tap(cell(6)); assert.deepEqual(await p.days(), [6, 9, 4].map(key));
+  await p.tap('#p-undo'); await p.tap('#p-undo'); assert.deepEqual(await p.days(), [9, 9, 9].map(key), 'Undo takes a drag back');
+
+  // beside the days, on a day that is over, or when the phone takes the finger away: back to where it was
+  from = await p.held(cell(9) + ' .got'); await p.pull(from, await p.mid('#p-dow')); assert.deepEqual(await p.days(), [9, 9, 9].map(key));
+  if (await p.locator('#p-days .past').count()) { from = await p.held(cell(9) + ' .got'); await p.pull(from, await p.mid('#p-days .past')); assert.deepEqual(await p.days(), [9, 9, 9].map(key)); assert.equal(await p.says(), 'That day has gone by. Pick a later one.'); }
+  from = await p.held(cell(9) + ' .got'); await p.pull(from, await p.mid(cell(4)), false); await p.finger('touchCancel'); await p.waitForTimeout(100); assert.deepEqual(await p.days(), [9, 9, 9].map(key)); assert.equal(await p.locator('.lifted').count(), 0);
+
+  // from the list, with the days out of sight: near the edge the page moves on
+  await p.evaluate(() => scrollTo(0, $('p-rows').getBoundingClientRect().top + scrollY - 200)); assert((await p.mid(cell(4)))[1] < 0); from = await p.held('#p-rows li:nth-child(3) .got'); await p.pull(from, [200, 100], false);
+  await p.waitForFunction(k => $('p-days').querySelector(`[data-day="${k}"]`).getBoundingClientRect().top > 170, key(4)); await p.pull([200, 100], await p.mid(cell(4)), false); await p.waitForTimeout(60); await p.pull(await p.mid(cell(4)), await p.mid(cell(4))); assert.deepEqual(await p.days(), [9, 9, 4].map(key)); assert(!await p.isVisible('#watch'), 'and then it played');
+""")
+
+
+def test_a_swipe_and_a_short_press_are_no_dragging(pretend):
+    tell(pretend, FINGER + r"""
+  const p = await start(3), top = () => p.evaluate(() => scrollY); for (const from of [cell(2) + ' .got', '#p-rows li:nth-child(1) .got']) {
+    await p.evaluate(s => document.querySelector(s).scrollIntoView({ block: 'center' }), from); const was = await top(), at = await p.mid(from); await p.finger('touchStart', at); await p.pull(at, [at[0], at[1] - 150]); await p.waitForFunction(y => scrollY > y + 80, was); assert.deepEqual(await p.days(), [1, 2, 3].map(key)); assert(!await p.isVisible('#watch'));
+  }
+  await p.waitForTimeout(500); await p.evaluate(() => $('p-days').scrollIntoView({ block: 'center' })); await p.tap(cell(2) + ' .got'); assert.deepEqual(await p.days(), [key(2), '', ''], 'on the picture it is a press on the day');
+
+  // a mouse does not wait, and what it lets go of is not pressed
+  await page.evaluate(() => { P.only = null; go('review/post'); }); await page.waitForSelector('#p-go >> visible=true'); const spot = async sel => { const b = await page.locator(sel).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  await page.evaluate(() => $('p-days').scrollIntoView({ block: 'center' })); await page.mouse.move(...await spot(cell(3) + ' .got')); await page.mouse.down(); await page.mouse.move(...await spot(cell(8)), { steps: 4 }); await page.mouse.up(); assert.deepEqual(await days(), [1, 2, 8].map(key));
+  const [x, y] = await spot(cell(8) + ' .got'); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 12, y); await page.mouse.up(); assert.deepEqual(await days(), [1, 2, 8].map(key), 'let go on its own day');
+""")
+
+
+def test_the_videos_in_the_list_can_be_played(pretend):
+    """Which one was video 2? With sound, in a window that a press beside it, Escape and the button for going back close."""
+    tell(pretend, DAYS + r"""
+  await some(3); await at('review'); await next(); const plays = () => page.evaluate(() => playing && [playing.id, playing.el.src.replace(/.*(m\d\/[a-z/]+).*/, '$1'), playing.el.muted]), over = async why => { await page.waitForFunction(() => !$('watch').open && !playing && !document.querySelector('video:not(#ed-video)'), null, { timeout: 3000 }).catch(() => { throw new Error('goes on after ' + why); }); };
+  const play = async n => { await page.click(`#p-rows [aria-label="Play video ${n}"]`); await page.waitForFunction(() => playing); };
+  await play(2); assert.deepEqual(await plays(), ['m1', 'm1/file', false]); assert.match(await page.innerText('#watch .headrow'), /^Video 2\s+words 0$/); assert((await page.locator('#watch video').boundingBox()).width > 250, 'too small to see anything'); await page.waitForFunction(() => playing.el.currentTime > 0.1);
+  await page.keyboard.press('Space'); await page.waitForFunction(() => playing.el.paused); await page.keyboard.press('Escape'); await over('Escape'); await play(3); assert.equal((await plays())[0], 'm2'); await page.mouse.click(5, 5); await over('a press beside it');
+  await play(1); assert(await page.evaluate(() => phoneBack())); await over('going back'); assert.equal(await page.evaluate(() => location.hash), '#review/post'); await play(1); await page.click('#watch [data-close]'); await over('Close'); assert.deepEqual(await days(), [1, 2, 3].map(key));
+
+  // still being made: the film of the editor, and never a broken player. That is not the whole video, so it was not watched
+  await it(s => { s.hold = true; for (const v of s.videos) Object.assign(v, { status: 'queued', planned: true, rev: 2 }); }); await page.click('#p-rows [aria-label="Play video 2"]'); await seen('#w-say >> text=Still being finished. It starts in a moment.'); assert.equal(await plays(), null);
+  await it(s => { s.hold = false; }); await page.waitForFunction(() => playing?.el.duration); assert.deepEqual((await plays()).slice(0, 2), ['m1', 'm1/edit/film']); await seen('#w-say >> text=Still being finished, so its words are not on it yet.'); await page.evaluate(() => { playing.el.currentTime = playing.el.duration * 0.8; }); await page.waitForFunction(() => !playing); assert.equal(await page.evaluate(() => R.seen.size), 0);
+  await page.keyboard.press('Escape'); await answer('GET /api/videos/m2/edit', 409, { error: 'no' }); await page.click('#p-rows [aria-label="Play video 3"]'); await seen('#w-say >> text=Still being finished. Try again in a moment.'); assert.equal(await page.locator('#watch video').count(), 0);
 """)
 
 

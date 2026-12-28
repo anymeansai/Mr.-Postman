@@ -276,10 +276,16 @@ details > summary:hover { color: var(--bone); }
 .was { width: 38px; height: 38px; flex: none; } .pickable .was img, .was b { width: 100%; height: 100%; aspect-ratio: 1; } .was b { display: grid; place-items: center; border-radius: 5px; background: var(--edge); font-size: .9rem; } .past .was { opacity: .5; }
 .got { position: relative; flex: none; } .got img { width: 34px; }
 .got b { position: absolute; right: -4px; bottom: -4px; min-width: 21px; padding: 0 5px; border-radius: 99px; background: var(--hot); color: var(--ink); font-size: .78rem; line-height: 21px; text-align: center; }
+.pickable .got { overflow: hidden; border-radius: 5px; } .pickable .got b { inset: auto 0 0; min-width: 0; padding: 0; border-top: 2px solid #4a4016; border-radius: 0; } /* small, but its number is as wide as the picture */
+.pickable, .slots .got { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } .pickable .got, .slots .got { cursor: grab; }
+.slots .got { padding: 0; border: 0; background: none; } .slots .got img { width: 48px; } .slots.many .got img { width: 40px; } .slots .got span { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #0f1014cc; color: var(--bone); } .slots .got svg { width: 15px; height: 15px; fill: currentColor; } .slots .got:hover span { background: var(--hot); color: var(--ink); }
+.pickable .day.over, .pickable .day.over:hover { background: #80701f; box-shadow: inset 0 0 0 3px var(--hot), 0 0 0 3px var(--hot); } .got[data-up] { opacity: .35; } [data-carry], [data-carry] * { cursor: grabbing !important; -webkit-user-select: none !important; user-select: none !important; }
+.lifted { position: fixed; z-index: 60; left: -26px; top: -46px; width: 52px; border-radius: 7px; background: var(--raise); box-shadow: 0 0 0 3px var(--hot), 0 14px 34px #000c; pointer-events: none; animation: lift .14s; } .lifted[data-finger] { top: -104px; } .lifted img { display: block; width: 100%; aspect-ratio: 9/16; object-fit: cover; border-radius: 7px; } @keyframes lift { from { scale: .6; } }
+#watch { width: min(420px, calc(100vw - 24px)); } #watch > .in { gap: 14px; } #w-card { width: min(100%, calc((100dvh - 200px) * 9 / 16)); justify-self: center; } #w-say:empty { display: none; }
 .slots { display: grid; grid-template-columns: minmax(0, 1fr); } .slots li { display: flex; align-items: center; gap: 14px; padding: 9px 0; border-top: 1px solid var(--raise); } .slots li:first-child { border-top: 0; }
 .slots input[type=date] { width: 164px; } .slots input[type=time], #p-time { width: 142px; }
-.slots.many { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 0 26px; } .slots.many li { flex-wrap: wrap; gap: 4px 10px; } .slots.many li:nth-child(2) { border-top: 0; } .slots.many input { flex: 1; width: auto; min-width: 0; padding-inline: 10px; } .slots.many .grow { order: 1; flex: 1 0 100%; padding-left: 46px; } .slots.many .cut { display: none; } /* a month of them: the picture and its number say enough */ .slots [data-off] .got { opacity: .45; }
-#p-said { flex-wrap: nowrap; min-height: 34px; } #p-said .link, #p-hint .link { flex: none; }
+.slots.many { grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 0 26px; } .slots.many li { flex-wrap: wrap; gap: 4px 10px; } .slots.many li:nth-child(2) { border-top: 0; } .slots.many input { flex: 1; width: auto; min-width: 0; padding-inline: 10px; } .slots.many .grow { order: 1; flex: 1 0 100%; padding-left: 46px; } .slots.many .cut { display: none; } /* a month of them: the picture and its number say enough */ .slots [data-off] .got img { opacity: .45; }
+#p-said, #p-hint { flex-wrap: nowrap; min-height: 34px; } #p-said .link, #p-hint .link { flex: none; }
 #p-turn { gap: 4px; flex-wrap: nowrap; } #p-turn h3 { min-width: 9.2em; text-align: center; } #p-turn .btn { background: none; } #p-turn .btn:hover:enabled { background: var(--raise); }
 #p-times { gap: 4px 22px; } #p-times .row { gap: 4px 12px; } .by { white-space: nowrap; } .by input[type=number] { width: 74px; min-height: 42px; padding: 6px 8px; text-align: center; font-weight: 650; }
 .when { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 14px; }
@@ -600,8 +606,8 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   .title { grid-template-columns: minmax(0, 1fr); } #m-bar { width: 100%; } .song .word { display: none; }
   #m-beat .btn.big { flex: 1 1 auto; padding-inline: 16px; } .lights { width: 100%; } .lights i { flex: 1; }
   .trio { grid-template-columns: minmax(0, 1fr); } #c-mixrow { flex: 1 1 100%; } .headrow .row { flex-wrap: nowrap; } #cal-check .word { display: none; }
-  .slots li { flex-wrap: wrap; } .slots .grow { flex-basis: 60%; } .slots input[type=date] { flex: 1.3; } .slots input[type=time] { flex: 1; }
-  .pickable .day { flex-direction: column; min-height: 68px; } .pickable .in { justify-content: center; } .pickable .day { align-items: stretch; } .was { width: 34px; height: 34px; } .pickable .in:not([data-n="1"]) { grid-template-columns: repeat(2, minmax(0, 20px)); gap: 2px; } .in:not([data-n="1"]) .was b { font-size: .7rem; } .in:not([data-n="1"]) .got b { min-width: 17px; padding: 0 4px; font-size: .7rem; line-height: 17px; } #p-said { min-height: 50px; } .pickable .got img { width: 20px; } .by { white-space: normal; }
+  .slots li { flex-wrap: wrap; } .slots .grow { flex-basis: 60%; } .slots input[type=date] { flex: 1.3; } .slots input[type=time] { flex: 1; } .slots.many li { gap: 4px 8px; } .slots.many input[type=date] { flex: 1.1; }
+  .pickable .day { flex-direction: column; min-height: 78px; } .pickable .in { justify-content: center; } .pickable .day { align-items: stretch; } .was { width: 34px; height: 34px; } .pickable .in:not([data-n="1"]) { grid-template-columns: repeat(2, minmax(0, 20px)); gap: 2px; } .in:not([data-n="1"]) .was b { font-size: .7rem; } .pickable .got img { width: 32px; aspect-ratio: 4/5; } .pickable .in:not([data-n="1"]) .got img { aspect-ratio: 1/2; } .pickable .in:is([data-n="3"], [data-n="4"]) .got img { aspect-ratio: 2/3; } .pickable .got b { font-size: .74rem; line-height: 16px; } #p-said, #p-hint { min-height: 50px; } .by { white-space: normal; }
   footer .grow { flex-basis: 100%; }
   .dock .btn { flex: 1 1 auto; } .dock .grow { flex: 0 0 auto; } #pick .dock .grow { flex: 1 0 100%; } #r-dock { gap: 6px; } #r-dock .grow { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 14px; }
   .day { min-height: 56px; padding: 3px; align-items: center; gap: 2px; } .day .n { align-self: center; text-align: center; padding: 0 2px; }
@@ -609,6 +615,10 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
   .days, .dow { gap: 4px; }
   .win .end .btn { flex: 1 1 auto; }
 }
+@media (max-width: 680px) { /* day and time next to the picture: a shorter list, so a day is not far to drag to */
+  .slots:not(.many) li { display: grid; grid-template-columns: auto minmax(0, 1.1fr) minmax(0, 1fr); gap: 6px 8px; } .slots:not(.many) .got { grid-row: span 2; margin-right: 4px; } .slots:not(.many) .got img { width: 50px; } .slots:not(.many) .grow { grid-column: span 2; } .slots input[type] { width: auto; min-width: 0; padding-inline: 7px; }
+}
+@media (max-width: 399px) { .slots input::-webkit-calendar-picker-indicator { display: none; } /* a press anywhere opens the clock, and PM needs the room */ #p-said { min-height: 75px; } .pickable .n { padding: 0; letter-spacing: -.04em; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001s !important; animation-iteration-count: 1 !important; transition: none !important; scroll-behavior: auto !important; }
   .bar.idle > i { width: 100%; opacity: .5; }
@@ -1006,7 +1016,7 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
               <div class="tight">
                 <div class="row between" id="p-said"><p id="p-count" role="status"></p><button type="button" class="link small" id="p-free">Next free days</button></div>
                 <div><div class="dow" id="p-dow" aria-hidden="true"></div><div class="days pickable" id="p-days" role="group" aria-label="Days to post on"></div></div>
-                <div class="row between" id="p-hint" style="min-height:34px;flex-wrap:nowrap"><p class="small dim">Press a day twice for two videos on it.</p><button type="button" class="link small" id="p-undo">Undo</button></div>
+                <div class="row between" id="p-hint"><p class="small dim"></p><button type="button" class="link small" id="p-undo">Undo</button></div>
               </div>
               <div class="row between" id="p-times"><label class="row" id="p-time-l"><span class="label">Time for all</span><input type="time" id="p-time"></label>
                 <div class="row"><p><label for="p-vary">Vary the time a little,</label> <label class="by">by up to <input type="number" id="p-by" min="1" max="180" step="1" inputmode="numeric"> minutes</label></p><span class="sw"><input type="checkbox" id="p-vary"></span></div></div>
@@ -1072,6 +1082,12 @@ main > #review:has(> #r-edit:not([hidden])) { flex: 1; min-height: 0; grid-templ
 </footer>
 
 <dialog class="win" id="ask" aria-labelledby="ask-h" aria-describedby="ask-t"><div class="in"><h2 id="ask-h"></h2><p id="ask-t"></p><div class="end"><button class="btn" id="ask-no"></button><button class="btn" id="ask-yes"></button></div></div></dialog>
+
+<dialog class="win" id="watch" aria-labelledby="w-h"><div class="in">
+  <div class="headrow"><div class="grow"><h2 id="w-h"></h2><p class="small dim cut" id="w-name"></p></div><button class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="vid" id="w-card" data-err><div class="stamp"><div class="media"><img alt=""><div class="line"></div><button class="play" id="w-play" aria-label="Play" autofocus><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span></button></div></div></div>
+  <p class="small" id="w-say" role="status"></p>
+</div></dialog>
 
 <dialog class="win" id="info" aria-labelledby="info-h"><form class="in" data-err novalidate>
   <div class="headrow"><h2 id="info-h">Song details</h2><button type="button" class="btn icon quiet" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -2117,20 +2133,20 @@ function stopVideos() {
   if (playing) { playing.el.pause(); playing.el.remove(); playing.card.removeAttribute('data-on'); playing.card.querySelector('.line').style.width = '0'; playing.card.querySelector('.play use').setAttribute('href', '#i-play'); playing = null; }
   editor.stop();
 }
-function playCard(card, id) {
+function playCard(card, id, { film, sorry } = {}) { // film: another file than the finished one. It lacks things, so it does not count as watched
   if (playing?.id === id) {
     const { el } = playing, use = card.querySelector('.play use');
     if (el.paused) { el.play(); card.dataset.on = ''; use.setAttribute('href', '#i-pause'); } else { el.pause(); card.removeAttribute('data-on'); use.setAttribute('href', '#i-play'); }
     return;
   }
   stopVideos();
-  const v = videoOf(id), el = h('video', { src: `/api/videos/${id}/file?v=${version(v)}`, playsinline: true });
+  const v = videoOf(id), el = h('video', { src: film || `/api/videos/${id}/file?v=${version(v)}`, playsinline: true });
   playing = { id, el, card };
   card.dataset.on = ''; card.querySelector('.play use').setAttribute('href', '#i-pause'); clearError(card.querySelector('.play'));
-  el.ontimeupdate = () => { card.querySelector('.line').style.width = (el.currentTime / el.duration || 0) * 100 + '%'; watching(v, el); };
+  el.ontimeupdate = () => { card.querySelector('.line').style.width = (el.currentTime / el.duration || 0) * 100 + '%'; if (!film) watching(v, el); };
   el.onended = stopVideos;
-  el.onerror = () => { stopVideos(); complain(card.querySelector('.play'), "This video won't play. Press New version to make it again."); };
-  card.querySelector('.media img').after(el); el.play().catch(() => {});
+  el.onerror = () => { stopVideos(); complain(card.querySelector('.play'), sorry || "This video won't play. Press New version to make it again."); };
+  card.querySelector('.media img').after(el); el.play().catch(() => { if (playing?.el === el) { card.removeAttribute('data-on'); card.querySelector('.play use').setAttribute('href', '#i-play'); } }); // Safari wants another press for the sound
 }
 function makeCard(video) {
   const id = video.id;
@@ -3734,9 +3750,9 @@ function walk(id, turnTo, earliest = () => '') {
 
 /* ---------- where and when ---------- */
 // only: the videos this is about, and about: those that "when" was said for. videos and plan: what the answers and the tick were given for. places: what was connected then. shown: what the button sends.
-// slots: the day of each video, n = in which order they were pressed, late = its time when it is today and the usual time has gone by. times: a time that only one video has. mine: the person picked the days.
+// slots: the day of each video, n = in which order they were pressed, late = its time when it is today and the usual time has gone by. times: a time that only one video has. mine: the person picked the days. placed: one of them for a certain video, so the videos keep their days from then on.
 // slow: the videos that were still being made when this page came up. month: the one that is turned to, null = where the first video is. wish: a day that was pressed in the Calendar, and the videos it is for, once there are any.
-const P = { when: null, only: null, slow: '', ...saved('postman.post', { on: null, known: null, time: '18:00', vary: 15, by: 15, from: '' }), slots: {}, times: {}, n: 0, mine: false, month: null, stop: '', said: '', past: [], wish: null, videos: '', plan: '', about: '', places: '', changed: false, shown: null, byHand: false, ticked: '' };
+const P = { when: null, only: null, slow: '', ...saved('postman.post', { on: null, known: null, time: '18:00', vary: 15, by: 15, from: '' }), slots: {}, times: {}, n: 0, mine: false, placed: false, month: null, stop: '', said: '', past: [], wish: null, videos: '', plan: '', about: '', places: '', changed: false, shown: null, byHand: false, ticked: '' };
 const minutes = vary => vary === true ? 15 : Number(vary); // before 1.2 it was only on or off
 P.vary = minutes(P.vary);
 const keepP = () => save('postman.post', { on: P.on, known: P.known, time: P.time || '18:00', vary: P.vary, by: P.by, from: P.from });
@@ -3806,23 +3822,35 @@ function nextFree(count, places, given) { // given: the days that other videos h
   const posts = day => taken.filter(d => d === day).length, near = Array.from({ length: 28 }, (_, i) => daysOn(today, i + 1));
   return [near.reduce((a, b) => posts(b) < posts(a) ? b : a), ...days.slice(1)];
 }
-// The first press starts a fresh choice. After that every press puts one video on that day, also when it has one already. When no
-// video is left, the one whose day was picked the longest ago moves there: so pressing the days you want always ends with exactly those.
+// Every press puts one more video on that day: the first one that has no day, or else the first one that is on another day. When all of them are there, one more press takes them off.
+// So with three videos a day goes 1, 2, 3, none, wherever they were. The days the program picked go with the first press.
 function pressDay(day) {
-  const list = todo(), one = list.length === 1; P.said = ''; P.stop = day;
-  if (dayOver(day)) { P.said = day === dayKey(new Date()) ? 'Today is almost over. Pick a later day.' : 'That day has gone by. Pick a later one.'; return paint(); }
-  P.month ||= shownMonth(list); // the page stays where it is
-  const inOrder = list.every((v, i) => !i || !dayOf(v) || dayOf(list[i - 1]) && dayOf(list[i - 1]) <= dayOf(v)), before = { mine: P.mine, slots: { ...P.slots } }, on = d => list.filter(v => dayOf(v) === d).length;
-  if (!P.mine) { for (const v of list) P.slots[v.id] = { day: '' }; P.mine = true; }
-  const v = one ? list[0] : list.find(v => !dayOf(v)) || list.filter(v => dayOf(v) !== day).sort((a, b) => P.slots[a.id].n - P.slots[b.id].n)[0], old = v && dayOf(v);
-  if (!v) { P.said = `All ${list.length} videos are on ${asShort(fromKey(day))}.`; return paint(); }
-  P.slots[v.id] = slotOn(day); P.past.push(before);
-  if (old && !one) P.said = on(day) === 1 && !on(old) ? `${asShort(fromKey(day))} instead of ${asShort(fromKey(old))}.` : `${asShort(fromKey(day))} has ${plural(on(day), 'video')} now, ${asShort(fromKey(old))} has ${on(old) || 'none'}.`;
-  if (inOrder) { // the first video goes out first, unless the person wanted it another way
-    const slots = list.map(v => P.slots[v.id]).filter(s => s.day).sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.n - b.n);
-    list.forEach((v, i) => { P.slots[v.id] = slots[i] || { day: '' }; });
+  const list = todo(), one = list.length === 1, name = asShort(fromKey(day)), on = d => list.filter(v => dayOf(v) === d).length; if (tooLate(day)) return;
+  P.month ||= shownMonth(list); /* the page stays where it is */ if (!list.some(dayOf)) P.placed = false;
+  const before = asItWas(), off = on(day) === list.length, inOrder = !P.placed && list.every((v, i) => !i || !dayOf(v) || dayOf(list[i - 1]) && dayOf(list[i - 1]) <= dayOf(v));
+  if (off || !P.mine) { for (const v of list) P.slots[v.id] = { day: '' }; P.mine = true; P.placed = false; }
+  if (off) P.said = `Taken off ${name}. Press a day to ${one ? 'put it there' : 'start again'}.`;
+  else {
+    const v = list.find(v => !dayOf(v)) || list.find(v => dayOf(v) !== day), old = dayOf(v); P.slots[v.id] = slotOn(day);
+    if (!one && on(day) === list.length) P.said = `All ${list.length} are on ${name}. Press again to take them off.`; // short: with a third line the days would move away under the finger
+    else if (old && !one) P.said = on(day) === 1 && !on(old) ? `${name} instead of ${asShort(fromKey(old))}.` : `${name} has ${plural(on(day), 'video')} now, ${asShort(fromKey(old))} has ${on(old) || 'none'}.`;
+    if (inOrder) { // the first video goes out first, unless the person wanted it another way
+      const slots = list.map(v => P.slots[v.id]).filter(s => s.day).sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.n - b.n);
+      list.forEach((v, i) => { P.slots[v.id] = slots[i] || { day: '' }; });
+    }
   }
-  clearError($('p-go')); byHand();
+  P.past.push(before); clearError($('p-go')); byHand();
+}
+const asItWas = () => ({ mine: P.mine, placed: P.placed, slots: { ...P.slots } }); // for Undo
+function tooLate(day) { // and says so
+  const late = dayOver(day); P.stop = day; P.said = !late ? '' : day === dayKey(new Date()) ? 'Today is almost over. Pick a later day.' : 'That day has gone by. Pick a later one.';
+  if (late) paint(); return late;
+}
+// This video on that day. The others stay where they are, also the ones that the program put there.
+function giveDay(id, day) {
+  const list = todo(), v = list.find(v => v.id === id); if (!v || dayOf(v) === day || tooLate(day)) return;
+  P.month ||= shownMonth(list); P.past.push(asItWas()); P.mine = P.placed = true; P.slots[id] = slotOn(day);
+  P.said = `${list.length === 1 ? 'Your video' : `Video ${list.indexOf(v) + 1}`} is on ${asShort(fromKey(day))} now.`; clearError($('p-go')); byHand();
 }
 const shownMonth = list => P.month || monthsOn(fromKey(list.map(dayOf).filter(Boolean).sort()[0] || dayKey(new Date())), 0);
 function cleanAnswers() { // they belong to these videos on this account only
@@ -3839,7 +3867,7 @@ function paintPost() {
   const list = todo(), one = list.length === 1, picked = chosen(), wish = wished();
   if (P.about !== String(P.only)) { // "right now", and the days, were said about other videos
     P.about = String(P.only); P.when = null; P.said = ''; P.past = [];
-    if (!P.only.some(id => P.slots[id])) { P.mine = false; P.slots = {}; P.times = {}; P.month = null; }
+    if (!P.only.some(id => P.slots[id])) { P.mine = P.placed = false; P.slots = {}; P.times = {}; P.month = null; }
   }
   // What is left of a month was never meant to go out this minute, so "now" comes first only for a video made on its own.
   if (!P.when) P.when = one && !wish && S.videos.filter(v => v.batch_id === list[0].batch_id).length === 1 ? S.settings.last_post?.when || 'now' : 'schedule';
@@ -3895,8 +3923,9 @@ function paintPost() {
 function paintDays(list, places) {
   const one = list.length === 1, left = list.filter(v => !dayOf(v)).length, month = shownMonth(list);
   txt($('p-month'), asMonth(month)); $('p-prev').disabled = month <= new Date(); show($('p-free'), P.mine); if (!P.mine) P.past = []; show($('p-hint'), !one); show($('p-undo'), P.past.length);
+  txt($('p-hint').firstChild, `Press a day to add a video.${left < list.length ? ' Hold a video and drag it to another day.' : ''}`);
   txt($('p-count'), P.said || (!P.mine ? wished() ? `${asShort(fromKey(wished()))}, as you picked${one ? '. Press another day to change it.' : ', and free days for the rest. Press other days if you like.'}` : one ? 'The next free day. Press another one to change it.' : `The next ${list.length} free days. Press other days if you like.`
-    : left === list.length ? `Pick ${plural(left, 'day')}.` : left ? `Pick ${left === 1 ? '1 more day' : `${left} more days`}, or leave ${left === 1 ? 'one' : left} in Review.` : one ? 'Press another day to change it.' : 'Every video has a day. Press another to swap.'));
+    : left === list.length ? `Pick ${plural(left, 'day')}.` : left ? `Pick ${left === 1 ? '1 more day' : `${left} more days`}, or leave ${left === 1 ? 'one' : left} in Review.` : one ? 'Press another day to change it.' : 'Every video has a day.'));
   paintMonth('p', month, P.stop || list.map(dayOf).filter(Boolean).sort()[0], key => h('div', { class: 'day', 'data-day': key, onclick: () => pressDay(key) }, h('button', { type: 'button', class: 'n' }, key.endsWith('-01') ? fmt({ day: 'numeric', month: 'short' })(fromKey(key)) : fromKey(key).getDate()), h('div', { class: 'in', 'aria-hidden': 'true' })), (el, key, today) => {
     const mine = list.filter(v => dayOf(v) === key), there = groups(key).filter(g => g.posts.some(post.active)), no = v => list.indexOf(v) + 1;
     // What is there already is its song's album art, once for each song: so the songs can be spread over the days.
@@ -3904,7 +3933,7 @@ function paintDays(list, places) {
     const few = (all, id) => all.length > 4 ? [...all.slice(0, 3), { id, more: `+${all.length - 3}` }] : all, pics = [...few(songs, 'songs'), ...few(mine.map(v => ({ id: v.id, v, no: no(v) })), 'mine')];
     attr(el.lastChild, 'data-n', pics.length);
     sync(el.lastChild, pics, x => `${x.id} ${!!x.no}`,
-      x => h('span', { class: x.no ? 'got' : 'was' }, h('img', { alt: '' }), h('b')), (pic, x) => {
+      x => h('span', { class: x.no ? 'got' : 'was', 'data-id': x.no && x.id }, h('img', { alt: '' }), h('b')), (pic, x) => {
         const [img, b] = pic.children; if (x.no) { putThumb(img, x.v); txt(b, x.no); return show(b, !one); }
         const url = x.s?.has_cover && `/api/songs/${x.s.id}/cover?v=${artTurn}`, some = url || !x.s && x.v; attr(pic, 'title', x.s?.title);
         if (url) { if (img.getAttribute('src') !== url) img.src = url; } else if (some) putThumb(img, x.v); // the song was deleted, its video is still there
@@ -3919,13 +3948,13 @@ function paintDays(list, places) {
   $('p-rows').classList.toggle('many', list.length > 4);
   sync($('p-rows'), list, v => v.id, v => {
     // Safari's engine says "change" only when the box is left, so without "input" a typed day would not count yet.
-    const day = e => change(v, () => { P.month ||= shownMonth(todo()); P.mine = true; const key = /^\d{4}-/.test(e.target.value) ? e.target.value : ''; /* a year with six digits is a slip */ P.slots[v.id] = key ? slotOn(key) : { day: '' }; const d = fromKey(key || '0-1-1'); if (Math.abs(d - Date.now()) < 730 * 864e5) P.month = monthsOn(d, 0); });
+    const day = e => change(v, () => { P.month ||= shownMonth(todo()); P.mine = P.placed = true; const key = /^\d{4}-/.test(e.target.value) ? e.target.value : ''; /* a year with six digits is a slip */ P.slots[v.id] = key ? slotOn(key) : { day: '' }; const d = fromKey(key || '0-1-1'); if (Math.abs(d - Date.now()) < 730 * 864e5) P.month = monthsOn(d, 0); });
     const time = e => change(v, () => { if (todo().length > 1) { delete P.times[v.id]; if (timeOf(v) !== e.target.value) P.times[v.id] = e.target.value; return; } P.time = e.target.value; P.slots[v.id].late = ''; delete P.times[v.id]; if (timeOf(v) !== e.target.value) P.times[v.id] = e.target.value; keepP(); });
-    return h('li', {}, h('span', { class: 'got' }, h('img', { alt: '' }), h('b')), h('div', { class: 'grow' }, h('p', { class: 'cut' }), h('p', { class: 'small', role: 'status' })),
+    return h('li', {}, h('button', { type: 'button', class: 'got', 'data-id': v.id, onclick: () => cinema.open(v.id) }, h('img', { alt: '' }), h('span', {}, icon('play')), h('b')), h('div', { class: 'grow' }, h('p', { class: 'cut' }), h('p', { class: 'small', role: 'status' })),
       h('input', { type: 'date', max: '9999-12-31', oninput: day, onchange: day }), h('input', { type: 'time', oninput: time, onchange: time }));
   }, (li, v) => {
     const i = list.indexOf(v) + 1, [pic, words, date, time] = li.children, at = startOf(v), what = one ? 'the video' : `video ${i}`;
-    putThumb(pic.firstChild, v); txt(pic.lastChild, i); show(pic.lastChild, !one); txt(words.firstChild, nameOf(v)); attr(pic, 'title', nameOf(v));
+    putThumb(pic.firstChild, v); txt(pic.lastChild, i); show(pic.lastChild, !one); txt(words.firstChild, nameOf(v)); attr(pic, 'title', nameOf(v)); attr(pic, 'aria-label', `Play ${what}`);
     // Written only when it differs, and not while it has the cursor: writing it makes the box forget the digits being typed.
     for (const [box, value, name] of [[date, dayOf(v), 'Day'], [time, timeOf(v), 'Time']]) { attr(box, 'aria-label', `${name} of ${what}`); if ((!P.mine && box === date || document.activeElement !== box) && box.value !== value) box.value = value; }
     attr(date, 'min', dayKey(new Date()));
@@ -3934,6 +3963,67 @@ function paintDays(list, places) {
   });
   $('p-vary').checked = P.vary > 0; if (document.activeElement !== $('p-by')) $('p-by').value = P.by;
 }
+// A video can be held and dragged to another day, from a day or from the list. A finger rests on it for a moment first: a swipe still moves the page, and a short press still counts for the day. A mouse takes it along at once.
+// carry: the video, and where the finger is. ghost: the picture that follows the finger, once it is picked up. carried: it was dragged, so letting go is no press on what lies there.
+const HOLD = 250; let carry = null, carried = false;
+function takeHold(e) {
+  carried = false; if (carry) { if (!carry.ghost) putDown(); return; } // a second finger: that is no holding
+  const from = e.target.closest('.day, .got'), { clientX: x, clientY: y, pointerId: no } = e, finger = e.pointerType !== 'mouse'; if (e.button || !from) return;
+  const far = pic => { const r = pic.getBoundingClientRect(); return Math.hypot(x - r.left - r.width / 2, y - r.top - r.height / 2); }; // the pictures on a day are small: the nearest one counts
+  const pic = from.dataset.id ? from : all('.got', from).sort((a, b) => far(a) - far(b))[0]; if (!pic) return;
+  carry = { id: pic.dataset.id, pic, no, finger, x, y, from: { x, y }, far: 0, wait: finger && setTimeout(takeUp, HOLD) };
+}
+function takeUp() {
+  const [img, no] = ['img', 'b'].map(what => carry.pic.querySelector(what)); navigator.vibrate?.(10); attr(document.documentElement, 'data-carry', true);
+  carry.ghost = h('div', { class: 'got lifted', 'data-finger': carry.finger, 'aria-hidden': 'true' }, h('img', { alt: '', src: img.getAttribute('src') }), !no.hidden && h('b', {}, no.textContent));
+  for (const pic of all('.got', $('p-sched'))) attr(pic, 'data-up', pic.dataset.id === carry.id); document.body.append(carry.ghost); goAlong(0);
+}
+function dayBelow() { // the day below the finger, and it lights up
+  const day = document.elementFromPoint(carry.x, carry.y)?.closest('#p-days .day'); for (const el of all('.day', $('p-days'))) el.classList.toggle('over', el === day && !dayOver(day.dataset.day));
+  return day?.dataset.day;
+}
+function goAlong(before) { // in every frame: near the edge the page moves on below a finger that rests
+  if (!carry?.ghost) return; const { x, y, from, ghost } = carry, EDGE = 90, top = document.querySelector('header.top').getBoundingClientRect().bottom;
+  ghost.style.translate = `${x}px ${y}px`; const push = y < from.y - 10 ? Math.min(0, y - top - EDGE) : y > from.y + 10 ? Math.max(0, y - innerHeight + EDGE) : 0; // where it was picked up it stays, also at the edge
+  requestAnimationFrame(now => { if (push && before) scrollBy(0, Math.max(-1, Math.min(1, push / EDGE)) * 0.6 * Math.min(50, now - before)); goAlong(now); }); dayBelow();
+}
+function putDown(there) {
+  const { id, wait, ghost, far, finger } = carry, day = ghost && there && dayBelow(); clearTimeout(wait); carry = null; if (!ghost) return;
+  ghost.remove(); attr(document.documentElement, 'data-carry', null); for (const el of all('[data-up], .over', $('p-sched'))) { attr(el, 'data-up', null); el.classList.remove('over'); }
+  carried = !finger || far > 10; if (carried && day) giveDay(id, day); // held for a moment and never moved is only a slow press
+}
+addEventListener('pointermove', e => {
+  if (carry?.no !== e.pointerId) return; carry.x = e.clientX; carry.y = e.clientY; carry.far = Math.max(carry.far, Math.hypot(carry.x - carry.from.x, carry.y - carry.from.y));
+  if (!carry.ghost && carry.far > (carry.finger ? 10 : 5)) { if (carry.finger) putDown(); else takeUp(); }
+});
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, e => { if (carry?.no === e.pointerId) putDown(type === 'pointerup'); });
+for (const box of [$('p-days'), $('p-rows')]) {
+  box.addEventListener('pointerdown', takeHold); box.addEventListener('dragstart', e => e.preventDefault()); box.addEventListener('contextmenu', e => { if (carry) e.preventDefault(); });
+  box.addEventListener('touchmove', e => { if (carry?.ghost && e.cancelable) e.preventDefault(); }, { passive: false }); // or the page would scroll, and take the finger away from here
+  box.addEventListener('click', e => { if (carried && e.detail) { carried = false; e.stopPropagation(); } }, true);
+}
+// A press on a picture in the list plays that video, big and with sound: which one was it? While it is being finished the film of the editor does, which has no words on it.
+const cinema = {
+  id: null, timer: 0,
+  open(id) {
+    const v = videoOf(id), no = todo().indexOf(v) + 1, one = todo().length === 1, img = $('w-card').querySelector('img'); if (!v) return;
+    this.id = id; txt($('w-h'), one ? 'Your video' : `Video ${no}`); txt($('w-name'), nameOf(v)); txt($('w-say'), ''); clearError($('w-play'));
+    img.removeAttribute('src'); img.thumb = null; putThumb(img, v); $('watch').showModal(); drawNext(); this.play();
+  },
+  async play() {
+    const { id } = this, v = videoOf(id), card = $('w-card'), say = $('w-say'); clearTimeout(this.timer);
+    if (playing?.card === card) return playCard(card, id); // on, or stop for a moment
+    if (!whole(v)) return $('watch').close(); if (v.status === 'ready') { txt(say, ''); return playCard(card, id, { sorry: "This video won't play. Go back to the videos and press New version." }); }
+    txt(say, 'Still being finished. It starts in a moment.');
+    const { film } = await call('GET', `/api/videos/${id}/edit`).catch(() => ({})); if (this.id !== id || playing) return;
+    if (film?.state === 'making') { this.timer = setTimeout(() => this.play(), 1000); return; }
+    if (film?.state !== 'ready') return txt(say, 'Still being finished. Try again in a moment.');
+    txt(say, 'Still being finished, so its words are not on it yet.'); playCard(card, id, { film: `/api/videos/${id}/edit/film?key=${encodeURIComponent(film.key)}`, sorry: 'Try again in a moment.' });
+  },
+};
+$('w-play').onclick = () => cinema.play();
+$('watch').addEventListener('click', e => { if (e.target === e.currentTarget) e.target.close(); }); // beside it
+$('watch').addEventListener('close', () => { cinema.id = null; clearTimeout(cinema.timer); stopVideos(); });
 // The first thing still missing, in words, and where to fix it.
 function missing() {
   const tt = chosen().includes('tiktok');
@@ -3955,7 +4045,7 @@ walk('p', (month, day) => { P.month = month; P.stop = day; paint(); }, () => day
 const turnDays = by => { P.month = monthsOn(shownMonth(todo()), by); P.stop = ''; paint(); };
 $('p-prev').onclick = () => turnDays(-1); $('p-next').onclick = () => turnDays(1);
 $('p-undo').onclick = () => { const was = P.past.pop(); Object.assign(P, was, { said: '' }); clearError($('p-go')); byHand(); if (!P.past.length) $('p-days').querySelector('[tabindex="0"]').focus({ preventScroll: true }); };
-$('p-free').onclick = () => { P.mine = false; P.past = []; P.month = null; P.said = P.stop = ''; clearError($('p-go')); byHand(); $('p-days').querySelector('[tabindex="0"]').focus(); };
+$('p-free').onclick = () => { P.mine = P.placed = false; P.past = []; P.month = null; P.said = P.stop = ''; clearError($('p-go')); byHand(); $('p-days').querySelector('[tabindex="0"]').focus(); };
 $('p-time').oninput = $('p-time').onchange = e => { P.time = e.target.value; for (const s of Object.values(P.slots)) s.late = ''; keepP(); clearError($('p-go')); byHand(); };
 $('p-vary').onchange = e => { P.vary = e.target.checked ? P.by : 0; keepP(); byHand(); };
 $('p-by').oninput = e => { const n = Math.round(Number(e.target.value)); if (n >= 1) { P.vary = P.by = Math.min(LONGEST, n); keepP(); byHand(); } };
