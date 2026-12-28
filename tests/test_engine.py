@@ -1451,9 +1451,6 @@ def test_approval_needs_everything(app):
     app.world.checks["tiktok"] = {"ok": False, "name": "", "detail": "TikTok is not connected yet."}
     app.engine.check_connections()
     assert "TikTok is not connected yet. Open Connections" in refuse()
-    app.parts.render_gate = threading.Event()
-    app.ok("POST", f"/api/videos/{video}/remix")
-    assert "still being made" in refuse(platforms=["instagram"])
     assert app.state()["posts"] == [] and not app.world.sent
 
 
@@ -3054,6 +3051,241 @@ def test_too_close_or_too_late(start):
     assert "time went by" in app.wait_post(late, "failed")["detail"]
     app.ok("POST", f"/api/posts/{late}/retry")
     app.wait_post(late, "posted")
+
+
+# ---------------------------------------------------------------- a post for a video that is still being made
+
+
+def being_made(app, count=1, **request):
+    """Videos with all their cuts, held where only the finished files are missing. Open app.parts.render_gate to go on."""
+    app.parts.render_gate = threading.Event()
+    videos = app.videos(count, wait=False, **request)
+    until(lambda: app.state()["jobs"]["rendering"] and all(app.video(v)["planned"] for v in videos), what="the cuts")
+    return videos
+
+
+def test_a_post_waits_for_its_video(app):
+    """It can be approved while the file is still being made. It goes out by itself, once, and holds nobody else up."""
+    (done,) = app.videos(1)
+    (video,) = being_made(app)
+    posts = app.approve([video], ["instagram", "youtube"])
+    assert {(p["status"], p["when"]) for p in posts} == {("approved", None)}
+    (other,) = app.approve([done], ["instagram"])  # approved later, and there already
+    app.wait_post(other["id"], "posted")
+    time.sleep(.1)
+    assert {app.post(p["id"])["status"] for p in posts} == {"approved"} and len(app.world.sent) == 1
+    assert app.state()["jobs"]["sending"] == 2 and app.no("POST", "/api/quit", {}, status=409).startswith("2 posts still have to be")
+    app.parts.render_gate.set()
+    for post in posts:
+        assert app.wait_post(post["id"], "posted")["detail"] is None
+    assert Counter(app.world.made.values()) == {1: 3}
+    assert all(o.options["rev"] == 1 and Path(o.video_path).exists() for o in app.world.sent)
+
+
+def test_never_the_file_from_before_the_change(app, monkeypatch):
+    """The old file stays where it is until the new one is there. That is not what was approved."""
+    (video,) = app.videos(1)
+    app.parts.render_gate = threading.Event()
+    app.ok("PATCH", f"/api/videos/{video}", {"hook": "the new words"})
+    assert Path(app.engine.store.get("videos", video)["path"]).exists()
+    (post,) = app.approve([video], ["instagram"])
+    app.engine._wake["send"].set()
+    time.sleep(.2)
+    assert app.post(post["id"])["status"] == "approved" and not app.world.sent
+    seen, send = [], Publisher.send
+
+    def look(self, o):
+        seen.append(json.loads(Path(o.video_path).read_text())["hook"]["text"])
+        return send(self, o)
+
+    monkeypatch.setattr(Publisher, "send", look)
+    app.parts.render_gate.set()
+    app.wait_post(post["id"], "posted")
+    assert seen == ["the new words"]
+
+
+def test_what_can_not_be_approved_yet(app):
+    """Without its cuts there was nothing to watch, and what is open in the editor is not what would go out."""
+    app.parts.fetch_gate = threading.Event()
+    ask = lambda video: app.no("POST", "/api/approve", {"video_ids": [video], "platforms": ["instagram"], "when": "now", **GO}, status=409)
+    (early,) = app.videos(1, wait=False, mode="stock", term="neon")
+    until(lambda: app.parts.fetches)
+    assert not app.video(early)["planned"] and "still being made" in ask(early)
+    app.parts.render_gate = threading.Event()
+    app.parts.fetch_gate.set()
+    until(lambda: app.video(early)["planned"])
+    edit(app, early, pace="hard")
+    assert "not saved yet" in ask(early)
+    app.ok("DELETE", f"/api/videos/{early}/edit")
+    app.approve([early], ["instagram"])
+    assert "already has a post on Instagram" in ask(early)
+    for method, path, body in (("POST", "/edit", {"pace": "hard"}), ("PUT", "/cover", {"kind": "frame", "frame": 5}),
+                               ("PATCH", "", {"hook": "x"}), ("POST", "/remix", {})):
+        assert "on its way to Instagram. Cancel that post first" in app.no(method, f"/api/videos/{early}{path}", body, status=409)
+
+
+def test_the_cover_of_a_video_that_is_being_made(app):
+    """The one that was chosen goes out. A moment is taken out of the finished file, the others are there already."""
+    song = app.add_song()
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    moment, art, own, usual = videos = being_made(app, 4, song=song)
+    app.ok("PUT", f"/api/videos/{moment}/cover", {"kind": "frame", "frame": 90})
+    app.ok("PUT", f"/api/videos/{art}/cover", {"kind": "art"})
+    app.ok("POST", f"/api/videos/{own}/cover", files={"file": ("me.png", colour_png("lime"))})
+    app.approve(videos, ["youtube"], **app.on(videos, date.today() + timedelta(days=9)))
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("blue"))})  # that comes too late
+    app.parts.render_gate.set()
+    until(lambda: {p["status"] for p in app.state()["posts"]} == {"scheduled"})
+    sent = {int(Path(o.video_path).stem[-2:]): o.options["cover"] for o in app.world.sent}
+    pictures = {n: Path(c["path"]).read_bytes() for n, c in sent.items()}
+    assert (sent[1]["ms"], sent[4]["ms"]) == (3016, 416) and "ms" not in sent[2] and "ms" not in sent[3]
+    assert painted(pictures[1], app.plan(moment), 90) and painted(pictures[4], app.plan(usual), 12)
+    assert close_to((254, 0, 0))(pictures[2]) and close_to((0, 254, 0))(pictures[3])
+    assert close_to((254, 0, 0))(cover(app, art, "thumb")) and close_to((0, 254, 0))(cover(app, own, "thumb"))
+
+
+def test_a_cover_is_no_reason_to_wait(app):
+    (video,) = being_made(app)
+    (post,) = app.approve([video], ["youtube"])
+    app.parts.no_pictures = True
+    app.parts.render_gate.set()
+    app.wait_post(post["id"], "posted")
+
+
+def test_the_program_stops_between_the_video_and_its_cover(app):
+    (video,) = being_made(app)
+    (post,) = app.approve([video], ["youtube"])
+    app.engine._picture_cover = lambda video_id: None  # it is over right here
+    app.engine._due = lambda: None
+    app.parts.render_gate.set()
+    ready(app, video)
+    app.restart()
+    app.wait_post(post["id"], "posted")
+    assert painted(Path(app.world.sent[0].options["cover"]["path"]).read_bytes(), app.plan(video), 12)
+
+
+def test_a_video_that_can_not_be_made_after_all(app):
+    """Its posts say so and what helps. Nothing waits for ever, nothing goes out twice, and nobody is told again later."""
+    bad, good = being_made(app, 2, hooks=["break it", "fine"])
+    posts = {p["video_id"]: p["id"] for p in app.approve([bad, good], ["instagram"])}
+    app.parts.render_gate.set()
+    app.wait_post(posts[good], "posted")
+    failed = app.wait_post(posts[bad], "failed")
+    assert failed["detail"] == ("The video could not be made. Something went wrong while making this video. Press New version to "
+                                "try again. You find it in Review. Schedule it again after that.")
+    assert [o.video_path for o in app.world.sent if "01" in o.video_path] == []
+    assert "Press New version on it" in app.no("POST", f"/api/posts/{posts[bad]}/retry", status=409)
+    app.ok("PATCH", f"/api/videos/{bad}", {"hook": "mended"})
+    assert app.post(posts[bad])["status"] == "cancelled"  # solved, so there is nothing to nag about any more
+    assert not [a for a in app.state()["alerts"] if "did not go out" in a["text"]]
+    ready(app, bad)
+    (again,) = app.approve([bad], ["instagram"])
+    app.wait_post(again["id"], "posted")
+    assert Counter(p for _, p in app.world.made.elements()) == {"instagram": 2} and len(app.world.sent) == 2
+
+
+def test_a_little_late_goes_out_hours_late_does_not(start):
+    clock = Clock("2027-01-10T12:00:00+00:00")
+    app = start(tz=UTC, now=clock)
+    a, b, c = being_made(app, 3)
+    post = {v: app.approve([v], ["instagram"], **app.on([v], "2027-01-10", at))[0]["id"]
+            for v, at in ((a, "12:30"), (b, "13:00"), (c, "18:00"))}
+    clock.at += timedelta(hours=3, minutes=35)  # past the three hours for a, not for b
+    app.engine._wake["send"].set()
+    assert "time went by" in app.wait_post(post[a], "failed")["detail"]  # nobody has to wait for the file to hear that
+    assert {app.post(post[v])["status"] for v in (b, c)} == {"approved"} and not app.world.sent
+    app.ok("POST", f"/api/posts/{post[a]}/retry")
+    assert app.post(post[a])["status"] == "approved"
+    for _ in range(3):  # after Try again waiting does not make it late
+        clock.at += timedelta(minutes=2)
+        app.engine._wake["send"].set()
+        until(lambda: parse_iso(app.post(post[a])["when"]) >= clock.at - timedelta(minutes=1), what="staying in line")
+    app.parts.render_gate.set()
+    for v in (a, b):
+        app.wait_post(post[v], "posted")
+    app.wait_post(post[c], "scheduled")
+    whens = {o.idem_key.rsplit("-", 1)[0]: o.when for o in app.world.sent}
+    assert whens == {post[a]: None, post[b]: None, post[c]: datetime(2027, 1, 10, 18, tzinfo=UTC)}
+
+
+def test_changing_ones_mind_while_it_is_being_made(start):
+    clock = Clock("2027-01-10T12:00:00+00:00")
+    app = start(tz=UTC, now=clock)
+    cancelled, moved, deleted = being_made(app, 3)
+    post = {p["video_id"]: p["id"] for p in app.approve([cancelled, moved, deleted], ["instagram"],
+                                                       **app.on([cancelled, moved, deleted], "2027-01-12"))}
+    assert app.ok("POST", f"/api/posts/{post[cancelled]}/cancel")["status"] == "cancelled"
+    assert app.ok("POST", f"/api/posts/{post[moved]}/move", {"when": "2027-01-20T18:00"})["status"] == "approved"
+    app.ok("DELETE", f"/api/videos/{deleted}")
+    edit(app, cancelled, pace="hard")  # free again
+    app.ok("DELETE", f"/api/videos/{cancelled}/edit")
+    app.parts.render_gate.set()
+    app.wait_post(post[moved], "scheduled")
+    ready(app, cancelled)
+    time.sleep(.1)
+    assert [(o.idem_key, o.when.day) for o in app.world.sent] == [(f"{post[moved]}-1", 20)]
+    assert {app.post(post[v])["status"] for v in (cancelled, deleted)} == {"cancelled"}
+    assert len(list((app.parts.home / "Videos").glob("*.mp4"))) == 2
+
+
+def test_stopped_while_a_post_waits_for_its_video(app):
+    (video,) = being_made(app)
+    (post,) = app.approve([video], ["instagram"])
+    app.restart()
+    until(lambda: app.state()["jobs"]["rendering"] == video)
+    assert app.post(post["id"])["status"] == "approved" and not app.world.sent
+    app.parts.render_gate.set()
+    app.wait_post(post["id"], "posted")
+    assert len(app.world.sent) == 1
+
+
+def test_what_has_to_go_out_is_made_first(start):
+    app = start(tz=UTC, now=Clock("2027-01-10T12:00:00+00:00"))
+    first, second, third, fourth = being_made(app, 4, hooks=["one", "two", "three", "four"])
+    app.approve([third], ["instagram"], **app.on([third], "2027-01-13"))
+    app.approve([fourth], ["instagram"], **app.on([fourth], "2027-01-11"))
+    app.parts.render_gate.set()
+    until(lambda: len(app.parts.rendered) == 4)
+    made = [next(v for v in (first, second, third, fourth) if app.plan(v)["segments"] == p["segments"]) for p in app.parts.rendered]
+    assert made == [first, fourth, third, second]  # the first one was on already
+
+
+def test_no_dozing_off_between_the_video_and_its_post(app):
+    """A phone in a pocket sleeps the moment nobody holds it awake. Nothing would wake it up again to send the post."""
+    said = []
+
+    class Phone:
+        users, lock = 0, threading.Lock()
+
+        def __enter__(self):
+            with self.lock:
+                self.users += 1
+                if self.users == 1:
+                    said.append("up")
+
+        def __exit__(self, *_):
+            with self.lock:
+                self.users -= 1
+                if not self.users:
+                    said.append("sleep")
+
+    app.videos(1)
+    app.engine.awake = Phone()
+    (video,) = being_made(app)
+    (post,) = app.approve([video], ["instagram"])
+    until(lambda: app.engine.awake.users == 2, what="staying up for the post")
+    del said[:]
+    app.parts.render_gate.set()
+    app.wait_post(post["id"], "posted")
+    until(lambda: said == ["sleep"], what="going to sleep once, at the end")
+
+
+def test_the_bar_says_that_the_video_comes_first(app):
+    (video,) = being_made(app)
+    app.approve([video], ["instagram", "youtube"])
+    assert [a["text"] for a in app.state()["alerts"]] == ["Keep Mr. Postman open until your video is finished and uploaded: 2 posts to go."]
+    app.parts.render_gate.set()
+    until(lambda: not app.state()["alerts"])
 
 
 # ---------------------------------------------------------------- sending
