@@ -2150,9 +2150,11 @@ def placed(thing: dict, art: dict | None = None) -> dict:
         w, h = (n / 0.5 for n in text_png(thing["text"], thing["style"], thing["color"], 1.0, 0.5).size)
         x, y = (0.5, 0.5) if thing["style"] == "big_center" else (490 / 1080, (230 + h / 2) / 1920)
         if thing["pos"] in layers.ENDING:
+            w, h = w * .3, h * .3  # the program's own are lower too: one line
             side = -1 if thing["pos"] == "above" else 1
             x, y = (art["x"], art["y"] + side * (art["h"] + h * thing["size"] / 1920) / 2) if art and art["h"] else (0.5, 0.5 + side * 0.25)
-    return {"x": x if thing["x"] is None else thing["x"], "y": y if thing["y"] is None else thing["y"],
+    there = {"free": y, "half": h * thing["size"] / 3840, "rise": art["h"] / art["size"] / 2 if art else 0} if thing.get("pos") in layers.ENDING else {}
+    return {"x": x if thing["x"] is None else thing["x"], "y": y if thing["y"] is None else thing["y"], **there,
             "w": round(w * thing["size"] / 1080, 4), "h": round(h * thing["size"] / 1920, 4)}
 
 

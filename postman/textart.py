@@ -28,6 +28,7 @@ SAFE = (90, 230, 890, 1380)      # the room for the words. They stand in the mid
 COMPACT = 530                    # how tall a hook should get, unless that makes a long one too small to read
 BESIDE, FLAT = (90, 0, 890, 302), 150    # the room above and below the artwork, and how tall a text there should get in the same way
 WIDE, TALL = 1080, 1920
+AIR = 1 / 64                     # how near the edge of the picture the words at the artwork can come, as a share of it
 SS = 2                           # drawing scale
 MOST = 10e6                      # pixels of one drawing. Only huge things need more, and those get less than double size
 Image.MAX_IMAGE_PIXELS = 400_000_000  # labels ask for huge covers; Pillow's default refuses them
@@ -524,9 +525,14 @@ def stood(thing: dict, plan: dict) -> dict:
 
 
 def beside(thing: dict, plan: dict) -> dict:
-    """For the page, while the artwork is pulled or gets bigger: how high the words would be when there was no end to the
-    picture, and how near its edge their middle can come. Nothing for any other text."""
-    return dict(zip(("free", "half"), _next_to_art(thing, plan)[1:])) if thing.get("pos") in layers.ENDING else {}
+    """For the page, while the artwork is pulled or either of them gets bigger. free: how high the words would be if the picture
+    had no end. rise, half: how far the edge of the artwork is from its middle at size 1, and that of the words as they are."""
+    if thing.get("pos") not in layers.ENDING:
+        return {}
+    _, y, half = _next_to_art(thing, plan)
+    cover = plan.get("cover") or {}
+    layout, _, _ = _shape(cover, "art", plan.get("cover_path"))
+    return {"free": y, "half": half - AIR, "rise": _card_size(CARDS[layout], plan["cover_path"])[1] / 2 / TALL if layout else 0}
 
 
 def _next_to_art(thing: dict, plan: dict) -> tuple[float, float, float]:
@@ -539,7 +545,7 @@ def _next_to_art(thing: dict, plan: dict) -> tuple[float, float, float]:
     high = _card_size(CARDS[layout], path)[1] * (cover.get("size") or 1) if layout else 0
     block = _shape(thing, "text")[0]
     tall = (block.tall if block else FLAT) * (thing.get("size") or 1)
-    return x / WIDE, (y + side * (high + tall) / 2) / TALL, (tall / 2 + 30) / TALL
+    return x / WIDE, (y + side * (high + tall) / 2) / TALL, tall / 2 / TALL + AIR
 
 
 def placed(thing: dict, plan: dict, kind: str = "text") -> dict:
