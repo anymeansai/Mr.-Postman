@@ -61,6 +61,7 @@ class Phone:
     def busy(self, now): pass
     def daily(self, on): pass
     def soon(self, on): pass
+    def looking(self): return True
     def zone(self): return "Europe/Lisbon"
 
 
