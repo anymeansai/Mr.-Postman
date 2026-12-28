@@ -23,6 +23,7 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+img:not([src]) { visibility: hidden; } /* its picture comes later, and until then some browsers draw a frame around the place */
 html { background: var(--ink); scroll-padding: 90px 0 120px; }
 main > section { scroll-margin-top: 200px; } /* the address names a screen; opening one must not scroll it */
 body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; color: var(--bone); font: 400 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
@@ -1187,7 +1188,7 @@ async function run(btn, work) {
   if (btn.getAttribute('aria-busy') === 'true') return;
   clearError(btn); btn.setAttribute('aria-busy', 'true');
   try { return await work(); } catch (e) { console.info(e.message); complain(btn, e.message, e.status); }
-  finally { btn.removeAttribute('aria-busy'); }
+  finally { btn.removeAttribute('aria-busy'); drawNext(); }
 }
 const on = (id, work, type = 'click') => $(id).addEventListener(type, e => { if (type === 'submit') e.preventDefault(); run(type === 'submit' ? e.submitter || e.target : e.currentTarget, () => work(e)); });
 let toastTimer;
@@ -1344,7 +1345,7 @@ function paint() {
       : h('a', { class: 'btn', href: '#' + (VIEWS[a.action.view] ? a.action.view : 'make') }, a.action.label)),
     h('button', { class: 'btn icon quiet', 'aria-label': 'Hide this message', onclick: () => { dismissed.add(a.id); paint(); } }, icon('x'))), (el, a) => txt(el.children[1], a.text));
   txt($('foot-home'), S.home ? `Your files: ${S.home}` : '');
-  safely(paintView[view]); safely(() => editor.paint()); safely(() => guide.paint());
+  safely(paintView[view]); safely(() => editor.paint()); safely(() => guide.paint()); drawNext();
 }
 on('foot-videos', () => call('POST', '/api/open', { what: 'videos' }));
 on('foot-quit', async () => {
@@ -2031,6 +2032,20 @@ const percent = p => Math.max(4, Math.min(100, (p > 1 ? p : (p || 0) * 100)));
 const nameOf = v => v.hook || songOf(v.song_id)?.title || 'Your video';
 // The thumb shows the cover, and that can change without a new version of the file. While this version is still being made there is none yet, or it is of the one before: then it is that moment, fresh.
 const thumbUrl = v => making(v) && planned(v) && v.cover?.kind === 'frame' && !v.picture?.startsWith(`frame-${version(v)}-`) ? `/api/videos/${v.id}/frame/${v.cover.frame}?v=${version(v)}` : `/api/videos/${v.id}/thumb?v=${version(v)}.${v.picture || ''}`;
+// Such a moment is drawn when it is asked for, and that takes a while. The browser has only six lines to the program, and a phone is busy with the video already. So they come one after the other, and none begins while a button works: what is pressed never waits behind them.
+const toDraw = new Map(); let drawing = null; // a picture on the page → the address it still has to get, and the one that is on its way
+function putThumb(img, v) {
+  const url = thumbUrl(v); if (img.thumb === url) return; img.thumb = url;
+  if (url.includes('/frame/')) toDraw.set(img, url); else { toDraw.delete(img); img.src = url; }
+}
+function drawNext() { // after every look at the page, and whenever a picture or a button is done
+  if (drawing || !toDraw.size || document.querySelector('[aria-busy=true]')) return;
+  for (const img of toDraw.keys()) if (!img.isConnected) toDraw.delete(img);
+  const [img, url] = [...toDraw].find(([img]) => img.offsetParent) || []; if (!img) return; // what nobody sees waits until somebody does
+  drawing = img; toDraw.delete(img); const over = () => { if (drawing === img) drawing = null; drawNext(); };
+  for (const e of ['load', 'error']) img.addEventListener(e, over, { once: true });
+  img.loading = 'eager'; img.src = url; // a lazy one below the edge would hold up the others for ever
+}
 
 let playing = null; // the one video that is allowed to play
 function stopVideos() {
@@ -2091,6 +2106,7 @@ async function removeVideo(id) {
 }
 const whole = v => v?.status === 'ready' || making(v) && planned(v); // it has all its cuts: there is something to watch and to schedule, and the finished file is made meanwhile
 const canPost = v => whole(v) && !onCalendar(v);
+const didNotWork = n => toast(`${plural(n, 'video')} didn't work. You find ${n === 1 ? 'it' : 'them'} in Review.`);
 const todo = () => (P.only ? P.only.map(videoOf) : thisBatch()?.videos || []).filter(canPost);
 
 paintView.review = () => {
@@ -2390,7 +2406,7 @@ const editor = {
     const d = this.d; await this.keep(d);
     for (const v of only ? [] : this.ahead(d)) if (v.unsaved && v.id !== d.id) await this.saveLeft(v).catch(e => { throw new Error(`Video ${setOf(d.id).findIndex(x => x.id === v.id) + 1}: ${e.message}`); });
     if (d !== this.d) return; const list = only ? [videoOf(d.id)] : this.ahead(d), n = list.filter(v => v.status === 'failed').length; if (n === list.length) return;
-    if (n) toast(`${plural(n, 'video')} didn't work. You find ${n === 1 ? 'it' : 'them'} in Review.`);
+    if (n) didNotWork(n);
     R.batch = videoOf(d.id).batch_id; P.only = only ? [d.id] : null; go('review/post');
   },
   // The program was closed, or stopped, in the middle of a change. That is as good as going on: the next time the change is made for real.
@@ -3079,7 +3095,7 @@ const editor = {
     attr(at, 'aria-valuetext', `${(at.value / FPS).toFixed(1)} seconds in`);
     if (img.of !== v.id) { img.of = v.id; show($('cv-now'), false); show(img, false); for (const el of [img, big]) el.removeAttribute('src'); $('cv-strip').replaceChildren(); $('cv-strip').key = ''; }
     const film = d.view && d.films.has(d.view.film?.key) && !d.sending, strip = (d.view || d.why) && (ready || film) ? `${v.id} ${version(v)} ${d.view?.n || 0} ${frames}` : ''; // these little pictures are cut out of the video one by one, so not before somebody can see them
-    if (strip && $('cv-strip').key !== strip) { $('cv-strip').key = strip; $('cv-strip').replaceChildren(...Array.from({ length: 10 }, (_, i) => h('img', { alt: '', loading: 'lazy', src: `/api/videos/${v.id}/frame/${Math.floor((i + 0.5) / 10 * frames)}?v=${version(v)}.${d.view?.n || 0}`, onerror: e => { e.target.style.visibility = 'hidden'; } }))); }
+    if (strip && $('cv-strip').key !== strip) { $('cv-strip').key = strip; $('cv-strip').replaceChildren(...Array.from({ length: 10 }, () => h('img', { alt: '', onerror: e => { e.target.style.visibility = 'hidden'; } }))); [...$('cv-strip').children].forEach((img, i) => toDraw.set(img, `/api/videos/${v.id}/frame/${Math.floor((i + 0.5) / 10 * frames)}?v=${version(v)}.${d.view?.n || 0}`)); }
     // A moment of the video has the words of now on it, also before they are saved. The artwork and an own picture stay the same.
     const draft = d.view?.changed && cover.kind === 'frame', src = (draft ? film : ready) ? `/api/videos/${v.id}/cover?v=${version(v)}.${v.picture || ''}.${draft ? `${d.view.n}.${cover.frame}` : ''}` : '';
     if (src && img.getAttribute('src') !== src) { img.onload = () => { show(img, true); if (this.d === d && !d.soon.cover) show($('cv-now'), false); }; img.onerror = () => { show(img, false); img.bad = src; attr(img.parentElement, 'data-none', true); }; img.src = src; }
@@ -3646,6 +3662,7 @@ function cleanAnswers() { // they belong to these videos on this account only
 
 function paintPost() {
   P.only ||= todo().map(v => v.id); // one that gets its cuts later does not slip in
+  const lost = P.only.filter(id => videoOf(id)?.status === 'failed'); if (lost.length && P.lost !== String(lost)) didNotWork(lost.length); P.lost = String(lost); // else it would just be gone
   asLastTime();
   const list = todo(), one = list.length === 1, picked = chosen(), wish = wished();
   if (P.about !== String(P.only)) { // "right now", and the days, were said about other videos
@@ -3690,7 +3707,7 @@ function paintPost() {
   if ($('tt-privacy').value !== had) $('tt-privacy').value = had;
   if (!$('tt-privacy').value) P.asLast = null; // the account can't use that answer any more, so it is asked again
   show($('tt-sum'), P.asLast); show($('tt-form'), !P.asLast); if (P.asLast) txt($('tt-said'), `${inWords(P.asLast)}. Same as last time.`);
-  sync($('p-fan'), going.slice(0, 6), v => v.id, () => h('img', { alt: '' }), (img, v) => attr(img, 'src', thumbUrl(v)));
+  sync($('p-fan'), going.slice(0, 6), v => v.id, () => h('img', { alt: '' }), putThumb);
   txt($('p-title'), n ? plural(n, 'video') : 'No day picked yet');
   const starts = going.map(startOf).filter(Boolean).sort((a, b) => a - b), [first, last] = [starts[0], starts.at(-1)], oneTime = new Set(going.map(timeOf)).size === 1;
   const many = p => going.filter(v => gets(p, v)).length, skip = picked.includes('facebook') ? n - many('facebook') : 0, taken = waitingDays(picked), shared = new Set(going.map(dayOf).filter(d => taken.includes(d))).size;
@@ -3711,7 +3728,7 @@ function paintDays(list, places) {
   paintMonth('p', month, P.stop || list.map(dayOf).filter(Boolean).sort()[0], key => h('div', { class: 'day', 'data-day': key, onclick: () => pressDay(key) }, h('button', { type: 'button', class: 'n' }, key.endsWith('-01') ? fmt({ day: 'numeric', month: 'short' })(fromKey(key)) : fromKey(key).getDate()), h('div', { class: 'in', 'aria-hidden': 'true' })), (el, key, today) => {
     const mine = list.filter(v => dayOf(v) === key), there = groups(key).filter(g => kept(g.posts).length), no = v => list.indexOf(v) + 1;
     sync(el.lastChild, [...there.slice(0, 3).map(g => ({ id: g.id, v: videoOf(g.id) || { id: g.id } })), ...mine.map(v => ({ id: v.id, v, no: no(v) }))], x => `${x.id} ${!!x.no}`,
-      x => h('span', { class: x.no ? 'got' : 'was' }, h('img', { alt: '' }), h('b')), (pic, x) => { attr(pic.firstChild, 'src', thumbUrl(x.v)); txt(pic.lastChild, x.no); show(pic.lastChild, x.no && !one); });
+      x => h('span', { class: x.no ? 'got' : 'was' }, h('img', { alt: '' }), h('b')), (pic, x) => { putThumb(pic.firstChild, x.v); txt(pic.lastChild, x.no); show(pic.lastChild, x.no && !one); });
     attr(el.firstChild, 'aria-pressed', key >= today && String(!!mine.length)); attr(el.firstChild, 'aria-disabled', key < today && 'true');
     attr(el.firstChild, 'aria-label', [asDay(fromKey(key)), mine.length && !one && `video ${mine.map(no).join(' and ')}`, there.length && `${plural(there.length, 'video')} planned already`].filter(Boolean).join(', '));
     return mine.length ? ' sel' : '';
@@ -3727,7 +3744,7 @@ function paintDays(list, places) {
       h('input', { type: 'date', max: '9999-12-31', oninput: day, onchange: day }), h('input', { type: 'time', oninput: time, onchange: time }));
   }, (li, v) => {
     const i = list.indexOf(v) + 1, [pic, words, date, time] = li.children, at = startOf(v), what = one ? 'the video' : `video ${i}`;
-    attr(pic.firstChild, 'src', thumbUrl(v)); txt(pic.lastChild, i); show(pic.lastChild, !one); txt(words.firstChild, nameOf(v)); attr(pic, 'title', nameOf(v));
+    putThumb(pic.firstChild, v); txt(pic.lastChild, i); show(pic.lastChild, !one); txt(words.firstChild, nameOf(v)); attr(pic, 'title', nameOf(v));
     // Written only when it differs, and not while it has the cursor: writing it makes the box forget the digits being typed.
     for (const [box, value, name] of [[date, dayOf(v), 'Day'], [time, timeOf(v), 'Time']]) { attr(box, 'aria-label', `${name} of ${what}`); if ((!P.mine && box === date || document.activeElement !== box) && box.value !== value) box.value = value; }
     attr(date, 'min', dayKey(new Date()));
@@ -3846,10 +3863,10 @@ function patchDay(el, key) {
   attr(n, 'aria-label', `${asDay(fromKey(key))}, ${live.length ? live.map(g => `${plural(g.posts.length, 'post')} at ${asTime(g.at)}, ${summary(g.posts)}`).join('; ') : 'no posts'}`);
   dots.replaceChildren(...live.flatMap(g => g.posts).slice(0, 8).map(p => h('i', { 'data-st': p.status })));
   box.replaceChildren(...live.slice(0, 2).map(g => {
-    const can = g.posts.some(post.movable), v = videoOf(g.id);
+    const can = g.posts.some(post.movable), v = videoOf(g.id), pic = h('img', { alt: '', loading: 'lazy' }); if (!v || whole(v)) putThumb(pic, v || { id: g.id });
     return h('div', { class: 'chip', draggable: String(can), title: can ? 'Drag to another day' : null, 'aria-hidden': 'true',
       ondragstart: e => { drag = { posts: g.posts.filter(post.stoppable), day: key }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', g.id); e.currentTarget.classList.add('drag'); }, ondragend: e => { drag = null; e.currentTarget.classList.remove('drag'); } },
-    v && !whole(v) ? h('span') : h('img', { src: thumbUrl(v || { id: g.id }), alt: '', loading: 'lazy' }),
+    v && !whole(v) ? h('span') : pic,
     h('div', {}, h('b', {}, asTime(g.at)), h('div', { class: 'ics' }, g.posts.map(p => { const s = logo(p.platform); s.dataset.st = p.status; return s; })), h('div', { class: 'w', 'data-st': worst(g.posts) }, summary(g.posts))));
   }));
   txt(more, live.length > 2 ? `+${live.length - 2} more` : '');
@@ -3897,7 +3914,7 @@ function paintPanel() {
   show($('pn-add'), open); txt($('pn-add').querySelector('h2'), `Add a post on ${day}`);
   txt($('pn-add').querySelector('p'), free.length ? 'Press the video that goes out then.' : 'No video is waiting for a day.');
   sync($('pn-pics'), some, v => v.id, v => h('button', { class: 'pic media', onclick: () => putOn(v.id) }, h('img', { alt: '' })), (el, v) => {
-    attr(el.firstChild, 'src', thumbUrl(v)); attr(el, 'title', nameOf(v)); attr(el, 'aria-label', `Post "${nameOf(v)}" on ${day}`);
+    putThumb(el.firstChild, v); attr(el, 'title', nameOf(v)); attr(el, 'aria-label', `Post "${nameOf(v)}" on ${day}`);
   });
   show($('pn-more'), some.length < free.length); txt($('pn-more'), `Show all ${free.length}`); $('pn-make').classList.toggle('hot', !free.length);
 }
@@ -3933,7 +3950,7 @@ function makeGroup(g) {
 function patchGroup(el, g) {
   const rows = g.posts.filter(p => p.status !== 'cancelled' || !g.posts.some(x => x.platform === p.platform && x.created > p.created)); // not what was approved anew since
   const v = videoOf(g.id), img = el.querySelector('img'), live = kept(rows), out = live.length && live.every(p => p.status === 'posted'), can = g.posts.some(post.movable), stop = g.posts.filter(post.stoppable);
-  const has = !v || whole(v); if (has) attr(img, 'src', thumbUrl(v || { id: g.id })); show(img, has);
+  const has = !v || whole(v); if (has) putThumb(img, v || { id: g.id }); show(img, has);
   const song = songOf(v?.song_id), words = g.posts[0].hook || v?.hook; // no words on it: then the song is its name
   txt(el.querySelector('b'), words || song?.title || 'Your video'); txt(el.querySelector('.dim'), !v ? 'Video deleted' : words ? song?.title || '' : song?.artist || '');
   const stamp = el.querySelector('.mark'), thumb = el.querySelector('.thumb');
@@ -3941,7 +3958,8 @@ function patchGroup(el, g) {
   show(el.querySelector('[data-acts]'), stop.length); show(el.querySelector('[data-acts] .btn'), can); txt(el.querySelector('[data-acts] .quiet'), stop.length > 1 ? 'Cancel all' : 'Cancel');
   if (!can) show(el.querySelector('form'), false);
   sync(el.querySelector('[data-rows]'), rows, p => p.id, () => h('div', { class: 'pr', 'data-err': true }, h('div', { class: 'l' }), h('p', { class: 'small', hidden: true }), h('div', { class: 'acts' })), (row, p) => {
-    const sig = [p.status, p.when, p.url, p.detail, p.cancelling, p.unseen, v?.status].join(); if (row.sig === sig) return; row.sig = sig;
+    const bad = v?.status === 'failed' ? rows.filter(x => x.status === 'failed') : [], once = !bad.includes(p) || p === bad.at(-1); // a video that could not be made: what helps is the same for all places, so it is said once, below them
+    const sig = [p.status, p.when, p.url, p.detail, p.cancelling, p.unseen, v?.status, once, inWork(p) && whenOf(p) <= Date.now()].join(); if (row.sig === sig) return; row.sig = sig;
     const [line, why, acts] = row.children, act = (name, path, body, cls = '') => h('button', { class: 'btn ' + cls, onclick: e => run(e.currentTarget, async () => {
       const { when } = await call('POST', `/api/posts/${p.id}/${path}`, body) || {}; await refresh();
       if (when && dayKey(new Date(when)) !== dayKey(whenOf(p))) { C.go(dayKey(new Date(when))); paint(); toast('Sending it now. Watch it here.'); } // its old day has gone by
@@ -3951,8 +3969,8 @@ function patchGroup(el, g) {
     const web = p.status !== 'cancelled' && !post.stoppable(p) && /^https:\/\//.test(p.url || '') && h('a', { class: 'btn icon', href: p.url, target: '_blank', rel: 'noreferrer noopener', title: 'See it', 'aria-label': `See it on ${SHORT[p.platform]}` }, icon('out'));
     line.replaceChildren(logo(p.platform), h('span', {}, h('b', {}, SHORT[p.platform]), h('span', { class: 'dim small', style: 'display:block' }, asTime(whenOf(p)))), h('span', { class: 'st', 'data-st': p.status }, icon(STATE_ICON[p.status]), p.cancelling ? 'Stopping' : wordFor(p)), web || '');
     const help = p.status === 'unsure' ? `Did this post go out? Look on ${SHORT[p.platform]}, then tell me.` : p.status !== 'cancelled' && p.detail || (inWork(p) ? whenOf(p) > Date.now() ? 'It still goes out at this time, by itself.' : 'It goes out by itself as soon as it is finished.' : p.unseen ? 'Press Connect again under Connections, then I can check.' : '');
-    txt(why, help); show(why, help);
-    acts.replaceChildren(...{ unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false }), act('Not there, leave it', 'resolve', { posted: false, leave: true }, 'quiet')], failed: [v?.status === 'failed' ? h('button', { class: 'btn hot', onclick: e => run(e.currentTarget, async () => { await remix(v.id); editor.open(v.id); }) }, 'New version') : act('Try again', 'retry', undefined, 'hot'), act('Leave it', 'cancel')] }[p.status] || []);
+    txt(why, help); show(why, help && once);
+    acts.replaceChildren(...once && { unsure: [act('It posted', 'resolve', { posted: true }, 'hot'), act('Send again', 'resolve', { posted: false }), act('Not there, leave it', 'resolve', { posted: false, leave: true }, 'quiet')], failed: [v?.status === 'failed' ? h('button', { class: 'btn hot', onclick: e => run(e.currentTarget, async () => { await remix(v.id); editor.open(v.id); }) }, 'New version') : act('Try again', 'retry', undefined, 'hot'), v?.status === 'failed' ? h('button', { class: 'btn', onclick: e => run(e.currentTarget, () => takeBack(bad)) }, 'Leave it') : act('Leave it', 'cancel')] }[p.status] || []);
     if (post.stoppable(p) && rows.length > 1) line.append(h('button', { class: 'btn icon quiet', title: `Cancel only ${SHORT[p.platform]}`, 'aria-label': `Cancel only ${SHORT[p.platform]}`, onclick: e => run(e.currentTarget, async () => { if (await ask({ title: `Cancel the ${SHORT[p.platform]} post?`, text: afterCancel([p]), yes: 'Cancel it', no: 'Keep it' })) await takeBack([p]); }) }, icon('x')));
   });
 }
