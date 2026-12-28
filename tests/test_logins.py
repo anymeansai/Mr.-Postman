@@ -685,13 +685,13 @@ def test_two_videos_side_by_side_fit_on_the_phone(pretend, width):  # noqa: F811
     """With the arrow that only the phone has, the row under a video was wider than the video: the second one ran off the screen."""
     tell(pretend, ON_PHONE + r"""
   await phone(); await page.setViewportSize({ width: WIDTH, height: 860 }); await it(s => { s.posts = []; }); await at('review');
-  const cards = await page.$$eval('.vid', all => { const box = e => e.getBoundingClientRect().toJSON(); return all.map(v => ({ card: box(v), film: box(v.querySelector('.stamp')), row: [...v.querySelectorAll('.foot > *')].filter(e => e.offsetWidth).map(box) })); }); assert.equal(cards.length, 3);
+  const cards = await page.$$eval('#review .vid', all => { const box = e => e.getBoundingClientRect().toJSON(); return all.map(v => ({ card: box(v), film: box(v.querySelector('.stamp')), row: [...v.querySelectorAll('.foot > *')].filter(e => e.offsetWidth).map(box) })); }); assert.equal(cards.length, 3);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), WIDTH, 'the page slides sideways'); assert(cards[1].card.top === cards[0].card.top && cards[1].film.left - cards[0].film.right >= 12, 'they are not side by side, with room between them');
   for (const { card, film, row } of cards) {
     assert(film.right <= card.right + 0.5 && card.right <= WIDTH - 12); assert.equal(row.length, 5);
     for (const [i, a] of row.entries()) { assert(a.left >= card.left - 0.5 && a.right <= card.right + 0.5, 'button ' + i + ' sticks out: ' + JSON.stringify([a, card])); if (i) assert(a.right - a.left >= 30 && a.bottom - a.top >= 43, 'too small for a thumb: ' + JSON.stringify(a)); for (const b of row.slice(i + 1)) assert(a.right <= b.left + 0.5 || a.bottom <= b.top + 0.5, 'one lies on the other'); }
   }
-  await page.click('.vid:nth-child(2) [aria-label="Save to my phone"]'); await seen('#toast:has-text("Saved.")'); assert.deepEqual(await asked('/api/open'), [{ what: 'save', id: 'v1' }]); assert.equal(await page.evaluate(() => scrollX), 0);
+  await page.click('#review .vid:nth-child(2) [aria-label="Save to my phone"]'); await seen('#toast:has-text("Saved.")'); assert.deepEqual(await asked('/api/open'), [{ what: 'save', id: 'v1' }]); assert.equal(await page.evaluate(() => scrollX), 0);
 """.replace("WIDTH", str(width)))
 
 

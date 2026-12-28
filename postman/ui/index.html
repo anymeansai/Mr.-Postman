@@ -3332,6 +3332,7 @@ function newText(from, d, e) {
   clearError(from); addText(d).catch(x => editor.tell(d, 'ed-hook', x));
 }
 for (const id of ['ed-add', 'tl-add']) $(id).onclick = e => newText($(id), editor.d, e);
+$('r-edit').addEventListener('mousedown', e => { if (e.detail > 1 && e.target.closest('#ed-add, #tl-add, [data-tool=text]')) e.preventDefault(); }); // the second half of a double press would take the keyboard away again
 async function addText(d) {
   const { view } = d, box = $('ed-hook'), { frames, drop_frame: drop } = view, n = editor.frame(d), first = n < 2 ? 0 : Math.min(n, Math.max(0, frames - FPS)), art = view.art && editor.thing(d, 'art');
   const most = art && !['none', 'corner'].includes(art.layout) && art.at >= first + FPS ? art.at : frames, empty = !editor.wordsOf(d, 'hook').trim(), whole = empty && !first; // up to where the big artwork comes. The very first one stays that long, any other for three seconds
