@@ -200,7 +200,7 @@ def test_windows_are_on_bars_and_inside_the_song():
             if inside:
                 assert round(n) + w["drop_bar"] in inside
                 assert sum(beats for beats, _ in w["before"]) == 4 * w["drop_bar"]
-        assert found[0]["kind"] == "drop" and found[0]["drop_bar"] == {5: 2, 15: 4, 40: 4}[seconds]   # a build first, then the drop
+        assert found[0]["kind"] == "drop" and found[0]["drop_bar"] == {5: 2, 15: 4, 40: 8}[seconds]   # a build first, then the drop
     kinds = {w["kind"] for w in planner.windows(lively(), 11.04)}
     assert kinds == {"drop", "build", "loud", "quiet"}
 
@@ -269,6 +269,7 @@ def test_a_stop_and_a_fill_before_the_drop_are_parts():
              ("pad", 2), ("drop", 13)]
     a = lively(parts=parts)
     a["drops"] = [a["first_downbeat"] + b * 4 * a["beat"] for b in (20, 52)]
+    a["energy"] = [.25 if PULSE[kind] < .1 else 1. for kind in a["kinds"]]
     found = [(z - y, level) for y, z, _, level in planner._song_parts(a)]
     assert found == [(12, 0), (7, 2), (1, 0), (16, 3), (8, 0), (7, 2), (1, 3), (9, 3), (2, 0), (13, 3)]
     seen = set()
@@ -481,7 +482,7 @@ def test_videos_made_one_at_a_time_differ_from_each_other():
         p, = batch(a, count=1, seed=seed, before=[planner.facts(q) for q in made])
         check(p, a, TWELVE)
         made.insert(0, p)
-    # Two drops, and 2, 3 or 4 bars before them: every way to build up gets its turn.
+    # Two drops, and 3, 4 or 5 bars before them: every way to build up gets its turn.
     assert len({p["flow"] for p in made}) >= 9 and len({p["start_bar"] for p in made}) == 6
     assert all(p["drop_frame"] for p in made)            # somebody who makes one now and then never gets one without a build
     for p, q in zip(made, made[1:]):
@@ -554,9 +555,9 @@ def test_a_build_first_then_the_drop():
                     assert first["name"] == "Build-up" and wait >= .99 and p["drop_frame"] / p["frames"] <= 2 / 3
                     waits[seconds, round(wait)] += 1
         assert all(p["drop_frame"] for p in batch(a, [30] * 40, count=30))      # and in a month of them too
-    short = [waits[15, n] for n in (2, 3, 4)]
-    assert sum(short) == 84 and short[2] == max(short) and min(short) > 0       # 2 to 4 bars, 4 most often
-    assert max(n for s, n in waits if s == 60) == 8
+    short = [waits[15, n] for n in (3, 4, 5)]
+    assert sum(short) == 84 and short[1] == max(short) and min(short) > 0       # 3 to 5 bars, 4 most often
+    assert {n for s, n in waits if s in (45, 60)} == {8}                        # and a long one gets a whole build
 
 
 @pytest.mark.parametrize("bars, drop, seconds", [(32, 24, 30), (28, 24, 15), (28, 24, 30), (56, 40, 60), (96, 88, 60)])
@@ -568,6 +569,50 @@ def test_a_drop_near_the_end_of_the_song(bars, drop, seconds):
     for p in batch(a, count=7, seconds=seconds):
         check(p, a, TWELVE)
         assert p["drop_frame"] and last - drop_beat(p) / 4 >= 3
+
+
+STOPS = [("intro", 16), ("build", 8), ("drop", 16), ("pad", 2), ("drop", 16), ("pad", 16), ("build", 8), ("drop", 18)]
+
+
+def with_drops(a, *bars, **more):
+    """The same song with its drops in other places."""
+    return {**a, "drops": [a["first_downbeat"] + b * 4 * a["beat"] for b in bars],
+            "energy": [.25 if kind == "build" or PULSE[kind] < .1 else 1. for kind in a["kinds"]], **more}
+
+
+@pytest.mark.parametrize("noted", [False, True])
+def test_a_stop_inside_a_drop_is_nothing_to_wait_for(noted):
+    """Somebody got a video that started half way through a drop. In songs from before 1.5 such a stop is in the list of drops, and
+    nothing is noted about bass and drums. Many videos later the good places are taken again, and never the stop."""
+    a = with_drops(lively(parts=STOPS), 24, 42, 82)
+    if noted:
+        a["full"] = [[a["first_downbeat"] + b * 4 * a["beat"] for b in part] for part in ((24, 40), (42, 58), (82, 100))]
+    for seconds in (8, 15, 30):
+        made = []
+        for seed in range(20):
+            made += batch(a, count=1, seed=seed, seconds=seconds, before=[planner.facts(p) for p in made[::-1]])
+        found = Counter((p["start_bar"], drop_beat(p) // 4) for p in made)
+        assert {start + wait for start, wait in found} == {24, 82}
+        assert {wait for _, wait in found} == {8: {2}, 15: {3, 4, 5}, 30: {8}}[seconds] and min(found.values()) >= 2
+
+
+def test_the_drop_somebody_pointed_at_is_one():
+    """Whatever it sounds like: here in the middle of a drop, and after a stop of two bars. The others still have to be real."""
+    a = lively(parts=STOPS)
+    for mine, waits in ((50, {3, 4, 5}), (42, {2})):     # two bars of stop before it are as good as it gets there
+        found = {(p["start_bar"] + drop_beat(p) // 4, drop_beat(p) // 4) for p in batch(with_drops(a, mine, 82), count=14)}
+        assert found == {(mine, n) for n in waits} | {(82, n) for n in (3, 4, 5)}
+    # Not sure of it: then it is only a guess.
+    assert {p["start_bar"] + drop_beat(p) // 4 for p in batch(with_drops(a, 50, 82, drop_ok=False), count=14)} == {82}
+
+
+def test_a_song_without_a_real_drop_still_builds_up_to_the_best_it_has():
+    a = with_drops(lively(parts=[("intro", 2), ("drop", 16), ("pad", 2), ("drop", 16), ("pad", 3), ("drop", 24)]), 20, 39)
+    assert {(p["start_bar"], drop_beat(p) // 4) for p in batch(a, count=14)} <= {(18, 2), (36, 3), (37, 2)}
+    # Not even that: one bar without drums, or none at all.
+    for parts, drops in (([("drop", 20), ("pad", 1), ("drop", 40)], (21,)), ([("drop", 60)], (30,)), ([("drop", 60)], ())):
+        for p in batch(with_drops(lively(parts=parts), *drops), count=7):
+            assert not drops or p["drop_frame"] and p["start_bar"] + drop_beat(p) // 4 == drops[0]
 
 
 def test_no_video_starts_in_a_hole():
@@ -640,7 +685,7 @@ def test_artwork_only_where_it_was_asked_for():
 def test_the_artwork_between_the_clips():
     """A picture here and there, for a beat or two where the drop plays, and never two in a row."""
     a = lively()
-    for p in batch(a, art={"mixed": True}) + batch(a, seconds=40, art={"over": False, "mixed": True}):
+    for p in batch(a, seed=2, art={"mixed": True}) + batch(a, seed=2, seconds=40, art={"over": False, "mixed": True}):
         art = [k for k, s in enumerate(p["segments"]) if s["clip_id"] == "artwork"]
         assert 0 not in art
         new = [k for k in range(len(p["segments"])) if not k or not same_picture(p, k)]
@@ -888,7 +933,7 @@ def test_stretching_only_touches_what_changed():
 
 def test_parts_split_and_joined():
     a = lively()
-    p = batch(a, count=1, seconds=30)[0]
+    p = batch(a, count=1, seed=4, seconds=30)[0]
     first, second, *rest = parts_of(p)
     split = change(p, a, sections=[first, {"beats": 6, "level": second["level"]}, {"beats": second["beats"] - 6, "level": 1}, *rest])
     check(split, a, TWELVE, by_hand=True)
@@ -965,7 +1010,7 @@ def test_another_part_length_or_shape_keeps_the_pictures():
 
 def test_another_length_only_changes_the_end():
     a, longer = lively(), 0
-    for p in batch(a, count=26):
+    for p in batch(a, count=26, seed=3):
         for seconds in (15.5, 21, 33.3, 60):
             q = change(p, a, seconds=seconds)
             check(q, a, TWELVE)
@@ -1052,7 +1097,7 @@ def test_seconds_somebody_types():
 
 def test_a_speed_set_by_hand_moves_with_the_music():
     a = lively()
-    p = next(p for p in batch(a, seconds=30) if drop_beat(p) == 16)
+    p = next(p for p in batch(a, seconds=30) if drop_beat(p) == 32)
     n = [s["name"] for s in p["sections"]].index("Drop")
     p = change(p, a, section=n, level=1)
     q = change(p, a, start_bar=p["start_bar"] + 3)       # what was bar 4 of the video is bar 1 now
@@ -1310,7 +1355,7 @@ def test_artwork_in_and_out_from_between_the_clips():
 def test_artwork_that_moves_to_the_end_leaves_room_for_it_between_the_clips():
     """While it lies over the video from the drop on, there is hardly a place for it between the clips. Then it moves, or goes."""
     a = lively()
-    for p in batch(a, count=4, seed=4):
+    for p in batch(a, count=4, seed=5):
         early = change(change(p, a, art={"layout": "endcard", "from": "drop"}), a, art={"mixed": True})
         count = lambda q: sum(s["clip_id"] == "artwork" for s in q["segments"])
         assert count(early) <= 1

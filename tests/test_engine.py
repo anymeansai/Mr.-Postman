@@ -228,6 +228,7 @@ class Parts:
             "energy": [0.5],
             "waveform": [0.1, 0.2],
             "pulse": [0.2, 0.9],
+            "full": [[22.0, 60.0]],
             "tempo_ok": True,
             "bar_ok": True,
             "drop_ok": True,
@@ -291,7 +292,8 @@ class Parts:
 
     def listen_again(self, path, analysis):
         self.heard_again.append(path)
-        return {**analysis, "pulse": [0.3, 0.4], "first_downbeat": 99.0}  # 99: how it was when this began
+        # 99: how it was when this began. And the drop at 22 s was only a stop.
+        return {**analysis, "pulse": [0.3, 0.4], "full": [[44.0, 60.0]], "first_downbeat": 99.0, "drops": [44.0], "heard_drops": [44.02]}
 
     def plan_batch(self, song, analysis, clips, count, seed, options):
         rng = random.Random(seed)
@@ -2712,7 +2714,7 @@ def test_words_that_go_at_the_drop_go_there_everywhere(app):
 
 def test_songs_from_before_are_heard_again(app):
     song = app.add_song()
-    assert app.song(song["id"])["analysis"]["busy"] == [0.2, 0.9] and "pulse" not in app.song(song["id"])["analysis"]
+    assert app.song(song["id"])["analysis"]["busy"] == [0.2, 0.9] and not {"pulse", "full"} & set(app.song(song["id"])["analysis"])
     old = {k: v for k, v in app.parts.analysis().items() if k != "pulse"}
     app.engine.store.update("songs", song["id"], analysis=old)
     assert app.song(song["id"])["analysis"]["busy"] == []
@@ -2730,6 +2732,21 @@ def test_songs_from_before_are_heard_again(app):
     go_on.set()
     until(lambda: app.song(song["id"])["analysis"]["busy"] == [0.3, 0.4])
     assert app.song(song["id"])["analysis"]["first_downbeat"] == 0.25 and len(app.parts.heard_again) == 1
+    assert app.song(song["id"])["analysis"]["drops"] == [22.0]  # with the beat as it is now, the drops of before may be wrong too
+
+
+def test_a_song_from_1_4_loses_its_false_drops_when_a_video_is_made(app, monkeypatch):
+    """1.4 took the bars after a stop for a drop, and videos started in the middle of the one before."""
+    song = app.add_song()
+    old = {k: v for k, v in app.parts.analysis().items() if k != "full"}
+    app.engine.store.update("songs", song["id"], analysis=old)
+    asked = []
+    planner = engine_module.part("planner")
+    monkeypatch.setattr(planner, "plan_batch", lambda song, analysis, *rest: asked.append(analysis) or app.parts.plan_batch(song, analysis, *rest))
+    app.videos(1, song)
+    assert app.parts.heard_again and asked[0]["drops"] == [44.0] and asked[0]["heard_drops"] == [44.02]
+    now = app.engine.store.get("songs", song["id"])["analysis"]
+    assert now["drops"] == [44.0] and now["full"] == [[44.0, 60.0]] and now["first_downbeat"] == 0.0
 
 
 def test_a_song_that_cannot_be_heard_again_still_works(app):
