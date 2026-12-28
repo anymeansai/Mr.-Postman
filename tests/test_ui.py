@@ -1608,6 +1608,30 @@ def test_how_far_the_clips_go(pretend):
 """)
 
 
+def test_it_asks_before_it_repeats_anything(pretend):
+    """Platforms don't like the same thing twice. So no video shows what is in another one before the person said so."""
+    tell(pretend, r"""
+  const made = async () => (await asked('/api/batches')).length, box = () => page.innerText('#ask .in'), shut = () => page.waitForSelector('#ask', { state: 'hidden' });
+  await answer('/api/batches', 200, { video_ids: ['v1'] }); const make = async () => { await at('make'); await page.click('#m-songs button'); await page.click('#go-one'); };
+  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 4, seconds: 60, problems: [], fresh: 9, shown: 50 }; });
+  await make(); await page.waitForSelector('#ask[open]');
+  assert.match(await box(), /^Not enough new footage\s+This video would show parts of your clips that are in another video already\. Add more clips first to keep every video different\.\s+Go back\s+Make it anyway$/);
+  await page.click('#ask-no'); await shut(); assert.equal(await made(), 0, 'it was made all the same');
+  await page.click('#go-one'); await page.waitForSelector('#ask[open]'); await page.click('#ask-yes'); await page.waitForSelector('#r-edit'); assert.equal(await made(), 1);
+  // Enough for some of them
+  await it(s => { s.clips.fresh = 31; }); await at('make'); await page.evaluate(() => { howMany().count = 5; paint(); });
+  await page.click('#go-one'); await page.waitForSelector('#ask[open]'); assert.match(await box(), /^New footage for only 2 videos\s+The other 3 would show parts/); await page.click('#ask-no'); await shut();
+  await page.evaluate(() => { howMany().count = 2; paint(); }); await page.click('#go-one'); await page.waitForFunction(() => location.hash.startsWith('#review')); assert.equal(await made(), 2, 'there was nothing to ask');
+  // The very first video of a small library repeats nothing
+  await it(s => { s.clips.fresh = 9; s.clips.shown = 0; }); await at('make'); await page.evaluate(() => { howMany().count = 1; paint(); });
+  await page.click('#go-one'); await page.waitForFunction(() => location.hash.startsWith('#review')); assert.equal(await made(), 3);
+  // Picked ones count by themselves, however much there is in the others
+  await it(s => { s.clips.fresh = 500; s.clips.shown = 50; }); await answer('GET /api/clips', 200, [30, 3].map((fresh, i) => ({ id: 'c' + i, name: `c${i}.mp4`, duration: 30.1, source: 'mine', fresh, shown: 30 - fresh })));
+  await at('make'); await page.check('[name=mode][value=pick]'); await page.click('#c-choose'); await page.locator('#pk-grid .sel').nth(1).click(); await page.click('#pk-use');
+  await page.click('#go-one'); await page.waitForSelector('#ask[open]'); assert.match(await box(), /^Not enough new footage/); assert.equal(await made(), 3);
+""")
+
+
 def test_how_far_the_picked_clips_go(pretend):
     tell(pretend, r"""
   await it(s => { s.songs[0].confirmed = true; s.clips = { count: 6, seconds: 180, problems: [], fresh: 130, shown: 50 }; });
