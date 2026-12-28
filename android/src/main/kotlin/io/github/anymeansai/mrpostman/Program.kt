@@ -48,6 +48,8 @@ class Program : Service() {
         var left = true  // something still has to be handed over. Until the program has said that there is nothing
         var visible = false  // somebody looks at the window
         private var ending = false  // the program is about to end
+        private var over = false  // it has. Python can only start once in a process, so that has to end too. Not of one service:
+                                  // Android makes another for who opens the app after this one was stopped
 
         private fun python(what: String) = Python.getInstance().getModule("postman.androidapp").callAttr(what)
 
@@ -66,7 +68,6 @@ class Program : Service() {
 
     private var working = false
     private var noted = false  // there is a notification
-    private var over = false  // the program has ended. Python can only start once in a process, so that has to end too
     private val main = Handler(Looper.getMainLooper())
     private val notes by lazy { getSystemService(NotificationManager::class.java) }
     private val awake by lazy {
