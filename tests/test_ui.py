@@ -1474,7 +1474,7 @@ def test_a_folder_that_is_still_being_read_is_not_empty(pretend):
 def test_how_far_the_clips_go(pretend):
     """Next to how many there are: for how many videos of this length they have moments that nobody saw yet."""
     tell(pretend, r"""
-  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 8, seconds: 96, problems: [], fresh: 95.5, shown: 0, takes: 0.97 }; });
+  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 8, seconds: 96, problems: [], fresh: 95.5, shown: 0 }; });
   await at('make'); await page.click('#m-songs button'); const says = async words => assert.equal(await page.innerText('#t-folder'), words);
   await says('8 clips ready, enough new footage for about 6 videos'); // 15 seconds each
   await page.fill('#m-secs', '45'); await says('8 clips ready, enough new footage for about 2 videos');
@@ -1488,19 +1488,25 @@ def test_how_far_the_clips_go(pretend):
   }
   await it(s => { s.clips.fresh = 1; s.clips.shown = 0; s.clips.count = 1; }); await says('1 clip ready'); // one short clip that no video used: nothing was used before
   await it(s => { s.clips.fresh = 9000; s.clips.count = 500; }); await says('500 clips ready'); // for months
-  await it(s => { delete s.clips.fresh; delete s.clips.shown; delete s.clips.takes; }); await says('500 clips ready');
+  await it(s => { delete s.clips.fresh; delete s.clips.shown; }); await says('500 clips ready');
 """)
 
 
 def test_how_far_the_picked_clips_go(pretend):
     tell(pretend, r"""
-  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 6, seconds: 180, problems: [], fresh: 130, shown: 50, takes: 1 }; });
-  await answer('GET /api/clips', 200, [30, 30, 0.2].map((fresh, i) => ({ id: 'c' + i, name: `c${i}.mp4`, duration: 30.1, source: 'mine', fresh })));
+  await it(s => { s.songs[0].confirmed = true; s.clips = { count: 6, seconds: 180, problems: [], fresh: 130, shown: 50 }; });
+  await answer('GET /api/clips', 200, [30, 30, 0.2].map((fresh, i) => ({ id: 'c' + i, name: `c${i}.mp4`, duration: 30.1, source: 'mine', fresh, shown: 30.1 - fresh })));
   await at('make'); await page.click('#m-songs button'); await page.check('[name=mode][value=pick]'); await page.click('#c-choose'); await page.waitForSelector('#pk-grid .sel');
   const says = async words => assert.equal(await page.innerText('#pk-n'), words), pick = i => page.locator('#pk-grid .sel').nth(i).click();
   await says('None picked yet'); await pick(0); await says('1 picked, enough new footage for about 2 videos');
   await pick(1); await says('2 picked, enough new footage for about 4 videos');
-  await page.click('#pk-none'); await pick(2); await says('1 picked. Every part was used before. Add clips to keep it fresh.');
+  const fits = async () => { // on a phone the number of videos was cut off
+    for (const width of [360, 412, 1280]) {
+      await page.setViewportSize({ width, height: 800 }); const [text, dock, button] = await page.evaluate(() => { const p = document.querySelector('#pk-n'), r = document.createRange(); r.selectNodeContents(p); return [r, p.parentElement, document.querySelector('#pk-use')].map(e => { const b = e.getBoundingClientRect(); return [b.left, b.right, b.top, b.bottom]; }); });
+      for (const [what, b] of [['the line', text], ['the button', button]]) assert(b[0] >= dock[0] && b[1] <= Math.min(dock[1], width) && b[2] >= dock[2] && b[3] <= Math.min(dock[3], 800), `${what} does not fit at ${width}: ${[b, dock]}`);
+    }
+  };
+  await fits(); await page.click('#pk-none'); await pick(2); await says('1 picked. Every part was used before. Add clips to keep it fresh.'); await fits();
 """)
 
 

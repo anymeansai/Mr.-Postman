@@ -322,8 +322,8 @@ class Parts:
             for _ in range(count)
         ]
 
-    def replan(self, plan, song, analysis, clips, change, seed, shown):
-        self.replanned.append({"song": song, "clips": [c["id"] for c in clips], "change": change, "seed": seed, "shown": shown})
+    def replan(self, plan, song, analysis, clips, change, seed, shown, tried):
+        self.replanned.append({"song": song, "clips": [c["id"] for c in clips], "change": change, "seed": seed, "shown": shown, "tried": tried})
         new = copy.deepcopy(plan)
         if change.get("flow") == "impossible":
             raise PlainError("This part of the song is too short for that. Choose another one.")
@@ -338,6 +338,9 @@ class Parts:
             if change.get("clip_id") == "artwork":
                 shot.update(clip_id="artwork", path=plan["cover_path"], clip_seconds=None)
             shot["clip_id"] = change.get("clip_id", shot["clip_id"])
+        if "clips" in change:
+            rng = random.Random(seed)
+            new["segments"] = [{**s, "src_start": rng.random()} for s in new["segments"]]
         if "text" in change:
             self.change_text(new, change["text"], change["set"])
         if "art" in change:
@@ -2539,7 +2542,7 @@ def test_the_look_is_remembered_and_the_last_videos_count(app):
                                                "art": {"over": True, "mixed": False}}
     (first,) = app.videos(1, song, pace="calm", transitions=["fade", "whip"], seconds=22.5, art={"mixed": True})
     asked = dict(app.parts.asked[-1])
-    assert (asked.pop("before"), asked.pop("shown"), asked.pop("hooks")) == ([], [], [""])
+    assert (asked.pop("before"), asked.pop("shown"), asked.pop("tried"), asked.pop("hooks")) == ([], [], [], [""])
     assert asked == {"pace": "calm", "transitions": ["cut", "whip", "fade"], "seconds": 22.5, "art": {"over": True, "mixed": True}}
     assert app.state()["settings"]["look"] == asked
     (second,) = app.videos(1, song)  # nothing said: like the last time
@@ -2596,14 +2599,18 @@ def test_a_new_video_hears_what_all_the_others_showed(app):
     (three,) = app.videos(1, other)
     assert app.parts.asked[-1]["shown"] == [[look(app, one)], [look(app, two)]]
     # As it is in the editor counts as well as how it was saved: nobody knows yet which of them it will be.
-    saved = look(app, two)
-    edit(app, two, start_bar=9)
+    saved, used = look(app, two), lambda: app.state()["clips"]["shown"]
+    counted = lambda *shown: round(sum(s for _, s in planner.new_footage(app.engine._clips, shown).values()), 1)
+    assert used() == counted([look(app, one)], [saved], [look(app, three)])
+    edit(app, two, clips="other")
     assert app.parts.replanned[-1]["shown"] == [[look(app, one)], [look(app, three)]], "not what it shows itself"
-    app.engine._drafts[two][-1].plan["segments"][0]["src_start"] = 3.0
-    app.engine._looks.clear()
+    changed = planner.shown_in(app.engine.store.get("videos", two)["draft"])
+    assert changed["shots"] != saved["shots"] and used() == counted([look(app, one)], [saved, changed], [look(app, three)])
     app.videos(1, other)
-    shown = app.parts.asked[-1]["shown"]
-    assert len(shown) == 3 and shown[1][0] == saved and shown[1][1]["shots"][0][1] == 90
+    assert app.parts.asked[-1]["shown"] == [[look(app, one)], [saved, changed], [look(app, three)]]
+    edit(app, two, undo=True)
+    app.videos(1, other)
+    assert app.parts.asked[-1]["shown"][:3] == [[look(app, one)], [saved], [look(app, three)]]
     # Words and colours need no clips, so nobody has to look.
     edit(app, two, hook={"text": "Out now"})
     assert app.parts.replanned[-1]["shown"] == []
@@ -2620,11 +2627,11 @@ def test_what_was_posted_stays_used_and_the_rest_comes_back(app):
     (post,) = app.approve([out], ["instagram"])
     app.wait_post(post["id"], "posted")
     fresh = lambda: round(app.state()["clips"]["fresh"], 1)
-    assert fresh() == 8.8                                                  # three clips of 5 s, without the very end of them
+    assert fresh() == 3                                                    # of three clips of 5 s, and a second less for every gap
     app.ok("DELETE", f"/api/videos/{away}")
-    assert fresh() == 11.8                                                 # it never went out, so nobody saw it
+    assert fresh() == 8.8                                                  # it never went out, so nobody saw it
     app.ok("DELETE", f"/api/videos/{out}")
-    assert fresh() == 11.8
+    assert fresh() == 8.8
     app.videos(1)
     assert app.parts.asked[-1]["shown"] == [[shown]]
 
@@ -2636,10 +2643,58 @@ def test_a_new_version_shows_something_else_than_the_ones_before(app):
     for _ in range(2):
         app.ok("POST", f"/api/videos/{one}/remix")
         ready(app, one)
-        assert app.parts.asked[-1]["shown"] == [[look(app, two)], *([v] for v in versions)]
+        assert app.parts.asked[-1]["shown"] == [[look(app, two)]]
+        assert app.parts.asked[-1]["tried"] == [[v] for v in versions], "the oldest first"
         versions.append(look(app, one))
     app.videos(1, song)                                                    # nobody else has to keep away from those
-    assert app.parts.asked[-1]["shown"] == [[versions[-1]], [look(app, two)]]
+    assert app.parts.asked[-1]["shown"] == [[versions[-1]], [look(app, two)]] and app.parts.asked[-1]["tried"] == []
+
+
+def test_a_new_version_in_the_editor_does_so_too(app):
+    """The button in the editor heard only what the other videos show, and saving forgot what was there before."""
+    song = app.add_song()
+    one, two = app.videos(2, song)
+    now = lambda: planner.shown_in(app.engine.store.get("videos", one)["draft"])
+    versions = [look(app, one)]
+    for _ in range(3):
+        edit(app, one, flow="other", clips="other")
+        assert app.parts.replanned[-1]["tried"] == [versions] and app.parts.replanned[-1]["shown"] == [[look(app, two)]]
+        versions.append(now())
+        edit(app, one, hook={"text": f"Night Bus {len(versions)}"})        # the same pictures, so not one more
+    edit(app, one, pace="hard")
+    assert app.parts.replanned[-1]["tried"] == [], "that is about the cuts"
+    edit(app, one, segment=0, clip="other")                                # so that "Other clip" knows what was there already
+    assert app.parts.replanned[-1]["tried"] == [versions]
+    app.ok("POST", f"/api/videos/{one}/edit/save")
+    ready(app, one)
+    edit(app, one, clips="other")
+    assert app.parts.replanned[-1]["tried"] == [versions[:-1], versions[-1:]]
+    versions.append(now())
+    app.ok("POST", f"/api/videos/{one}/remix")                             # from the card, with what was open in the editor
+    ready(app, one)
+    assert app.parts.asked[-1]["tried"] == [versions[:-2], versions[-2:]]
+    app.videos(1, song)
+    assert app.parts.asked[-1]["shown"] == [[look(app, one)], [look(app, two)]], "nobody else has to keep away from those"
+
+
+def test_words_do_not_make_another_version(app):
+    (video,) = app.videos(1)
+    edit(app, video, grade="mono")
+    app.ok("POST", f"/api/videos/{video}/edit/save")
+    ready(app, video)
+    app.ok("PATCH", f"/api/videos/{video}", {"hook": "Out now"})
+    ready(app, video)
+    assert not app.engine.store.get("videos", video)["past"]
+
+
+def test_many_steps_in_the_editor_do_not_fill_the_database(app):
+    (video,) = app.videos(1)
+    saved = look(app, video)
+    for _ in range(engine_module.REMEMBERED + 3):
+        edit(app, video, clips="other")
+    app.ok("POST", f"/api/videos/{video}/edit/save")
+    (past,) = app.engine.store.get("videos", video)["past"]
+    assert len(past["shown"]) == engine_module.REMEMBERED and past["shown"][0] == saved, "people may have seen that one"
 
 
 def test_videos_from_before_1_5_count_too(app):
@@ -2657,21 +2712,21 @@ def test_videos_from_before_1_5_count_too(app):
     first = look(app, one)
     app.ok("POST", f"/api/videos/{one}/remix")
     ready(app, one)
-    assert [first] in app.parts.asked[-1]["shown"]
+    assert app.parts.asked[-1]["tried"] == [[first]]
 
 
 def test_how_much_new_footage_there_is(app, monkeypatch):
     """The page asks for it every second, so it is only worked out again when something changed."""
     app.add_clips()
     whole = app.state()["clips"]
-    assert whole["shown"] == 0 and abs(whole["fresh"] - whole["seconds"]) < .3 and whole["takes"] == 1
+    assert whole["shown"] == 0 and whole["seconds"] == 15 and whole["fresh"] == 11.8  # without what no video can count on
     (video,) = app.videos(1)
     counted, right = [], planner.new_footage
     monkeypatch.setattr(engine_module.part("planner"), "new_footage", lambda *a: counted.append(1) or right(*a))
     now = app.state()["clips"]
-    assert now["fresh"] < whole["fresh"] and abs(now["fresh"] + now["shown"] - whole["fresh"]) < .3
-    each = {c["id"]: c["fresh"] for c in app.ok("GET", "/api/clips")}
-    assert abs(sum(each.values()) - now["fresh"]) < .2
+    assert now["fresh"] < whole["fresh"] and now["shown"] > 0
+    each = app.ok("GET", "/api/clips")
+    assert all(abs(sum(c[k] for c in each) - now[k]) < .1 for k in ("fresh", "shown"))
     del counted[:]
     for _ in range(5):
         assert app.state()["clips"] == now
