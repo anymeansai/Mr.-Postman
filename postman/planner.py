@@ -1776,7 +1776,11 @@ def _slid(plan, by, beat):
         while len(out) > 1 and (out[-1]["beats"] <= .5 or out[-1]["frames"] < BLINK):
             short, last = out.pop(), out.pop()
             out.append({**last, **{k: last[k] + short[k] for k in ("frames", "beats")}})
-    return [_lasting(s) for s in out]
+    out = [_lasting(s) for s in out]
+    for before, s in zip(out, out[1:]):
+        if s.get("still") and not before.get("still"):   # the one before it may be a frame shorter or longer now
+            s["src_start"] = _held(before)
+    return out
 
 
 def _slide_what_is_on_top(new, old, shift):

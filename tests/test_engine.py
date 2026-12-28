@@ -349,6 +349,13 @@ class Parts:
             self.change_text(new, change["text"], change["set"])
         if "art" in change:
             new["cover"] = layers.changed({**layers.ART, **plan["cover"]}, change["art"])
+        if "fade" in change:
+            new["fade"] = {**layers.FADE, **new.get("fade", {}), **change["fade"]}
+        if "ending" in change:
+            looks = change["ending"]["look"]
+            new["texts"] = [t for t in new.get("texts", []) if t["pos"] not in layers.ENDING] + [
+                {**layers.TEXT, "id": k, "text": change["ending"][k], "from": "art", **looks.get(k, {}), "pos": k}
+                for k in layers.ENDING if change["ending"].get(k)]
         new["hook"].update(change.get("hook", {}))
         return new
 
@@ -2572,13 +2579,15 @@ def test_who_posted_before_1_1_does_not_start_over(app):
 def test_the_look_is_remembered_and_the_last_videos_count(app):
     song = app.add_song()
     everything = list(engine_module.TRANSITIONS)
-    assert app.state()["settings"]["look"] == {"pace": "auto", "transitions": everything, "seconds": 15,
-                                               "art": {"over": True, "mixed": False}}
-    (first,) = app.videos(1, song, pace="calm", transitions=["fade", "whip"], seconds=22.5, art={"mixed": True})
+    assert app.state()["settings"]["look"] == {"pace": "auto", "transitions": everything, "seconds": 15, "one": False,
+                                               "art": {"over": True, "mixed": False}, "ending": {"name": True, "under": ""}}
+    (first,) = app.videos(1, song, pace="calm", transitions=["fade", "whip"], seconds=22.5, art={"mixed": True}, one=True)
     asked = dict(app.parts.asked[-1])
     assert (asked.pop("before"), asked.pop("shown"), asked.pop("tried"), asked.pop("hooks")) == ([], [], [], [""])
-    assert asked == {"pace": "calm", "transitions": ["cut", "whip", "fade"], "seconds": 22.5, "art": {"over": True, "mixed": True}}
-    assert app.state()["settings"]["look"] == asked
+    assert asked.pop("ending") == {"above": app.engine.store.get("songs", song["id"])["title"], "below": ""}
+    assert [asked.pop(k) for k in ("art_look", "ending_look", "fade")] == [None] * 3         # nobody made anything of it yet
+    assert asked == {"pace": "calm", "transitions": ["cut", "whip", "fade"], "seconds": 22.5, "art": {"over": True, "mixed": True}, "one": True}
+    assert app.state()["settings"]["look"] == {**asked, "ending": {"name": True, "under": ""}}
     (second,) = app.videos(1, song)  # nothing said: like the last time
     assert {k: app.parts.asked[-1][k] for k in asked} == asked
     facts = lambda video: {"start": 11.0, "bars": 8, "flow": app.plan(video)["flow"], "main": [], "style": "outline", "layout": "corner",
@@ -2596,7 +2605,50 @@ def test_the_look_is_remembered_and_the_last_videos_count(app):
     assert len(app.parts.asked[-1]["before"]) == 12 and app.parts.asked[-1]["pace"] == "calm"
     assert "Calm, Follow the track or Busy" in app.no("PUT", "/api/settings", {"look": {"pace": "warp"}})
     now = app.ok("PUT", "/api/settings", {"look": {"seconds": 60, "art": {"over": False}}})["look"]
-    assert now == {**asked, "seconds": 60, "art": {"over": False, "mixed": True}}
+    assert now == {**asked, "seconds": 60, "art": {"over": False, "mixed": True}, "ending": {"name": True, "under": ""}}
+
+
+def test_the_ending_is_made_by_itself_the_way_they_like_it(app):
+    """The name of the song over the artwork, their own words under it, and what they did to them in the editor comes back."""
+    song = app.add_song()
+    app.ok("POST", f"/api/songs/{song['id']}/cover", files={"file": ("cover.png", colour_png("red"))})
+    name = app.engine.store.get("songs", song["id"])["title"]
+    (video,) = app.videos(1, song, ending={"name": True, "under": "  out now "})
+    assert app.parts.asked[-1]["ending"] == {"above": name, "below": "out now"}
+    app.videos(1, song, ending={"name": False})                          # the words stay as they were the last time
+    assert app.parts.asked[-1]["ending"] == {"above": "", "below": "out now"}
+    view = edit(app, video, ending={"above": name, "below": "June 5"})
+    assert [(t["pos"], t["text"]) for t in view["texts"][1:]] == [("above", name), ("below", "June 5")]
+    edit(app, video, text="below", set={"size": 1.5, "anim": "pop"})
+    edit(app, video, art={"layout": "center", "soft": False})
+    assert edit(app, video, fade={"out": 2})["art"]["soft"] is False
+    app.videos(1, song)
+    assert app.parts.asked[-1]["art_look"] is None                       # it was only tried out so far
+    app.ok("POST", f"/api/videos/{video}/edit/save")
+    ready(app, video)
+    app.videos(1, song)
+    asked = app.parts.asked[-1]
+    assert (asked["art_look"]["layout"], asked["art_look"]["soft"], asked["fade"]) == ("center", False, {"in": 0, "out": 2})
+    assert (asked["ending_look"]["below"]["size"], asked["ending_look"]["below"]["anim"]) == (1.5, "pop")
+    assert "from" not in asked["art_look"] and "text" not in asked["ending_look"]["below"]
+    (other,) = app.videos(1, song)
+    assert edit(app, other, ending={"below": "soon"})["texts"][-1]["size"] == 1.5
+
+
+def test_another_song_gets_its_own_name_at_the_end(app):
+    first, second = app.add_song(name="Nova.wav"), app.add_song(name="Night Bus.wav")
+    (one,), (two,) = app.videos(1, first), app.videos(1, second)
+    title = lambda song: app.engine.store.get("songs", song["id"])["title"]
+    edit(app, one, ending={"above": title(first), "below": "out now"})
+    app.ok("POST", f"/api/videos/{one}/share", {"what": ["words"], "video_ids": [two]})
+    assert [t["text"] for t in app.plan(two)["texts"]] == [title(second), "out now"] and title(first) != title(second)
+
+
+def test_words_that_come_one_after_the_other_say_where_they_are(app):
+    (video,) = app.videos(1)
+    assert "steps" not in edit(app, video, text="hook", set={"text": "out now"})["texts"][0]
+    assert len(edit(app, video, text="hook", set={"anim": "type"})["texts"][0]["steps"]) == 6
+    assert len(edit(app, video, text="hook", set={"anim": "words"})["texts"][0]["steps"]) == 2
 
 
 def test_a_remix_of_a_video_from_before_1_2(app):

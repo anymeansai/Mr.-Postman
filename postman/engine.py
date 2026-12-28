@@ -49,9 +49,10 @@ PACES = ("calm", "auto", "hard")
 TRANSITIONS = ("cut", "zoom", "flash", "glitch", "shake", "whip", "fade")
 STYLES = ("outline", "white_box", "black_box", "big_center", "plain", "neon")
 LAYOUTS = ("corner", "center", "endcard", "poster")
-SOFT_LAYOUTS = ("center", "endcard")  # big artwork: the pictures behind it are soft and dark
 SECONDS = (5, 60)
-LOOK = {"pace": "auto", "transitions": list(TRANSITIONS), "seconds": 15, "art": {"over": True, "mixed": False}}
+LOOK = {"pace": "auto", "transitions": list(TRANSITIONS), "seconds": 15, "one": False, "art": {"over": True, "mixed": False},
+        "ending": {"name": True, "under": ""}}  # over the artwork at the end the name of the song, and under it their own words
+OF_THE_ART, OF_THE_ENDING = ("layout", "x", "y", "size", "turn", "soft"), ("style", "color", "x", "y", "size", "turn", "anim")
 MOST_WORDS = 200  # characters in one text on a video
 FPS = 30
 MOST_VIDEOS = 30  # in one go: a month
@@ -524,9 +525,12 @@ class Engine:
         transitions = before["transitions"] if transitions is None else transitions
         if not isinstance(transitions, list) or [t for t in transitions if t not in TRANSITIONS]:
             raise Refused("I do not know that transition. Choose from the ones on the screen.")
-        seconds, art = given.get("seconds"), _dict(given.get("art"))
+        seconds, art, ending = given.get("seconds"), _dict(given.get("art")), _dict(given.get("ending"))
         return {"pace": pace, "transitions": [t for t in TRANSITIONS if t == "cut" or t in transitions],
                 "seconds": before["seconds"] if seconds is None else _seconds(seconds),
+                "one": given["one"] if isinstance(given.get("one"), bool) else before["one"],
+                "ending": {"name": ending["name"] if isinstance(ending.get("name"), bool) else before["ending"]["name"],
+                           "under": _text(ending["under"], MOST_WORDS) if "under" in ending else before["ending"]["under"]},
                 "art": {k: art[k] if isinstance(art.get(k), bool) else before["art"][k] for k in LOOK["art"]}}
 
     # ------------------------------------------------------------ songs
@@ -927,8 +931,11 @@ class Engine:
         hooks = [v["hook"] for v in videos if v["hook"] is not None] or self._hooks(song, request, count)
         # A new version has to differ from the earlier ones of this video. Other videos do not have to, as nobody gets to see those.
         tried = [looks for v in videos for looks in self._versions(v)]
+        look = {k: request.get(k) or usual for k, usual in LOOK.items()}  # a remix of an older one knows less
+        ending, by_hand = look["ending"], self.store.setting("_by_hand") or {}
         plans = part("planner").plan_batch(self._song_facts(song), song["analysis"], clips, count, seed, {
-            "hooks": hooks, **{k: request.get(k) or usual for k, usual in LOOK.items()},  # a remix of an older one knows less
+            "hooks": hooks, **look, "ending": {"above": song["title"] if ending["name"] else "", "below": ending["under"]},
+            "art_look": by_hand.get("art"), "ending_look": by_hand.get("ending"), "fade": by_hand.get("fade"),
             "before": self._before(song["id"], videos), "shown": self._shown([v["id"] for v in videos]), "tried": tried})
         out = []
         for video, plan, hook in zip(videos, plans, hooks, strict=False):
@@ -1599,7 +1606,7 @@ class Engine:
         seconds = {c["id"]: c["duration"] for c in self._clips}
         for shot in view["segments"]:
             shot["clip_seconds"] = seconds.get(shot["clip_id"], shot.get("clip_seconds"))
-        art = song["cover"] and {"soft": view["art"]["layout"] in SOFT_LAYOUTS, **_placed(view["art"], plan, "art")}
+        art = song["cover"] and {**_placed(view["art"], plan, "art"), "soft": layers.softens(view["art"])}
         return {**view, "texts": [_placed(text, plan, "text") for text in view["texts"]], "art": art or None,
                 "has_art": bool(art), "grades": [[name, label] for name, label in render.GRADE_NAMES.items()],
                 "soft": render.SOFT, "n": top.n if top else 0, "changed": bool(top) or self._looks_old(video), "can_undo": bool(top),
@@ -1635,8 +1642,8 @@ class Engine:
         return self.see_edit(video_id)
 
     def _replan(self, video: dict, song: dict, plan: dict, change: dict) -> dict:
-        known = ("start_bar", "seconds", "pace", "transitions", "flow", "section", "level", "sections", "segment", "clip_id",
-                 "clip", "src_start", "into", "clips", "text", "set", "art", "hook", "grade", "amount")
+        known = ("start_bar", "slide", "seconds", "pace", "transitions", "flow", "section", "level", "sections", "segment", "clip_id",
+                 "clip", "src_start", "into", "clips", "text", "set", "ending", "art", "fade", "hook", "grade", "amount")
         change = {k: change[k] for k in known if k in change}
         if not change:
             raise Refused("There is nothing to change there.")
@@ -1650,6 +1657,9 @@ class Engine:
         for words in (change.get("hook"), change.get("set")):
             if isinstance(words, dict) and "text" in words:
                 words["text"] = _video_text(words["text"])
+        if "ending" in change:  # it looks the way they like it from the start
+            words = {k: _video_text(v or "") for k, v in _dict(change["ending"]).items() if k in layers.ENDING}
+            change["ending"] = {**words, "look": (self.store.setting("_by_hand") or {}).get("ending") or {}}
         clips, shown, tried = self._clips, [], []
         if _needs_clips(change):
             clips, shown = self._clips_for(video, plan, song, change), self._shown([video["id"]])
@@ -1798,10 +1808,28 @@ class Engine:
                         if film and film.state == "failed":  # the video would fail too
                             raise Refused(_what_to_press(film.error, top, video, song), 409)
                         self._must_be_free(video, "change")
+                        self._remember_look(video["plan"], plan)
                         self._again(video, **self._planned(plan, video, song))
                 self._drafts.pop(video_id, None)
         self._wake["make"].set()
         return self.video_view(self._video(video_id))
+
+    def _remember_look(self, old: dict, new: dict) -> None:
+        """What somebody made of the artwork, of the words at the end and of the fades: the next videos come that way. Only what
+        was changed here, for by itself a video has another layout every time."""
+        def chosen(thing, keys):
+            return {k: thing.get(k) for k in keys}
+
+        kept = self.store.setting("_by_hand") or {}
+        before = {t["pos"]: t for t in old.get("texts") or []}
+        ending = {t["pos"]: chosen(t, OF_THE_ENDING) for t in new.get("texts") or [] if t["pos"] in layers.ENDING}
+        ending = {k: look for k, look in ending.items() if look != chosen(before.get(k, {}), OF_THE_ENDING)}
+        art = chosen(new["cover"], OF_THE_ART)
+        if art != chosen({**layers.ART, **old["cover"]}, OF_THE_ART) and art["layout"] != "none":
+            kept = {**kept, "art": art}
+        if new.get("fade", layers.FADE) != old.get("fade", layers.FADE):
+            kept = {**kept, "fade": new["fade"]}
+        self.store.set_setting("_by_hand", {**kept, "ending": {**kept.get("ending", {}), **ending}})
 
     def forget_edit(self, video_id: str) -> dict:
         with self._draft_lock:
@@ -1876,7 +1904,13 @@ class Engine:
                 art = layers.in_time(art, model["frames"], plan["frames"])
             if any(now[k] != art[k] for k in art):
                 change["art"] = art
-        words_for = lambda p: {**p, **part("planner").words_of(model, p)}
+        def words_for(p):
+            new = {**p, **part("planner").words_of(model, p)}
+            here = self.store.get("songs", source["song_id"])["title"]
+            for text in new["texts"]:  # another song has another name
+                if text["pos"] == "above" and text["text"] == here:
+                    text["text"] = song["title"]
+            return new
         same_words = "words" not in what or _on_top(words_for(plan)) == _on_top(plan)
         if same_words and not change:
             return None
@@ -3174,7 +3208,7 @@ def _film_key(plan: dict) -> str:
 
 def _needs_clips(change: dict) -> bool:
     """What lies on top of the pictures, and the filter, have nothing to do with the clips."""
-    return bool(set(change) - {"text", "set", "hook", "art", "grade", "amount", "n", "undo"}) or "mixed" in _dict(change.get("art"))
+    return bool(set(change) - {"text", "set", "ending", "hook", "art", "fade", "grade", "amount", "n", "undo"}) or "mixed" in _dict(change.get("art"))
 
 
 def _shows_art(plan: dict) -> bool:
@@ -3187,10 +3221,12 @@ def _on_top(plan: dict) -> list[dict]:
 
 
 def _placed(thing: dict, plan: dict, kind: str) -> dict:
-    """A text or the artwork, with where it is and when."""
-    at, end = layers.span(thing, plan["frames"], plan.get("drop_frame"))
+    """A text or the artwork, with where it is and when. steps: what the page has to show one after the other, see textart."""
+    at, end = layers.when(thing, plan)
     moved = thing.get("x") is not None or thing.get("y") is not None  # by a hand. Otherwise its style or layout says where it is
-    return {**thing, "at": at, "frames": end - at, "moved": moved, **part("textart").placed(thing, plan, kind)}
+    steps = {"type": "letters", "words": "words"}.get(thing.get("anim"))
+    return {**thing, "at": at, "frames": end - at, "moved": moved, **part("textart").placed(thing, plan, kind),
+            **({"steps": part("textart").steps(thing)[steps]} if steps else {})}
 
 
 def _moment(frame, plan: dict) -> int:
